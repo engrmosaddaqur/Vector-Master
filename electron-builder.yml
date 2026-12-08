@@ -1,0 +1,29 @@
+appId: com.mosaddaq.vectormaster
+productName: VECTOR MASTER
+copyright: Copyright © 2026 Mosaddaq
+directories:
+  output: release-builds
+files:
+  - dist/**/*
+  - desktop/**/*
+  - package.json
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+nsis:
+  artifactName: VECTOR-MASTER-Setup.exe
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+portable:
+  artifactName: VECTOR-MASTER-Portable.exe
+fileAssociations:
+  - ext: vmp
+    name: VECTOR MASTER Project
+    description: VECTOR MASTER Vector Graphics Project

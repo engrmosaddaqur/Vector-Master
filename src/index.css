@@ -1,0 +1,109 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --vm-bg-app: #f3f4f6;
+    --vm-bg-panel: #ffffff;
+    --vm-bg-elevated: #f9fafb;
+    --vm-bg-canvas-void: #e5e7eb;
+    --vm-border: #d1d5db;
+    --vm-border-subtle: #e5e7eb;
+    --vm-text-primary: #111827;
+    --vm-text-secondary: #4b5563;
+    --vm-text-muted: #6b7280;
+    --vm-accent: #0284c7;
+    --vm-accent-hover: #0369a1;
+    --vm-accent-soft: rgba(2, 132, 199, 0.12);
+    --vm-font-display: "Plus Jakarta Sans", "Noto Sans Bengali", system-ui, sans-serif;
+    --vm-font-sans: "DM Sans", "Noto Sans Bengali", system-ui, sans-serif;
+    --vm-font-mono: "JetBrains Mono", ui-monospace, monospace;
+  }
+
+  .dark {
+    --vm-bg-app: #121417;
+    --vm-bg-panel: #1a1d21;
+    --vm-bg-elevated: #22262c;
+    --vm-bg-canvas-void: #0d0f12;
+    --vm-border: #2c313a;
+    --vm-border-subtle: #23272f;
+    --vm-text-primary: #eceff4;
+    --vm-text-secondary: #9ca3af;
+    --vm-text-muted: #6b7280;
+    --vm-accent: #38bdf8;
+    --vm-accent-hover: #0ea5e9;
+    --vm-accent-soft: rgba(56, 189, 248, 0.14);
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    font-family: var(--vm-font-sans);
+    background-color: var(--vm-bg-app);
+    color: var(--vm-text-primary);
+    overscroll-behavior: none;
+  }
+}
+
+.font-display {
+  font-family: var(--vm-font-display);
+}
+
+.font-mono-tabular {
+  font-family: var(--vm-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom precision studio scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(128, 138, 154, 0.28);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(128, 138, 154, 0.48);
+}
+
+/* Checkerboard pattern for transparent artboard background */
+.vm-checkerboard {
+  background-color: #ffffff;
+  background-image:
+    linear-gradient(45deg, #e5e7eb 25%, transparent 25%),
+    linear-gradient(-45deg, #e5e7eb 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #e5e7eb 75%),
+    linear-gradient(-45deg, transparent 75%, #e5e7eb 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}
+
+.dark .vm-checkerboard {
+  background-color: #1e2126;
+  background-image:
+    linear-gradient(45deg, #282c34 25%, transparent 25%),
+    linear-gradient(-45deg, #282c34 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #282c34 75%),
+    linear-gradient(-45deg, transparent 75%, #282c34 75%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

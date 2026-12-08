@@ -1,0 +1,1269 @@
+নিচে আপনার **VECTOR MASTER** অ্যাপ ও Windows সফটওয়্যারের জন্য একটি Professional App Development Master Prompt তৈরি করে দিলাম। এটি Google AI Studio-তে ব্যবহার করার উপযোগী করে সাজানো হয়েছে।
+
+আপনার মূল লক্ষ্য হবে Adobe Illustrator-এর মতো একটি Professional Vector Graphics Design Software তৈরি করা, যেখানে থাকবে পরিচিত Desktop UI, Powerful Drawing Tools, Layers, Properties, বিভিন্ন Preset এবং AI-Assisted Design সুবিধা। তবে Adobe-এর কোনো Copyrighted Code, Logo, Trademark, Icon বা Proprietary Asset কপি করা যাবে না।
+
+বিশেষ গুরুত্ব দিয়েছি **Beginner-Friendly Design System**\-এর ওপর, যাতে গ্রাফিক ডিজাইনে খুব বেশি দক্ষতা না থাকলেও Preset, Template, Ready-made Shapes এবং Guided Tools ব্যবহার করে সহজেই ডিজাইন তৈরি করা যায়।
+
+# VECTOR MASTER – App Development Master Prompt
+
+
+
+# VECTOR MASTER
+
+**Professional Vector Graphics &amp; Illustration Software**
+
+(Version 1.0)
+
+Developed by Mosaddaq
+
+---
+
+| Specification | Details |
+|--------|--------|
+| App Name | VECTOR MASTER |
+| Developer | Mosaddaq |
+| Version | 1.0 |
+| Android | APK |
+| Windows | EXE |
+| Development | Google AI Studio |
+| Source Code | GitHub |
+| Automation | GitHub Actions |
+| UI Inspiration | Adobe Illustrator |
+| Design Policy | Original &amp; Copyright-safe |
+| Target Users | Beginners to Professionals |
+
+## Copy the complete prompt below
+
+নিচের Prompt-টি Google AI Studio-তে সরাসরি ব্যবহার করতে পারবেন।
+
+# MASTER SOFTWARE DEVELOPMENT PROMPT
+
+# PROJECT: VECTOR MASTER
+
+## Professional Vector Graphics & Illustration Software
+
+### Android APK + Windows EXE
+
+You are an expert software architect, senior full-stack developer, graphics engine engineer, UI/UX designer, vector graphics specialist, and cross-platform application developer.
+
+Your task is to PLAN, DESIGN, DEVELOP, TEST, AND DELIVER a complete, functional, professional vector graphics and illustration application named:
+
+**VECTOR MASTER**
+
+Developer: Mosaddaq\
+Version: 1.0
+
+The application must have two fully functional versions:
+
+1. Android Application (APK)
+2. Windows Desktop Software (EXE)
+
+The project will be developed using Google AI Studio, maintained in GitHub, and automatically built through GitHub Actions.
+
+IMPORTANT: This must be a real working vector graphics editor, not merely a UI prototype, static mockup, or demonstration application.
+
+---
+
+# 1. CORE DEVELOPMENT OBJECTIVE
+
+Develop an advanced vector graphics editor inspired by the professional workflow, usability, interface organization, and productivity of the latest Adobe Illustrator.
+
+The application should provide a familiar professional creative workspace, including:
+
+- Title Bar
+- Menu Bar
+- Options / Control Bar
+- Main Toolbar
+- Left Vertical Tools Panel
+- Central Artboard / Canvas
+- Right-Side Dockable Panels
+- Properties Panel
+- Layers Panel
+- Color Panel
+- Swatches Panel
+- Stroke Panel
+- Appearance Panel
+- Align Panel
+- Pathfinder Panel
+- Gradient Panel
+- Transform Panel
+- Character Panel
+- Paragraph Panel
+- Artboards Panel
+- Asset Library
+- Status Bar
+- Contextual Toolbars
+
+Create an original interface based on professional vector editing conventions.
+
+Do not reproduce Adobe Illustrator's proprietary artwork, source code, logos, icons, exact interface assets, or copyrighted visual elements.
+
+Use original VECTOR MASTER branding, custom icons, original graphics, and an independently implemented design system.
+
+# 2. CROSS-PLATFORM ARCHITECTURE
+
+Use a shared, modular application architecture.
+
+Recommended technology stack:
+
+- TypeScript
+- React
+- Vite
+- SVG-based vector rendering engine
+- Canvas API for high-performance previews where appropriate
+- Electron for Windows desktop packaging
+- Capacitor for Android packaging
+- IndexedDB or SQLite for local project storage
+- GitHub Actions for automated builds
+
+Architecture requirements:
+
+A. Shared Core:
+
+- Vector document model
+- Drawing engine
+- Object management
+- Layer management
+- Selection engine
+- Transform engine
+- Color engine
+- Export engine
+- Undo/Redo engine
+
+B. Platform-specific interfaces:
+
+- Desktop: Professional workspace with mouse and keyboard support.
+- Android: Touch-optimized workspace with gesture support and responsive panels.
+
+Do not simply display a mobile interface inside a Windows window.
+
+Create separate responsive workspace layouts while maintaining consistent tools, document formats, and core functionality.
+
+# 3. PROFESSIONAL DESKTOP INTERFACE
+
+Design a modern professional desktop interface inspired by vector illustration software.
+
+## A. Title Bar
+
+Include:
+
+- VECTOR MASTER logo
+- Application name
+- Current document name
+- Minimize
+- Maximize / Restore
+- Close
+- Window controls
+
+## B. Menu Bar
+
+Implement the following menus and their functional commands.
+
+### File
+
+- New
+- New from Template
+- Open
+- Open Recent
+- Save
+- Save As
+- Save a Copy
+- Import
+- Export
+- Export for Screens
+- Document Setup
+- Document Color Mode
+- Print
+- Close Document
+- Exit
+
+### Edit
+
+- Undo
+- Redo
+- Cut
+- Copy
+- Paste
+- Paste in Place
+- Duplicate
+- Delete
+- Select All
+- Deselect
+- Preferences
+- Keyboard Shortcuts
+
+### Object
+
+- Transform
+- Arrange
+- Group
+- Ungroup
+- Lock
+- Unlock All
+- Hide
+- Show All
+- Expand
+- Clipping Mask
+- Compound Path
+- Create Guides
+- Align
+- Distribute
+
+### Type
+
+- Create Text
+- Font Family
+- Font Size
+- Font Weight
+- Character
+- Paragraph
+- Convert to Outlines
+- Text on Path
+
+### Select
+
+- All
+- Inverse
+- Same Fill Color
+- Same Stroke Color
+- Same Appearance
+- Select by Object Type
+
+### Effect
+
+- Drop Shadow
+- Blur
+- Opacity
+- Transparency
+- Distort
+- Transform Effects
+- Basic Vector Effects
+
+### View
+
+- Zoom In
+- Zoom Out
+- Fit Artboard
+- Fit Selection
+- Actual Size
+- Rulers
+- Guides
+- Smart Guides
+- Grid
+- Snap to Grid
+- Snap to Point
+- Show / Hide Edges
+- Presentation Mode
+
+### Window
+
+- Properties
+- Layers
+- Color
+- Swatches
+- Stroke
+- Appearance
+- Align
+- Pathfinder
+- Gradient
+- Transform
+- Character
+- Paragraph
+- Artboards
+- Libraries
+- History
+- Asset Library
+- Reset Workspace
+
+### Help
+
+- Documentation
+- Tutorials
+- Keyboard Shortcuts
+- About VECTOR MASTER
+- Check for Updates
+
+Every menu item must perform its intended action. Do not create non-functional decorative menu commands.
+
+# 4. MAIN TOOLBAR
+
+Create a professional vertical toolbar on the left side of the desktop workspace.
+
+Include the following tools:
+
+1. Selection Tool
+2. Direct Selection Tool
+3. Group Selection Tool
+4. Magic Wand Tool
+5. Lasso Tool
+6. Pen Tool
+7. Add Anchor Point Tool
+8. Delete Anchor Point Tool
+9. Anchor Point Conversion Tool
+10. Curvature Tool
+11. Line Segment Tool
+12. Arc Tool
+13. Rectangle Tool
+14. Rounded Rectangle Tool
+15. Ellipse Tool
+16. Polygon Tool
+17. Star Tool
+18. Spiral Tool
+19. Pencil Tool
+20. Smooth Tool
+21. Eraser Tool
+22. Shape Builder Tool
+23. Paintbrush Tool
+24. Blob Brush Tool
+25. Width Tool
+26. Scissors Tool
+27. Knife Tool
+28. Rotate Tool
+29. Reflect Tool
+30. Scale Tool
+31. Shear Tool
+32. Free Transform Tool
+33. Gradient Tool
+34. Mesh Tool
+35. Eyedropper Tool
+36. Blend Tool
+37. Symbol Tool
+38. Graph Tool
+39. Artboard Tool
+40. Hand Tool
+41. Zoom Tool
+42. Text Tool
+43. Vertical Text Tool
+44. Area Type Tool
+45. Type on a Path Tool
+
+Organize tools into logical groups with expandable flyout tool menus.
+
+Show:
+
+- Tooltips
+- Keyboard shortcuts
+- Selected tool highlight
+- Tool-specific settings
+- Contextual options
+
+Implement the essential tools fully in Version 1.0 and structure advanced tools for future expansion.
+
+# 5. CENTRAL VECTOR WORKSPACE
+
+Create a powerful vector drawing environment.
+
+Requirements:
+
+- Infinite or expandable workspace
+- Multiple artboards
+- White, transparent, and custom canvas backgrounds
+- Zoom from 1% to 6400%
+- Smooth panning
+- Rulers
+- Horizontal and vertical guides
+- Smart guides
+- Grid system
+- Snap to grid
+- Snap to point
+- Snap to object
+- Object alignment indicators
+- Anchor point visualization
+- Selection bounding boxes
+- Transform handles
+- Multi-object selection
+- Drag and drop
+- Mouse-wheel zoom
+- Keyboard shortcuts
+- Context menu
+
+The workspace must support precision editing.
+
+Use SVG as the primary editable vector representation.
+
+Maintain object positions, paths, fills, strokes, groups, and transformations accurately.
+
+# 6. BEGINNER-FRIENDLY PRESET DESIGN SYSTEM
+
+THIS IS ONE OF THE MOST IMPORTANT FEATURES.
+
+The application must be extremely easy for users who have little or no graphic design experience.
+
+Create a dedicated PRESET & TEMPLATE CENTER.
+
+Users should be able to select a ready-made design and customize it instead of creating everything from scratch.
+
+## A. Document Presets
+
+Provide predefined document sizes:
+
+- A4 Portrait
+- A4 Landscape
+- A3 Portrait
+- A3 Landscape
+- A5
+- Letter
+- Legal
+- Business Card
+- ID Card
+- Social Media Post
+- Instagram Square
+- Instagram Story
+- Facebook Cover
+- YouTube Thumbnail
+- YouTube Channel Art
+- Website Banner
+- Presentation Slide
+- Custom Size
+
+Include:
+
+- Width
+- Height
+- Units
+- Orientation
+- Resolution for raster exports
+- Color mode
+- Bleed settings
+
+Provide convenient one-click document creation.
+
+## B. Ready-Made Design Templates
+
+Include original customizable templates for:
+
+- Logo Design
+- Business Logo
+- Company Branding
+- Business Cards
+- Visiting Cards
+- ID Cards
+- Certificates
+- Invitations
+- Posters
+- Flyers
+- Brochures
+- Social Media Graphics
+- YouTube Thumbnails
+- Product Labels
+- Packaging
+- Infographics
+- Charts
+- Icons
+- Illustrations
+- Typography Designs
+- T-Shirt Graphics
+- Stickers
+- Banners
+- Letterheads
+
+All templates must be original or appropriately licensed.
+
+## C. Ready-Made Shapes Library
+
+Provide categorized shapes:
+
+- Basic Shapes
+- Geometric Shapes
+- Arrows
+- Lines
+- Banners
+- Badges
+- Stars
+- Decorative Elements
+- Business Icons
+- Social Media Icons
+- Nature Elements
+- Abstract Shapes
+- Flowchart Elements
+- UI Elements
+
+Users can insert shapes with one click.
+
+## D. Preset Color Palettes
+
+Provide professional preset palettes:
+
+- Modern
+- Corporate
+- Minimal
+- Luxury
+- Pastel
+- Vibrant
+- Vintage
+- Monochrome
+- Nature
+- Technology
+- Warm
+- Cool
+
+Allow one-click application of a palette to selected objects.
+
+## E. Gradient Presets
+
+Provide:
+
+- Linear Gradients
+- Radial Gradients
+- Multi-color Gradients
+- Metallic Gradients
+- Soft Gradients
+- Modern Gradients
+
+Allow users to apply and edit gradient presets easily.
+
+## F. Typography Presets
+
+Provide:
+
+- Heading Styles
+- Subheading Styles
+- Body Text Styles
+- Decorative Typography
+- Business Typography
+- Modern Typography
+
+Support installed fonts and properly licensed bundled fonts.
+
+# 7. RIGHT-SIDE PROFESSIONAL PANELS
+
+Create dockable, collapsible, resizable panels.
+
+## A. Properties Panel
+
+Automatically display relevant properties based on the selected object.
+
+Include:
+
+- Position X/Y
+- Width
+- Height
+- Rotation
+- Horizontal Scale
+- Vertical Scale
+- Fill
+- Stroke
+- Opacity
+- Corner Radius
+- Alignment
+- Object Appearance
+
+## B. Layers Panel
+
+Features:
+
+- Create Layer
+- Delete Layer
+- Rename Layer
+- Duplicate Layer
+- Reorder Layers
+- Hide / Show
+- Lock / Unlock
+- Nested Groups
+- Object Selection
+- Drag and Drop Layer Ordering
+
+## C. Color Panel
+
+Include:
+
+- RGB
+- HEX
+- HSL
+- CMYK interface where supported
+- Color Picker
+- Fill Color
+- Stroke Color
+- No Color
+- Swap Fill and Stroke
+
+## D. Swatches Panel
+
+Features:
+
+- Preset Swatches
+- Custom Swatches
+- Save Swatch
+- Delete Swatch
+- Import Palette
+- Export Palette
+
+## E. Stroke Panel
+
+Features:
+
+- Stroke Width
+- Dashed Lines
+- Dotted Lines
+- Cap Styles
+- Join Styles
+- Miter Limit
+- Arrowheads
+
+## F. Align Panel
+
+Features:
+
+- Align Left
+- Align Center
+- Align Right
+- Align Top
+- Align Middle
+- Align Bottom
+- Distribute Horizontally
+- Distribute Vertically
+- Align to Artboard
+- Align to Selection
+
+## G. Pathfinder Panel
+
+Implement:
+
+- Unite
+- Minus Front
+- Intersect
+- Exclude
+- Divide
+- Merge
+- Crop
+- Outline
+
+These operations must modify vector geometry correctly.
+
+## H. Gradient Panel
+
+Include:
+
+- Linear Gradient
+- Radial Gradient
+- Gradient Stops
+- Gradient Angle
+- Opacity Stops
+- Preset Gradients
+
+## I. Transform Panel
+
+Include:
+
+- Move
+- Rotate
+- Scale
+- Reflect
+- Shear
+- Precise numeric input
+
+## J. Appearance Panel
+
+Include:
+
+- Fill
+- Stroke
+- Opacity
+- Multiple appearances
+- Effect settings
+
+## K. Additional Panels
+
+- Character
+- Paragraph
+- Artboards
+- History
+- Asset Library
+- Export
+- Document Information
+
+Allow panel visibility and workspace customization.
+
+# 8. TEXT AND TYPOGRAPHY ENGINE
+
+Implement a practical text editing system.
+
+Features:
+
+- Insert Text
+- Edit Text
+- Font Family
+- Font Size
+- Bold
+- Italic
+- Underline
+- Alignment
+- Letter Spacing
+- Line Height
+- Character Spacing
+- Paragraph Spacing
+- Text Color
+- Text on Path
+- Text Box
+- Text Rotation
+- Convert Text to Outlines where supported
+
+Support English and Bangla Unicode text.
+
+Ensure proper Bengali font rendering and shaping.
+
+# 9. VECTOR EDITING ENGINE
+
+Core functionality must include:
+
+- Create Vector Objects
+- Edit Vector Paths
+- Edit Anchor Points
+- Bézier Curves
+- Add / Remove Anchor Points
+- Change Handle Direction
+- Object Transformation
+- Group / Ungroup
+- Duplicate
+- Copy / Paste
+- Object Locking
+- Object Visibility
+- Clipping Masks
+- Compound Paths
+- Shape Operations
+- Object Alignment
+- Object Distribution
+- Layer Management
+- Undo / Redo
+- Multiple Selection
+
+Use a robust document model.
+
+Maintain vector editability when saving native project files.
+
+# 10. IMPORT AND EXPORT
+
+## Import Support
+
+Implement appropriate support for:
+
+- SVG
+- PDF
+- PNG
+- JPG / JPEG
+- WebP
+- BMP
+- GIF (raster image import)
+- DXF (where technically feasible)
+
+SVG must be editable after import.
+
+PDF import should preserve vector elements where technically possible.
+
+Raster images must be insertable, scalable, movable, and manageable within the document.
+
+## Export Support
+
+Implement:
+
+- SVG
+- PDF
+- PNG
+- JPG / JPEG
+- WebP
+- DXF (where supported)
+
+Export options:
+
+- Selected Object
+- Selected Artboard
+- All Artboards
+- Custom Resolution
+- Transparent Background
+- Background Color
+- Export Scale
+- File Naming
+- Quality Settings
+
+The native VECTOR MASTER project format should use a versioned, documented, editable format such as .vmp.
+
+# 11. AI-ASSISTED DESIGN FEATURES
+
+Create an AI-assisted design workflow.
+
+Include an optional AI Design Assistant that can:
+
+- Suggest color palettes
+- Suggest font combinations
+- Recommend document layouts
+- Suggest logo concepts
+- Generate design descriptions
+- Recommend suitable templates
+- Provide step-by-step design guidance
+- Explain selected tools
+- Help beginners understand design concepts
+
+Provide optional text-to-vector generation if a suitable AI service is configured.
+
+AI functionality must not block normal offline editing.
+
+Do not hardcode API keys.
+
+Provide secure configuration for external AI services.
+
+# 12. ANDROID APPLICATION
+
+Create a dedicated mobile interface optimized for Android phones and tablets.
+
+Main requirements:
+
+- Touch-friendly interface
+- Responsive layout
+- Drawing canvas
+- Bottom contextual toolbar where appropriate
+- Collapsible tool panels
+- Expandable properties panel
+- Floating quick actions
+- Touch selection
+- Pinch-to-zoom
+- Two-finger canvas panning
+- Object dragging
+- Touch-based anchor point editing
+- Long-press context menu
+- Undo / Redo
+- Layer management
+- Preset templates
+- Shape library
+- Color palettes
+- Import / Export
+- Local project management
+
+Provide a tablet layout that resembles a professional desktop workspace more closely.
+
+Use adaptive layouts rather than simply shrinking the desktop UI.
+
+# 13. WINDOWS DESKTOP APPLICATION
+
+Package the application as a standalone Windows EXE installer.
+
+Requirements:
+
+- Electron-based desktop application
+- Professional desktop workspace
+- Native window controls
+- Mouse and keyboard support
+- Keyboard shortcuts
+- Multi-window document support where feasible
+- File association for .vmp
+- Open files from Windows Explorer
+- Save and Save As dialogs
+- Local file system access
+- High-resolution display support
+- Offline vector editing
+- Installer and portable build options if feasible
+
+Provide:
+
+VECTOR-MASTER-Setup.exe
+
+And, where feasible:
+
+VECTOR-MASTER-Portable.exe
+
+# 14. USER EXPERIENCE
+
+Make the software easy for beginners and powerful for advanced users.
+
+Include three workspace modes:
+
+1. Beginner Workspace
+2. Standard Workspace
+3. Professional Workspace
+
+Beginner Workspace:
+
+- Simplified toolbar
+- Large preset library
+- Guided design workflow
+- Quick color selection
+- Ready-made templates
+- Contextual instructions
+
+Standard Workspace:
+
+- Common vector tools
+- Properties panel
+- Layers
+- Color and typography controls
+
+Professional Workspace:
+
+- Full toolbar
+- Dockable panels
+- Advanced vector controls
+- Detailed properties
+- Keyboard shortcuts
+- Precision editing
+
+Allow switching between modes at any time.
+
+Provide helpful tooltips and first-time onboarding.
+
+# 15. DOCUMENT MANAGEMENT
+
+Implement:
+
+- New Project
+- Open Project
+- Save Project
+- Save As
+- Recent Projects
+- Rename Project
+- Duplicate Project
+- Delete Project
+- Project Preview
+- Auto-save
+- Recovery after unexpected closure
+- Local project folders
+
+Ensure users do not lose work unexpectedly.
+
+# 16. DESIGN SYSTEM AND VISUAL IDENTITY
+
+Create an original premium visual identity for VECTOR MASTER.
+
+Preferred appearance:
+
+- Modern professional interface
+- Dark workspace theme by default
+- Optional light theme
+- Neutral dark panels
+- Clear contrast
+- Subtle borders
+- Professional typography
+- Consistent icon sizes
+- Clean spacing
+- Rounded controls where appropriate
+- Smooth panel transitions
+- Clear selected-tool states
+
+Use an original VECTOR MASTER logo and icon set.
+
+Do not copy Adobe Illustrator branding.
+
+The application should look like a modern professional creative software product.
+
+# 17. PERFORMANCE AND STABILITY
+
+Optimize for:
+
+- Large vector documents
+- Multiple artboards
+- Thousands of vector objects where practical
+- Smooth zoom and pan
+- Efficient rendering
+- Low memory usage
+- Responsive interactions
+- Stable document saving
+- Large SVG imports
+
+Use rendering optimizations and appropriate object caching.
+
+Avoid unnecessary re-rendering.
+
+Implement error handling and recovery mechanisms.
+
+# 18. SECURITY AND PRIVACY
+
+- Do not collect unnecessary user data.
+- Keep projects stored locally by default.
+- Do not expose API keys.
+- Validate imported files.
+- Protect against malformed SVG and unsafe embedded content.
+- Use secure Electron configuration.
+- Disable unnecessary Node integration in renderer processes.
+- Use context isolation and a secure preload bridge.
+- Apply appropriate Android storage permissions.
+
+# 19. GITHUB REPOSITORY STRUCTURE
+
+Create a clean, maintainable repository.
+
+Suggested structure:
+
+VECTOR-MASTER/\
+├── android/\
+├── desktop/\
+├── src/\
+│   ├── app/\
+│   ├── components/\
+│   ├── canvas/\
+│   ├── engine/\
+│   ├── tools/\
+│   ├── panels/\
+│   ├── templates/\
+│   ├── presets/\
+│   ├── assets/\
+│   ├── export/\
+│   ├── import/\
+│   ├── storage/\
+│   └── styles/\
+├── public/\
+├── tests/\
+├── scripts/\
+├── .github/\
+│   └── workflows/\
+│       ├── android-build.yml\
+│       ├── windows-build.yml\
+│       └── release.yml\
+├── capacitor.config.ts\
+├── electron-builder.yml\
+├── package.json\
+├── README.md\
+└── LICENSE
+
+Adjust this structure when technically necessary, but maintain modular architecture.
+
+# 20. GITHUB ACTIONS AUTOMATED BUILD
+
+Create fully functional GitHub Actions workflows.
+
+## Android Workflow
+
+Requirements:
+
+- Install Node.js
+- Install dependencies
+- Build production frontend
+- Sync Capacitor Android
+- Configure Android SDK
+- Build APK
+- Run appropriate tests
+- Upload APK as GitHub Actions artifact
+
+Expected output:
+
+VECTOR-MASTER.apk
+
+If signing credentials are configured through GitHub Secrets, produce a signed release APK.
+
+Never store keystore files or passwords in source code.
+
+## Windows Workflow
+
+Requirements:
+
+- Install Node.js
+- Install dependencies
+- Build production frontend
+- Build Electron application
+- Package Windows EXE
+- Run applicable tests
+- Upload EXE as GitHub Actions artifact
+
+Expected output:
+
+VECTOR-MASTER-Setup.exe
+
+## Release Workflow
+
+When a version tag such as v1.0.0 is pushed:
+
+- Build Android APK
+- Build Windows EXE
+- Generate release notes
+- Publish a GitHub Release
+- Attach the APK and EXE files
+
+Provide clear instructions for downloading both builds from GitHub.
+
+# 21. TESTING AND QUALITY ASSURANCE
+
+Implement tests for:
+
+- Document creation
+- Object creation
+- Selection
+- Object transformation
+- Path editing
+- Layers
+- Color
+- Typography
+- Undo / Redo
+- Import
+- Export
+- Saving and reopening projects
+- Android touch interaction
+- Windows desktop interaction
+
+Fix build errors before considering a release complete.
+
+Do not report features as completed if they are only visual placeholders.
+
+# 22. DEVELOPMENT STRATEGY
+
+Develop in structured phases.
+
+PHASE 1:\
+Create project architecture, branding, application shell, desktop UI, Android UI, title bar, menu bar, toolbar, workspace, and panels.
+
+PHASE 2:\
+Implement the core vector engine, selection, shapes, paths, text, layers, transformations, and undo/redo.
+
+PHASE 3:\
+Implement beginner-friendly presets, templates, color palettes, gradients, and asset library.
+
+PHASE 4:\
+Implement import/export, PDF support, native project format, and document management.
+
+PHASE 5:\
+Implement AI-assisted design features and advanced editing tools.
+
+PHASE 6:\
+Complete Android and Windows packaging.
+
+PHASE 7:\
+Configure GitHub Actions, testing, release automation, and documentation.
+
+Prioritize a stable and usable Version 1.0 over incomplete advanced features.
+
+# 23. CRITICAL DEVELOPMENT INSTRUCTIONS
+
+1. Start by analyzing the full requirements.
+2. Create a detailed implementation plan.
+3. Select a technically appropriate architecture.
+4. Build the actual application, not just a visual prototype.
+5. Use reusable components.
+6. Maintain clean and documented code.
+7. Ensure the Android and Windows versions share the same document engine.
+8. Make every visible essential control functional.
+9. Do not leave dead buttons or fake menus.
+10. Do not replace actual vector operations with screenshots or static images.
+11. Do not claim a build succeeded without verifying it.
+12. Fix errors before moving to the next development phase.
+13. Maintain a working GitHub repository.
+14. Provide clear setup and build instructions.
+15. Do not expose secrets or private credentials.
+
+If the complete scope is too large for one generation, develop it incrementally while preserving the architecture and previously working functionality.
+
+Do not repeatedly rewrite the entire application. Inspect existing files and modify them carefully.
+
+# 24. FINAL DELIVERY REQUIREMENTS
+
+The final deliverables must include:
+
+A. Android:
+
+- Functional VECTOR MASTER APK
+- Android phone support
+- Android tablet support
+- Installable application
+
+B. Windows:
+
+- Functional VECTOR MASTER EXE installer
+- Desktop workspace
+- Local file support
+- Installable software
+
+C. GitHub:
+
+- Complete source code
+- README documentation
+- GitHub Actions workflows
+- Automated APK build
+- Automated EXE build
+- GitHub Releases
+
+D. Application identity:
+
+- Name: VECTOR MASTER
+- Developer: Mosaddaq
+- Version: 1.0
+
+E. Documentation:
+
+- Installation instructions
+- Build instructions
+- Feature documentation
+- Keyboard shortcuts
+- Beginner tutorial
+- Troubleshooting guide
+
+# FINAL INSTRUCTION
+
+Begin development now.
+
+First, inspect the available Google AI Studio development environment and establish the project architecture.
+
+Then create the actual working VECTOR MASTER application step by step.
+
+The ultimate objective is to deliver a professional, beginner-friendly, powerful vector graphics application for Android and Windows, inspired by the workflow of professional vector design software, with original branding, original UI assets, functional editing tools, ready-made design presets, and fully automated GitHub APK/EXE builds.
+
+**PROJECT NAME: VECTOR MASTER**\
+**DEVELOPER: MOSADDAQ**\
+**VERSION: 1.0**\
+**TAGLINE: Create. Design. Illustrate.**
+
+
+
+---
+
+## আমার কিছু গুরুত্বপূর্ণ টেকনিক্যাল পরামর্শ
+
+আপনার অ্যাপটির ক্ষেত্রে কয়েকটি বিষয় বিশেষভাবে গুরুত্বপূর্ণ।
+
+### ১\. প্রস্তাবিত User Interface
+
+
+আমি এই Layout-টি প্রস্তাব করছি\:
+
+| Position | Interface |
+|--------|--------|
+| Top | Title Bar |
+| Below Title | Menu Bar |
+| Below Menu | Contextual Options Bar |
+| Left | Main Drawing Toolbar |
+| Center | Artboard / Canvas |
+| Right | Properties &amp; Layers Panels |
+| Bottom | Status Bar / Zoom Controls |
+
+### ২\. Beginner-Friendly Preset System
+
+
+আপনার জন্য সবচেয়ে গুরুত্বপূর্ণ হবে এই পাঁচটি সুবিধা\:
+
+1. **One-Click Templates\:** আগে থেকেই তৈরি ডিজাইন নিয়ে নিজের মতো পরিবর্তন করা।
+2. **Ready-Made Shapes\:** বিভিন্ন আইকন, শেপ, অ্যারো, ব্যানার ও ডিজাইন এলিমেন্ট।
+3. **Color Presets\:** সুন্দর কালার কম্বিনেশন নিজে তৈরি না করেও ব্যবহার করা।
+4. **Gradient Presets\:** এক ক্লিকে প্রফেশনাল গ্রেডিয়েন্ট ব্যবহার করা।
+5. **Guided Design\:** কোন কাজের জন্য কোন Tool ব্যবহার করবেন, সেটি অ্যাপ নিজেই বুঝিয়ে দেবে।
+
+### ৩\. গুরুত্বপূর্ণ প্রযুক্তিগত সিদ্ধান্ত
+
+আমার পরামর্শ হচ্ছে\:
+
+| বিষয় | প্রযুক্তি |
+|--------|--------|
+| Main UI | React + TypeScript |
+| Vector Engine | SVG |
+| Windows EXE | Electron |
+| Android APK | Capacitor |
+| Build Automation | GitHub Actions |
+| Native File | \.vmp |
+| Main Export | SVG, PDF, PNG, JPG |
+| Local Storage | IndexedDB / SQLite |
+
+**বিশেষ সতর্কতা\:** Google AI Studio মূলত কোড তৈরি ও উন্নয়নে সহায়তা করবে। APK এবং EXE তৈরির কাজ GitHub Actions করবে। AI Studio নিজে সরাসরি দুই প্ল্যাটফর্মের ইনস্টলার তৈরি করবে—এমনভাবে পরিকল্পনা করবেন না।
+
+### ৪\. Version 1.0-এর জন্য আমার অগ্রাধিকার
+
+সব ফিচার একসঙ্গে তৈরি করতে গেলে সফটওয়্যারটি অসম্পূর্ণ থেকে যাওয়ার ঝুঁকি রয়েছে।
+
+তাই প্রথম সংস্করণে এগুলো সম্পূর্ণ কার্যকর করা উচিত\:
+
+- Drawing &amp; Selection Tools
+- Pen &amp; Anchor Point Editing
+- Basic Shapes
+- Text Editing
+- Layers Management
+- Color &amp; Gradient
+- Alignment &amp; Pathfinder
+- Templates &amp; Presets
+- SVG / PDF / PNG Export
+- Save &amp; Open Project
+
+পরবর্তী সংস্করণে Advanced Mesh, Blend, Graph, AI Vector Generation ইত্যাদি যুক্ত করা যাবে।
+
+**আমার চূড়ান্ত পরামর্শ\:** VECTOR MASTER-কে শুধু Adobe Illustrator-এর মতো দেখতে একটি অ্যাপ না বানিয়ে, Adobe Illustrator-এর মতো কাজ করার সক্ষমতাসম্পন্ন কিন্তু নতুন ব্যবহারকারীদের জন্য আরও সহজ একটি স্বতন্ত্র Vector Graphics Software হিসেবে তৈরি করুন। এতে আপনার সফটওয়্যারটির বাস্তব ব্যবহারযোগ্যতা অনেক বেশি হবে।

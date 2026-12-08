@@ -1,0 +1,935 @@
+import React, { useState } from 'react';
+import {
+  AlignCenterHorizontal,
+  AlignCenterVertical,
+  AlignEndHorizontal,
+  AlignEndVertical,
+  AlignStartHorizontal,
+  AlignStartVertical,
+  ArrowLeftRight,
+  Copy,
+  Eye,
+  EyeOff,
+  Lock,
+  Plus,
+  Trash2,
+  Unlock,
+  Upload,
+  Download,
+} from 'lucide-react';
+import { PathfinderOp } from '../engine/booleanOps';
+import {
+  cmykToHex,
+  hexToCmyk,
+  hexToHsl,
+  hexToRgb,
+  hslToHex,
+  normalizeHex,
+  rgbToHex,
+} from '../engine/colorEngine';
+import { AlignMode, DistributeMode } from '../engine/documentFactory';
+import { nextId } from '../engine/pathEngine';
+import { Artboard, GradientDef, VectorDocument, VectorObject } from '../engine/types';
+import { GRADIENT_PRESETS } from '../presets/presetsData';
+
+interface SharedPanelProps {
+  doc: VectorDocument;
+  activeArtboard: Artboard;
+  selectedObjects: VectorObject[];
+  selectedIds: string[];
+  setSelectedIds: (ids: string[]) => void;
+  onCommitDoc: (updater: (draft: VectorDocument) => void, label?: string) => void;
+  onUpdateSelected: (patch: Partial<VectorObject> | ((o: VectorObject) => Partial<VectorObject>), label?: string) => void;
+  onAlign: (mode: AlignMode, toArtboard: boolean) => void;
+  onDistribute: (mode: DistributeMode) => void;
+  onPathfinder: (op: PathfinderOp) => void;
+  onApplyGradient: (g: GradientDef) => void;
+  onAddLayer: () => void;
+  onDeleteLayer: (id: string) => void;
+  onDuplicateLayer: (id: string) => void;
+}
+
+export const PropertiesPanel: React.FC<SharedPanelProps> = ({
+  selectedObjects,
+  onUpdateSelected,
+  onAlign,
+}) => {
+  const obj = selectedObjects[0];
+  if (!obj) {
+    return (
+      <div className="p-3 text-xs text-[var(--vm-text-muted)] space-y-2">
+        <p>Select any object on the artboard to inspect and edit its position, size, fill, stroke, and effects.</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="p-3 space-y-4 text-xs">
+      <div className="flex items-center justify-between">
+        <input
+          type="text"
+          value={obj.name}
+          onChange={(e) => onUpdateSelected({ name: e.target.value }, 'Rename Object')}
+          className="w-full px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] text-[var(--vm-text-primary)] font-medium"
+        />
+      </div>
+
+      {/* Geometry */}
+      <div className="space-y-1.5">
+        <div className="text-[11px] font-semibold text-[var(--vm-text-secondary)]">Transform</div>
+        <div className="grid grid-cols-2 gap-2">
+          {[
+            { label: 'X', val: Math.round(obj.x), set: (v: number) => onUpdateSelected({ x: v }, 'Set X') },
+            { label: 'Y', val: Math.round(obj.y), set: (v: number) => onUpdateSelected({ y: v }, 'Set Y') },
+            { label: 'W', val: Math.round(obj.width), set: (v: number) => onUpdateSelected({ width: Math.max(1, v) }, 'Set Width') },
+            { label: 'H', val: Math.round(obj.height), set: (v: number) => onUpdateSelected({ height: Math.max(1, v) }, 'Set Height') },
+            { label: 'Rot °', val: Math.round(obj.rotation), set: (v: number) => onUpdateSelected({ rotation: v }, 'Set Rotation') },
+            { label: 'Opacity %', val: Math.round(obj.opacity * 100), set: (v: number) => onUpdateSelected({ opacity: Math.max(0, Math.min(1, v / 100)) }, 'Set Opacity') },
+          ].map((f) => (
+            <label key={f.label} className="flex items-center justify-between gap-1 px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)]">
+              <span className="text-[11px] text-[var(--vm-text-muted)]">{f.label}</span>
+              <input
+                type="number"
+                value={f.val}
+                onChange={(e) => f.set(Number(e.target.value) || 0)}
+                className="w-14 text-right bg-transparent font-mono-tabular text-[var(--vm-text-primary)] focus:outline-none"
+              />
+            </label>
+          ))}
+        </div>
+        {obj.type === 'rect' && (
+          <label className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)]">
+            <span className="text-[11px] text-[var(--vm-text-muted)]">Corner Radius</span>
+            <input
+              type="number"
+              min={0}
+              value={obj.rx ?? 0}
+              onChange={(e) => {
+                const r = Math.max(0, Number(e.target.value) || 0);
+                onUpdateSelected({ rx: r, ry: r }, 'Corner Radius');
+              }}
+              className="w-16 text-right bg-transparent font-mono-tabular text-[var(--vm-text-primary)] focus:outline-none"
+            />
+          </label>
+        )}
+      </div>
+
+      {/* Appearance */}
+      <div className="space-y-1.5">
+        <div className="text-[11px] font-semibold text-[var(--vm-text-secondary)]">Appearance</div>
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[var(--vm-text-muted)]">Fill</span>
+          <div className="flex items-center gap-1.5">
+            <input
+              type="color"
+              value={obj.fill.color || '#38BDF8'}
+              onChange={(e) => onUpdateSelected({ fill: { type: 'solid', color: e.target.value } }, 'Fill Color')}
+              className="w-7 h-6 rounded border border-[var(--vm-border)] bg-transparent cursor-pointer"
+            />
+            <button
+              type="button"
+              onClick={() => onUpdateSelected({ fill: { type: 'none', color: obj.fill.color } }, 'No Fill')}
+              className="px-2 py-0.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] text-[10px]"
+            >
+              None
+            </button>
+          </div>
+        </div>
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[var(--vm-text-muted)]">Stroke</span>
+          <div className="flex items-center gap-1.5">
+            <input
+              type="color"
+              value={obj.stroke.color || '#0F172A'}
+              onChange={(e) =>
+                onUpdateSelected(
+                  (o) => ({ stroke: { ...o.stroke, type: 'solid', color: e.target.value, width: Math.max(1, o.stroke.width) } }),
+                  'Stroke Color'
+                )
+              }
+              className="w-7 h-6 rounded border border-[var(--vm-border)] bg-transparent cursor-pointer"
+            />
+            <input
+              type="number"
+              min={0}
+              max={64}
+              value={obj.stroke.width}
+              onChange={(e) => {
+                const w = Math.max(0, Number(e.target.value) || 0);
+                onUpdateSelected((o) => ({ stroke: { ...o.stroke, type: w === 0 ? 'none' : 'solid', width: w } }), 'Stroke Width');
+              }}
+              className="w-12 px-1.5 py-0.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] text-right font-mono-tabular"
+            />
+          </div>
+        </div>
+      </div>
+
+      {/* Quick Align */}
+      <div className="space-y-1.5">
+        <div className="text-[11px] font-semibold text-[var(--vm-text-secondary)]">Quick Align</div>
+        <div className="grid grid-cols-6 gap-1">
+          {(
+            [
+              ['left', <AlignStartVertical className="w-3.5 h-3.5" />],
+              ['center', <AlignCenterVertical className="w-3.5 h-3.5" />],
+              ['right', <AlignEndVertical className="w-3.5 h-3.5" />],
+              ['top', <AlignStartHorizontal className="w-3.5 h-3.5" />],
+              ['middle', <AlignCenterHorizontal className="w-3.5 h-3.5" />],
+              ['bottom', <AlignEndHorizontal className="w-3.5 h-3.5" />],
+            ] as Array<[AlignMode, React.ReactNode]>
+          ).map(([mode, icon]) => (
+            <button
+              key={mode}
+              type="button"
+              onClick={() => onAlign(mode, selectedObjects.length === 1)}
+              title={`Align ${mode}`}
+              className="p-1.5 rounded bg-[var(--vm-bg-elevated)] hover:bg-sky-500/20 border border-[var(--vm-border)] flex items-center justify-center"
+            >
+              {icon}
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export const LayersPanel: React.FC<SharedPanelProps> = ({
+  doc,
+  selectedIds,
+  setSelectedIds,
+  onCommitDoc,
+  onAddLayer,
+  onDeleteLayer,
+  onDuplicateLayer,
+}) => {
+  const [draggedLayerIdx, setDraggedLayerIdx] = useState<number | null>(null);
+
+  return (
+    <div className="p-2 space-y-2 text-xs">
+      <div className="flex items-center justify-between px-1">
+        <span className="font-semibold text-[var(--vm-text-secondary)]">Layers ({doc.layers.length})</span>
+        <button
+          type="button"
+          onClick={onAddLayer}
+          className="px-2 py-1 rounded bg-sky-600 hover:bg-sky-500 text-white flex items-center gap-1 text-[11px]"
+        >
+          <Plus className="w-3 h-3" /> New Layer
+        </button>
+      </div>
+
+      <div className="space-y-1.5 max-h-80 overflow-y-auto">
+        {doc.layers.map((layer, idx) => {
+          const isActive = layer.id === doc.activeLayerId;
+          return (
+            <div
+              key={layer.id}
+              draggable
+              onDragStart={() => setDraggedLayerIdx(idx)}
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={() => {
+                if (draggedLayerIdx === null || draggedLayerIdx === idx) return;
+                onCommitDoc((draft) => {
+                  const [moved] = draft.layers.splice(draggedLayerIdx, 1);
+                  draft.layers.splice(idx, 0, moved);
+                }, 'Reorder Layers');
+                setDraggedLayerIdx(null);
+              }}
+              className={`rounded-lg border transition-colors ${
+                isActive ? 'border-sky-500/60 bg-sky-500/10' : 'border-[var(--vm-border)] bg-[var(--vm-bg-elevated)]'
+              }`}
+            >
+              <div
+                className="flex items-center justify-between px-2 py-1.5 cursor-pointer gap-1"
+                onClick={() => onCommitDoc((d) => { d.activeLayerId = layer.id; }, 'Select Layer')}
+              >
+                <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                  <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: layer.color }} />
+                  <input
+                    type="text"
+                    value={layer.name}
+                    onClick={(e) => e.stopPropagation()}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      onCommitDoc((d) => {
+                        const l = d.layers.find((x) => x.id === layer.id);
+                        if (l) l.name = val;
+                      }, 'Rename Layer');
+                    }}
+                    className="w-full bg-transparent text-xs font-medium text-[var(--vm-text-primary)] focus:outline-none truncate"
+                  />
+                </div>
+                <div className="flex items-center gap-0.5 shrink-0">
+                  <button
+                    type="button"
+                    title="Toggle Visibility"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onCommitDoc((d) => {
+                        const l = d.layers.find((x) => x.id === layer.id);
+                        if (l) l.visible = !l.visible;
+                      }, 'Toggle Layer Visibility');
+                    }}
+                    className="p-1 rounded hover:bg-black/15"
+                  >
+                    {layer.visible ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5 opacity-40" />}
+                  </button>
+                  <button
+                    type="button"
+                    title="Toggle Lock"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onCommitDoc((d) => {
+                        const l = d.layers.find((x) => x.id === layer.id);
+                        if (l) l.locked = !l.locked;
+                      }, 'Toggle Layer Lock');
+                    }}
+                    className="p-1 rounded hover:bg-black/15"
+                  >
+                    {layer.locked ? <Lock className="w-3.5 h-3.5 text-amber-400" /> : <Unlock className="w-3.5 h-3.5 opacity-60" />}
+                  </button>
+                  <button
+                    type="button"
+                    title="Duplicate Layer"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onDuplicateLayer(layer.id);
+                    }}
+                    className="p-1 rounded hover:bg-black/15"
+                  >
+                    <Copy className="w-3.5 h-3.5 opacity-70" />
+                  </button>
+                  {doc.layers.length > 1 && (
+                    <button
+                      type="button"
+                      title="Delete Layer"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onDeleteLayer(layer.id);
+                      }}
+                      className="p-1 rounded hover:bg-rose-500/20 text-rose-400"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Layer objects list */}
+              {layer.objectIds.length > 0 && (
+                <div className="border-t border-[var(--vm-border-subtle)] px-2 py-1 space-y-0.5 max-h-36 overflow-y-auto">
+                  {[...layer.objectIds].reverse().map((oid) => {
+                    const obj = doc.objects[oid];
+                    if (!obj) return null;
+                    const isSel = selectedIds.includes(oid);
+                    return (
+                      <div
+                        key={oid}
+                        onClick={() => setSelectedIds([oid])}
+                        className={`flex items-center justify-between px-1.5 py-1 rounded cursor-pointer text-[11px] ${
+                          isSel ? 'bg-sky-500/25 text-sky-300' : 'text-[var(--vm-text-secondary)] hover:bg-black/10'
+                        }`}
+                      >
+                        <span className="truncate">{obj.name}</span>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onCommitDoc((d) => {
+                                if (d.objects[oid]) d.objects[oid].visible = !d.objects[oid].visible;
+                              }, 'Toggle Object Visibility');
+                            }}
+                          >
+                            {obj.visible ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3 opacity-40" />}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onCommitDoc((d) => {
+                                if (d.objects[oid]) d.objects[oid].locked = !d.objects[oid].locked;
+                              }, 'Toggle Object Lock');
+                            }}
+                          >
+                            {obj.locked ? <Lock className="w-3 h-3 text-amber-400" /> : <Unlock className="w-3 h-3 opacity-50" />}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+};
+
+export const ColorPanel: React.FC<SharedPanelProps> = ({ selectedObjects, onUpdateSelected }) => {
+  const [target, setTarget] = useState<'fill' | 'stroke'>('fill');
+  const [mode, setMode] = useState<'RGB' | 'HSL' | 'CMYK'>('RGB');
+  const obj = selectedObjects[0];
+  const activeHex = target === 'fill' ? obj?.fill.color ?? '#38BDF8' : obj?.stroke.color ?? '#0F172A';
+
+  const applyHex = (hex: string) => {
+    const clean = normalizeHex(hex);
+    if (!obj) return;
+    if (target === 'fill') {
+      onUpdateSelected({ fill: { type: 'solid', color: clean } }, 'Fill Color');
+    } else {
+      onUpdateSelected((o) => ({ stroke: { ...o.stroke, type: 'solid', color: clean, width: Math.max(1, o.stroke.width) } }), 'Stroke Color');
+    }
+  };
+
+  const rgb = hexToRgb(activeHex);
+  const hsl = hexToHsl(activeHex);
+  const cmyk = hexToCmyk(activeHex);
+
+  return (
+    <div className="p-3 space-y-3 text-xs">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex rounded bg-[var(--vm-bg-elevated)] p-0.5 border border-[var(--vm-border)]">
+          {(['fill', 'stroke'] as const).map((t) => (
+            <button
+              key={t}
+              type="button"
+              onClick={() => setTarget(t)}
+              className={`px-2.5 py-1 rounded capitalize text-[11px] font-medium ${
+                target === t ? 'bg-sky-600 text-white' : 'text-[var(--vm-text-secondary)]'
+              }`}
+            >
+              {t}
+            </button>
+          ))}
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            if (!obj) return;
+            onUpdateSelected(
+              (o) => ({
+                fill: { type: o.stroke.type, color: o.stroke.color },
+                stroke: { ...o.stroke, type: o.fill.type, color: o.fill.color, width: Math.max(1, o.stroke.width) },
+              }),
+              'Swap Fill & Stroke'
+            );
+          }}
+          title="Swap Fill & Stroke"
+          className="p-1.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)]"
+        >
+          <ArrowLeftRight className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            if (!obj) return;
+            if (target === 'fill') onUpdateSelected({ fill: { type: 'none', color: activeHex } }, 'No Fill');
+            else onUpdateSelected((o) => ({ stroke: { ...o.stroke, type: 'none', width: 0 } }), 'No Stroke');
+          }}
+          className="px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] text-[11px]"
+        >
+          None
+        </button>
+      </div>
+
+      <div className="flex items-center gap-2">
+        <input
+          type="color"
+          value={activeHex}
+          onChange={(e) => applyHex(e.target.value)}
+          className="w-10 h-8 rounded border border-[var(--vm-border)] bg-transparent cursor-pointer"
+        />
+        <input
+          type="text"
+          value={activeHex}
+          onChange={(e) => {
+            if (/^#?[0-9a-fA-F]{6}$/.test(e.target.value)) applyHex(e.target.value);
+          }}
+          className="flex-1 px-2 py-1.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] font-mono-tabular uppercase"
+        />
+      </div>
+
+      <div className="flex gap-1 border-b border-[var(--vm-border-subtle)] pb-1.5">
+        {(['RGB', 'HSL', 'CMYK'] as const).map((m) => (
+          <button
+            key={m}
+            type="button"
+            onClick={() => setMode(m)}
+            className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
+              mode === m ? 'bg-sky-500/20 text-sky-400' : 'text-[var(--vm-text-muted)]'
+            }`}
+          >
+            {m}
+          </button>
+        ))}
+      </div>
+
+      {mode === 'RGB' && (
+        <div className="space-y-2">
+          {(
+            [
+              ['R', rgb.r, (v: number) => applyHex(rgbToHex({ ...rgb, r: v }))],
+              ['G', rgb.g, (v: number) => applyHex(rgbToHex({ ...rgb, g: v }))],
+              ['B', rgb.b, (v: number) => applyHex(rgbToHex({ ...rgb, b: v }))],
+            ] as Array<[string, number, (v: number) => void]>
+          ).map(([lbl, val, fn]) => (
+            <label key={lbl} className="flex items-center gap-2">
+              <span className="w-4 font-mono-tabular text-[var(--vm-text-muted)]">{lbl}</span>
+              <input type="range" min={0} max={255} value={val} onChange={(e) => fn(Number(e.target.value))} className="flex-1 accent-sky-500" />
+              <span className="w-8 text-right font-mono-tabular">{val}</span>
+            </label>
+          ))}
+        </div>
+      )}
+
+      {mode === 'HSL' && (
+        <div className="space-y-2">
+          {(
+            [
+              ['H', hsl.h, 360, (v: number) => applyHex(hslToHex({ ...hsl, h: v }))],
+              ['S', hsl.s, 100, (v: number) => applyHex(hslToHex({ ...hsl, s: v }))],
+              ['L', hsl.l, 100, (v: number) => applyHex(hslToHex({ ...hsl, l: v }))],
+            ] as Array<[string, number, number, (v: number) => void]>
+          ).map(([lbl, val, max, fn]) => (
+            <label key={lbl} className="flex items-center gap-2">
+              <span className="w-4 font-mono-tabular text-[var(--vm-text-muted)]">{lbl}</span>
+              <input type="range" min={0} max={max} value={val} onChange={(e) => fn(Number(e.target.value))} className="flex-1 accent-sky-500" />
+              <span className="w-8 text-right font-mono-tabular">{val}</span>
+            </label>
+          ))}
+        </div>
+      )}
+
+      {mode === 'CMYK' && (
+        <div className="space-y-2">
+          {(
+            [
+              ['C', cmyk.c, (v: number) => applyHex(cmykToHex({ ...cmyk, c: v }))],
+              ['M', cmyk.m, (v: number) => applyHex(cmykToHex({ ...cmyk, m: v }))],
+              ['Y', cmyk.y, (v: number) => applyHex(cmykToHex({ ...cmyk, y: v }))],
+              ['K', cmyk.k, (v: number) => applyHex(cmykToHex({ ...cmyk, k: v }))],
+            ] as Array<[string, number, (v: number) => void]>
+          ).map(([lbl, val, fn]) => (
+            <label key={lbl} className="flex items-center gap-2">
+              <span className="w-4 font-mono-tabular text-[var(--vm-text-muted)]">{lbl}</span>
+              <input type="range" min={0} max={100} value={val} onChange={(e) => fn(Number(e.target.value))} className="flex-1 accent-sky-500" />
+              <span className="w-8 text-right font-mono-tabular">{val}%</span>
+            </label>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
+
+export const SwatchesPanel: React.FC<SharedPanelProps> = ({ doc, selectedObjects, onCommitDoc, onUpdateSelected }) => {
+  const handleSaveCurrent = () => {
+    const color = selectedObjects[0]?.fill.color ?? '#38BDF8';
+    onCommitDoc((d) => {
+      d.swatches.push({ id: nextId('sw'), name: color, color, custom: true });
+    }, 'Save Swatch');
+  };
+
+  const handleExportPalette = () => {
+    const blob = new Blob([JSON.stringify(doc.swatches, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${doc.name}-swatches.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <div className="p-3 space-y-3 text-xs">
+      <div className="flex items-center justify-between gap-1">
+        <button
+          type="button"
+          onClick={handleSaveCurrent}
+          className="px-2 py-1 rounded bg-sky-600 hover:bg-sky-500 text-white text-[11px] flex items-center gap-1"
+        >
+          <Plus className="w-3 h-3" /> Save Swatch
+        </button>
+        <div className="flex items-center gap-1">
+          <label className="p-1.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] cursor-pointer" title="Import Palette JSON">
+            <Upload className="w-3 h-3" />
+            <input
+              type="file"
+              accept=".json"
+              className="hidden"
+              onChange={async (e) => {
+                const file = e.target.files?.[0];
+                if (!file) return;
+                try {
+                  const arr = JSON.parse(await file.text());
+                  if (Array.isArray(arr)) {
+                    onCommitDoc((d) => {
+                      arr.forEach((c) => {
+                        if (typeof c === 'string') d.swatches.push({ id: nextId('sw'), name: c, color: c, custom: true });
+                        else if (c?.color) d.swatches.push({ id: nextId('sw'), name: c.name || c.color, color: c.color, custom: true });
+                      });
+                    }, 'Import Swatches');
+                  }
+                } catch {
+                  // Ignore invalid file
+                }
+              }}
+            />
+          </label>
+          <button
+            type="button"
+            onClick={handleExportPalette}
+            title="Export Palette JSON"
+            className="p-1.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)]"
+          >
+            <Download className="w-3 h-3" />
+          </button>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-6 gap-1.5">
+        {doc.swatches.map((sw) => (
+          <div key={sw.id} className="group relative">
+            <button
+              type="button"
+              title={sw.name}
+              onClick={() => onUpdateSelected({ fill: { type: 'solid', color: sw.color } }, `Apply Swatch ${sw.name}`)}
+              className="w-full aspect-square rounded border border-white/20 hover:scale-105 transition-transform"
+              style={{ backgroundColor: sw.color }}
+            />
+            {sw.custom && (
+              <button
+                type="button"
+                title="Delete Swatch"
+                onClick={() =>
+                  onCommitDoc((d) => {
+                    d.swatches = d.swatches.filter((x) => x.id !== sw.id);
+                  }, 'Delete Swatch')
+                }
+                className="hidden group-hover:flex absolute -top-1 -right-1 w-4 h-4 rounded-full bg-rose-600 text-white items-center justify-center text-[9px]"
+              >
+                ×
+              </button>
+            )}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+};
+
+export const StrokePanel: React.FC<SharedPanelProps> = ({ selectedObjects, onUpdateSelected }) => {
+  const obj = selectedObjects[0];
+  if (!obj) return <div className="p-3 text-xs text-[var(--vm-text-muted)]">Select an object to configure stroke settings.</div>;
+
+  return (
+    <div className="p-3 space-y-3 text-xs">
+      <label className="flex items-center justify-between gap-2">
+        <span className="text-[var(--vm-text-secondary)]">Stroke Weight</span>
+        <input
+          type="number"
+          min={0}
+          max={100}
+          value={obj.stroke.width}
+          onChange={(e) => {
+            const w = Math.max(0, Number(e.target.value) || 0);
+            onUpdateSelected((o) => ({ stroke: { ...o.stroke, type: w === 0 ? 'none' : 'solid', width: w } }), 'Stroke Weight');
+          }}
+          className="w-16 px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] text-right font-mono-tabular"
+        />
+      </label>
+
+      <div className="space-y-1">
+        <span className="text-[var(--vm-text-secondary)]">Line Style</span>
+        <div className="grid grid-cols-3 gap-1">
+          {[
+            { label: 'Solid', arr: [] },
+            { label: 'Dashed', arr: [10, 6] },
+            { label: 'Dotted', arr: [2, 6] },
+          ].map((preset) => (
+            <button
+              key={preset.label}
+              type="button"
+              onClick={() => onUpdateSelected((o) => ({ stroke: { ...o.stroke, dashArray: preset.arr } }), `Stroke ${preset.label}`)}
+              className="px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500 text-[11px]"
+            >
+              {preset.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="grid grid-cols-2 gap-2">
+        <label className="space-y-1">
+          <span className="text-[11px] text-[var(--vm-text-muted)]">Cap</span>
+          <select
+            value={obj.stroke.lineCap}
+            onChange={(e) => onUpdateSelected((o) => ({ stroke: { ...o.stroke, lineCap: e.target.value as 'butt' | 'round' | 'square' } }), 'Stroke Cap')}
+            className="w-full px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)]"
+          >
+            <option value="butt">Butt</option>
+            <option value="round">Round</option>
+            <option value="square">Square</option>
+          </select>
+        </label>
+        <label className="space-y-1">
+          <span className="text-[11px] text-[var(--vm-text-muted)]">Join</span>
+          <select
+            value={obj.stroke.lineJoin}
+            onChange={(e) => onUpdateSelected((o) => ({ stroke: { ...o.stroke, lineJoin: e.target.value as 'miter' | 'round' | 'bevel' } }), 'Stroke Join')}
+            className="w-full px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)]"
+          >
+            <option value="miter">Miter</option>
+            <option value="round">Round</option>
+            <option value="bevel">Bevel</option>
+          </select>
+        </label>
+      </div>
+
+      <label className="flex items-center justify-between gap-2">
+        <span className="text-[var(--vm-text-secondary)]">Miter Limit</span>
+        <input
+          type="number"
+          min={1}
+          max={40}
+          value={obj.stroke.miterLimit}
+          onChange={(e) => onUpdateSelected((o) => ({ stroke: { ...o.stroke, miterLimit: Math.max(1, Number(e.target.value) || 4) } }), 'Miter Limit')}
+          className="w-16 px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] text-right font-mono-tabular"
+        />
+      </label>
+
+      <div className="grid grid-cols-2 gap-2">
+        <label className="space-y-1">
+          <span className="text-[11px] text-[var(--vm-text-muted)]">Start Arrow</span>
+          <select
+            value={obj.stroke.startArrow}
+            onChange={(e) => onUpdateSelected((o) => ({ stroke: { ...o.stroke, startArrow: e.target.value as 'none' | 'arrow' | 'circle' | 'diamond' } }), 'Start Arrow')}
+            className="w-full px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)]"
+          >
+            <option value="none">None</option>
+            <option value="arrow">Arrow</option>
+            <option value="circle">Circle</option>
+            <option value="diamond">Diamond</option>
+          </select>
+        </label>
+        <label className="space-y-1">
+          <span className="text-[11px] text-[var(--vm-text-muted)]">End Arrow</span>
+          <select
+            value={obj.stroke.endArrow}
+            onChange={(e) => onUpdateSelected((o) => ({ stroke: { ...o.stroke, endArrow: e.target.value as 'none' | 'arrow' | 'circle' | 'diamond' } }), 'End Arrow')}
+            className="w-full px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)]"
+          >
+            <option value="none">None</option>
+            <option value="arrow">Arrow</option>
+            <option value="circle">Circle</option>
+            <option value="diamond">Diamond</option>
+          </select>
+        </label>
+      </div>
+    </div>
+  );
+};
+
+export const AlignPanel: React.FC<SharedPanelProps> = ({ onAlign, onDistribute }) => {
+  const [toArtboard, setToArtboard] = useState(true);
+
+  return (
+    <div className="p-3 space-y-3 text-xs">
+      <div className="flex items-center justify-between">
+        <span className="text-[var(--vm-text-secondary)]">Align To</span>
+        <div className="flex rounded bg-[var(--vm-bg-elevated)] p-0.5 border border-[var(--vm-border)]">
+          <button
+            type="button"
+            onClick={() => setToArtboard(false)}
+            className={`px-2 py-0.5 rounded text-[11px] ${!toArtboard ? 'bg-sky-600 text-white' : 'text-[var(--vm-text-secondary)]'}`}
+          >
+            Selection
+          </button>
+          <button
+            type="button"
+            onClick={() => setToArtboard(true)}
+            className={`px-2 py-0.5 rounded text-[11px] ${toArtboard ? 'bg-sky-600 text-white' : 'text-[var(--vm-text-secondary)]'}`}
+          >
+            Artboard
+          </button>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-3 gap-1.5">
+        {(['left', 'center', 'right', 'top', 'middle', 'bottom'] as AlignMode[]).map((m) => (
+          <button
+            key={m}
+            type="button"
+            onClick={() => onAlign(m, toArtboard)}
+            className="px-2 py-1.5 rounded bg-[var(--vm-bg-elevated)] hover:bg-sky-500/20 border border-[var(--vm-border)] capitalize text-[11px]"
+          >
+            {m}
+          </button>
+        ))}
+      </div>
+
+      <div className="pt-2 border-t border-[var(--vm-border-subtle)] grid grid-cols-2 gap-1.5">
+        <button
+          type="button"
+          onClick={() => onDistribute('horizontal')}
+          className="px-2 py-1.5 rounded bg-[var(--vm-bg-elevated)] hover:bg-sky-500/20 border border-[var(--vm-border)] text-[11px]"
+        >
+          Distribute H
+        </button>
+        <button
+          type="button"
+          onClick={() => onDistribute('vertical')}
+          className="px-2 py-1.5 rounded bg-[var(--vm-bg-elevated)] hover:bg-sky-500/20 border border-[var(--vm-border)] text-[11px]"
+        >
+          Distribute V
+        </button>
+      </div>
+    </div>
+  );
+};
+
+export const PathfinderPanel: React.FC<SharedPanelProps> = ({ selectedObjects, onPathfinder }) => {
+  const ops: Array<{ id: PathfinderOp; label: string }> = [
+    { id: 'unite', label: 'Unite' },
+    { id: 'minus-front', label: 'Minus Front' },
+    { id: 'intersect', label: 'Intersect' },
+    { id: 'exclude', label: 'Exclude' },
+    { id: 'divide', label: 'Divide' },
+    { id: 'merge', label: 'Merge' },
+    { id: 'crop', label: 'Crop' },
+    { id: 'outline', label: 'Outline' },
+  ];
+
+  return (
+    <div className="p-3 space-y-2 text-xs">
+      <p className="text-[11px] text-[var(--vm-text-muted)]">
+        {selectedObjects.length < 2
+          ? 'Select 2 or more shapes to combine boolean geometry.'
+          : `${selectedObjects.length} shapes ready for Pathfinder operation.`}
+      </p>
+      <div className="grid grid-cols-2 gap-1.5">
+        {ops.map((op) => (
+          <button
+            key={op.id}
+            type="button"
+            disabled={selectedObjects.length < 2}
+            onClick={() => onPathfinder(op.id)}
+            className="px-2.5 py-1.5 rounded bg-[var(--vm-bg-elevated)] hover:bg-sky-500/20 border border-[var(--vm-border)] text-left font-medium disabled:opacity-40"
+          >
+            {op.label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+};
+
+export const GradientPanel: React.FC<SharedPanelProps> = ({ doc, selectedObjects, onCommitDoc, onApplyGradient }) => {
+  const obj = selectedObjects[0];
+  const activeGrad =
+    obj?.fill.type === 'gradient' && obj.fill.gradientId ? doc.gradients[obj.fill.gradientId] : undefined;
+
+  return (
+    <div className="p-3 space-y-3 text-xs">
+      <div className="space-y-1.5">
+        <span className="text-[11px] font-semibold text-[var(--vm-text-secondary)]">Gradient Presets</span>
+        <div className="grid grid-cols-2 gap-1.5">
+          {GRADIENT_PRESETS.map((gp) => {
+            const cssGrad =
+              gp.type === 'radial'
+                ? `radial-gradient(circle, ${gp.stops.map((s) => `${s.color} ${s.offset * 100}%`).join(', ')})`
+                : `linear-gradient(${gp.angle}deg, ${gp.stops.map((s) => `${s.color} ${s.offset * 100}%`).join(', ')})`;
+            return (
+              <button
+                key={gp.id}
+                type="button"
+                onClick={() => onApplyGradient(gp)}
+                className="p-1.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500 text-left space-y-1"
+              >
+                <div className="h-5 rounded" style={{ background: cssGrad }} />
+                <div className="text-[10px] truncate">{gp.name}</div>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {activeGrad && (
+        <div className="pt-2 border-t border-[var(--vm-border-subtle)] space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="font-semibold text-[var(--vm-text-secondary)]">Active Gradient</span>
+            <select
+              value={activeGrad.type}
+              onChange={(e) =>
+                onCommitDoc((d) => {
+                  const g = d.gradients[activeGrad.id];
+                  if (g) g.type = e.target.value as 'linear' | 'radial';
+                }, 'Gradient Type')
+              }
+              className="px-2 py-0.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)]"
+            >
+              <option value="linear">Linear</option>
+              <option value="radial">Radial</option>
+            </select>
+          </div>
+          {activeGrad.type === 'linear' && (
+            <label className="flex items-center gap-2">
+              <span className="text-[var(--vm-text-muted)]">Angle</span>
+              <input
+                type="range"
+                min={0}
+                max={360}
+                value={activeGrad.angle}
+                onChange={(e) => {
+                  const angle = Number(e.target.value);
+                  onCommitDoc((d) => {
+                    const g = d.gradients[activeGrad.id];
+                    if (g) g.angle = angle;
+                  }, 'Gradient Angle');
+                }}
+                className="flex-1 accent-sky-500"
+              />
+              <span className="w-9 text-right font-mono-tabular">{activeGrad.angle}°</span>
+            </label>
+          )}
+          <div className="space-y-1.5">
+            {activeGrad.stops.map((st, idx) => (
+              <div key={st.id} className="flex items-center gap-2">
+                <input
+                  type="color"
+                  value={st.color}
+                  onChange={(e) => {
+                    const c = e.target.value;
+                    onCommitDoc((d) => {
+                      const g = d.gradients[activeGrad.id];
+                      if (g && g.stops[idx]) g.stops[idx].color = c;
+                    }, 'Gradient Stop Color');
+                  }}
+                  className="w-7 h-6 rounded border border-[var(--vm-border)] bg-transparent"
+                />
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={Math.round(st.offset * 100)}
+                  onChange={(e) => {
+                    const off = Number(e.target.value) / 100;
+                    onCommitDoc((d) => {
+                      const g = d.gradients[activeGrad.id];
+                      if (g && g.stops[idx]) g.stops[idx].offset = off;
+                    }, 'Gradient Stop Offset');
+                  }}
+                  className="flex-1 accent-sky-500"
+                />
+                <span className="w-8 text-right font-mono-tabular">{Math.round(st.offset * 100)}%</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

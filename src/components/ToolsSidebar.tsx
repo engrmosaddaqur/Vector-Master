@@ -1,0 +1,247 @@
+import React, { useState } from 'react';
+import {
+  ArrowLeftRight,
+  Brush,
+  Circle,
+  Compass,
+  Copy,
+  Crop,
+  Droplet,
+  Eraser,
+  FlipHorizontal,
+  Hand,
+  Hexagon,
+  Highlighter,
+  Lasso,
+  Maximize2,
+  Minus,
+  MousePointer,
+  MousePointer2,
+  MoveDiagonal,
+  PaintBucket,
+  PenTool,
+  Pencil,
+  Pipette,
+  PlusCircle,
+  MinusCircle,
+  RotateCw,
+  Scissors,
+  SlidersHorizontal,
+  Sparkles,
+  Spline,
+  Square,
+  Star,
+  Type,
+  Wand2,
+  ZoomIn,
+  BarChart3,
+  LayoutGrid,
+  Combine,
+  Waves,
+  ChevronRight,
+} from 'lucide-react';
+import { ToolId, WorkspaceMode } from '../engine/types';
+import { TOOL_GROUPS, ToolDef } from '../tools/toolDefinitions';
+
+interface ToolsSidebarProps {
+  activeTool: ToolId;
+  onSelectTool: (tool: ToolId) => void;
+  workspaceMode: WorkspaceMode;
+  fillColor: string;
+  strokeColor: string;
+  onSwapColors: () => void;
+  onChangeFill: (color: string) => void;
+  onChangeStroke: (color: string) => void;
+}
+
+const TOOL_ICONS: Record<ToolId, React.ReactNode> = {
+  select: <MousePointer className="w-4 h-4" />,
+  'direct-select': <MousePointer2 className="w-4 h-4" />,
+  'group-select': <Copy className="w-4 h-4" />,
+  'magic-wand': <Wand2 className="w-4 h-4" />,
+  lasso: <Lasso className="w-4 h-4" />,
+  pen: <PenTool className="w-4 h-4" />,
+  'add-anchor': <PlusCircle className="w-4 h-4" />,
+  'delete-anchor': <MinusCircle className="w-4 h-4" />,
+  'convert-anchor': <Compass className="w-4 h-4" />,
+  curvature: <Spline className="w-4 h-4" />,
+  line: <Minus className="w-4 h-4 -rotate-45" />,
+  arc: <Waves className="w-4 h-4" />,
+  rect: <Square className="w-4 h-4" />,
+  'rounded-rect': <Square className="w-4 h-4 rounded" />,
+  ellipse: <Circle className="w-4 h-4" />,
+  polygon: <Hexagon className="w-4 h-4" />,
+  star: <Star className="w-4 h-4" />,
+  spiral: <Sparkles className="w-4 h-4" />,
+  pencil: <Pencil className="w-4 h-4" />,
+  smooth: <SlidersHorizontal className="w-4 h-4" />,
+  eraser: <Eraser className="w-4 h-4" />,
+  'shape-builder': <Combine className="w-4 h-4" />,
+  paintbrush: <Brush className="w-4 h-4" />,
+  'blob-brush': <Highlighter className="w-4 h-4" />,
+  width: <MoveDiagonal className="w-4 h-4" />,
+  scissors: <Scissors className="w-4 h-4" />,
+  knife: <Crop className="w-4 h-4" />,
+  rotate: <RotateCw className="w-4 h-4" />,
+  reflect: <FlipHorizontal className="w-4 h-4" />,
+  scale: <Maximize2 className="w-4 h-4" />,
+  shear: <MoveDiagonal className="w-4 h-4" />,
+  'free-transform': <Maximize2 className="w-4 h-4" />,
+  gradient: <PaintBucket className="w-4 h-4" />,
+  mesh: <LayoutGrid className="w-4 h-4" />,
+  eyedropper: <Pipette className="w-4 h-4" />,
+  blend: <Droplet className="w-4 h-4" />,
+  symbol: <Sparkles className="w-4 h-4" />,
+  graph: <BarChart3 className="w-4 h-4" />,
+  artboard: <Crop className="w-4 h-4" />,
+  hand: <Hand className="w-4 h-4" />,
+  zoom: <ZoomIn className="w-4 h-4" />,
+  text: <Type className="w-4 h-4" />,
+  'vertical-text': <Type className="w-4 h-4" />,
+  'area-type': <Type className="w-4 h-4" />,
+  'type-on-path': <Type className="w-4 h-4" />,
+};
+
+export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
+  activeTool,
+  onSelectTool,
+  workspaceMode,
+  fillColor,
+  strokeColor,
+  onSwapColors,
+  onChangeFill,
+  onChangeStroke,
+}) => {
+  const [openFlyoutGroup, setOpenFlyoutGroup] = useState<string | null>(null);
+  const [groupPrimaryTool, setGroupPrimaryTool] = useState<Record<string, ToolId>>({});
+
+  const visibleGroups = TOOL_GROUPS.map((group) => {
+    const filtered = group.tools.filter((t) => {
+      if (workspaceMode === 'beginner') return t.beginnerVisible;
+      if (workspaceMode === 'standard') return t.standardVisible || t.beginnerVisible;
+      return true;
+    });
+    return { ...group, tools: filtered };
+  }).filter((g) => g.tools.length > 0);
+
+  const getPrimaryTool = (groupId: string, tools: ToolDef[]): ToolDef => {
+    const activeInGroup = tools.find((t) => t.id === activeTool);
+    if (activeInGroup) return activeInGroup;
+    const savedId = groupPrimaryTool[groupId];
+    return tools.find((t) => t.id === savedId) ?? tools[0];
+  };
+
+  return (
+    <aside className="relative z-30 w-12 shrink-0 h-full bg-[var(--vm-bg-panel)] border-r border-[var(--vm-border)] flex flex-col items-center py-2 justify-between select-none">
+      <div className="flex flex-col items-center gap-1 w-full px-1.5 overflow-y-auto">
+        {visibleGroups.map((group) => {
+          const primary = getPrimaryTool(group.id, group.tools);
+          const isGroupActive = group.tools.some((t) => t.id === activeTool);
+          const hasFlyout = group.tools.length > 1;
+          const isFlyoutOpen = openFlyoutGroup === group.id;
+
+          return (
+            <div key={group.id} className="relative w-full flex justify-center">
+              <button
+                type="button"
+                title={`${primary.name}${primary.shortcut ? ` (${primary.shortcut})` : ''} — ${primary.description}`}
+                onClick={() => {
+                  onSelectTool(primary.id);
+                  if (hasFlyout && isGroupActive) {
+                    setOpenFlyoutGroup(isFlyoutOpen ? null : group.id);
+                  } else {
+                    setOpenFlyoutGroup(null);
+                  }
+                }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  if (hasFlyout) setOpenFlyoutGroup(isFlyoutOpen ? null : group.id);
+                }}
+                className={`relative w-9 h-9 rounded-md flex items-center justify-center transition-colors ${
+                  isGroupActive
+                    ? 'bg-sky-500/20 text-sky-400 border border-sky-500/50'
+                    : 'text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)] border border-transparent'
+                }`}
+              >
+                {TOOL_ICONS[primary.id]}
+                {hasFlyout && (
+                  <ChevronRight className="w-2.5 h-2.5 absolute bottom-0.5 right-0.5 opacity-60 rotate-45" />
+                )}
+              </button>
+
+              {/* Expandable Flyout Tool Menu */}
+              {isFlyoutOpen && (
+                <div
+                  className="fixed left-13 z-50 w-60 p-1.5 rounded-lg bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] shadow-2xl"
+                  style={{ marginTop: '-2px' }}
+                >
+                  <div className="px-2 py-1 text-[10px] font-semibold text-[var(--vm-text-muted)] uppercase tracking-wider border-b border-[var(--vm-border-subtle)] mb-1">
+                    {group.label}
+                  </div>
+                  {group.tools.map((tool) => (
+                    <button
+                      key={tool.id}
+                      type="button"
+                      onClick={() => {
+                        setGroupPrimaryTool((prev) => ({ ...prev, [group.id]: tool.id }));
+                        onSelectTool(tool.id);
+                        setOpenFlyoutGroup(null);
+                      }}
+                      className={`w-full px-2 py-1.5 rounded flex items-center justify-between text-xs transition-colors ${
+                        activeTool === tool.id
+                          ? 'bg-sky-500/20 text-sky-400'
+                          : 'text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2 truncate">
+                        {TOOL_ICONS[tool.id]}
+                        <span className="truncate">{tool.name}</span>
+                      </span>
+                      {tool.shortcut && (
+                        <span className="text-[10px] font-mono-tabular text-[var(--vm-text-muted)] ml-2">
+                          {tool.shortcut}
+                        </span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Fill & Stroke Quick Color Boxes */}
+      <div className="pt-2 border-t border-[var(--vm-border-subtle)] flex flex-col items-center gap-2 w-full px-1.5">
+        <div className="relative w-9 h-9">
+          <label title="Default Stroke Color" className="absolute bottom-0 right-0 w-5 h-5 rounded border-2 border-[var(--vm-bg-panel)] cursor-pointer overflow-hidden shadow">
+            <input
+              type="color"
+              value={strokeColor}
+              onChange={(e) => onChangeStroke(e.target.value)}
+              className="opacity-0 w-full h-full cursor-pointer"
+            />
+            <span className="block w-full h-full border-2 border-white/40" style={{ backgroundColor: strokeColor }} />
+          </label>
+          <label title="Default Fill Color" className="absolute top-0 left-0 w-6 h-6 rounded border-2 border-[var(--vm-bg-panel)] cursor-pointer overflow-hidden shadow">
+            <input
+              type="color"
+              value={fillColor}
+              onChange={(e) => onChangeFill(e.target.value)}
+              className="opacity-0 w-full h-full cursor-pointer"
+            />
+            <span className="block w-full h-full" style={{ backgroundColor: fillColor }} />
+          </label>
+        </div>
+        <button
+          type="button"
+          onClick={onSwapColors}
+          title="Swap Fill and Stroke"
+          className="w-8 h-6 rounded flex items-center justify-center text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]"
+        >
+          <ArrowLeftRight className="w-3.5 h-3.5" />
+        </button>
+      </div>
+    </aside>
+  );
+};

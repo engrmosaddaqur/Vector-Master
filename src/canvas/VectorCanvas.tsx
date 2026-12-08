@@ -1,0 +1,1865 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { getSelectionBounds } from '../engine/documentFactory';
+import { createDefaultFill, createDefaultStroke, createVectorObject } from '../engine/documentFactory';
+import {
+  createArcPathData,
+  createSpiralPathData,
+  nextId,
+  normalizePathToOrigin,
+  pathDataToSvgD,
+  shapeToPathData,
+  smoothPathPoints,
+} from '../engine/pathEngine';
+import {
+  AnchorPoint,
+  Artboard,
+  Point2D,
+  ToolId,
+  VectorDocument,
+  VectorObject,
+  ViewSettings,
+} from '../engine/types';
+import { ToolOptions } from '../app/useVectorEditor';
+
+interface VectorCanvasProps {
+  doc: VectorDocument;
+  activeArtboard: Artboard;
+  selectedIds: string[];
+  setSelectedIds: (ids: string[]) => void;
+  selectedAnchor: { objId: string; pointIndex: number } | null;
+  setSelectedAnchor: (anchor: { objId: string; pointIndex: number } | null) => void;
+  activeTool: ToolId;
+  setActiveTool: (tool: ToolId) => void;
+  toolOptions: ToolOptions;
+  view: ViewSettings;
+  setView: React.Dispatch<React.SetStateAction<ViewSettings>>;
+  onCommitDoc: (updater: (draft: VectorDocument) => void, label?: string) => void;
+  onMutateSilent: (updater: (draft: VectorDocument) => void) => void;
+  onPushSnapshot: (label: string) => void;
+  onAddObjects: (items: VectorObject[], selectNew?: boolean, label?: string) => void;
+  onModifyAnchor: (action: 'add' | 'delete' | 'convert' | 'smooth' | 'split', objId: string, idx: number) => void;
+  onApplyPathfinderUnite: () => void;
+  onDeleteSelected: () => void;
+  onCopy: () => void;
+  onCut: () => void;
+  onPaste: () => void;
+  onDuplicate: () => void;
+  onGroup: () => void;
+  onUngroup: () => void;
+  onArrange: (dir: 'front' | 'forward' | 'backward' | 'back') => void;
+  onExpandToPaths: () => void;
+  onSetStatus: (msg: string) => void;
+  isTouchLayout: boolean;
+}
+
+type DragMode =
+  | { kind: 'none' }
+  | { kind: 'pan'; startClientX: number; startClientY: number; origPanX: number; origPanY: number }
+  | { kind: 'move'; startWorld: Point2D; origPositions: Record<string, { x: number; y: number }> }
+  | {
+      kind: 'resize';
+      handle: string;
+      startWorld: Point2D;
+      origBox: { x: number; y: number; width: number; height: number };
+      origObjects: Record<string, { x: number; y: number; width: number; height: number; fontSize?: number }>;
+    }
+  | { kind: 'rotate'; center: Point2D; startAngle: number; origRotations: Record<string, number> }
+  | { kind: 'marquee'; startWorld: Point2D; currWorld: Point2D }
+  | { kind: 'lasso'; points: Point2D[] }
+  | { kind: 'draw-shape'; tool: ToolId; startWorld: Point2D; currWorld: Point2D }
+  | { kind: 'freehand'; tool: ToolId; points: Point2D[] }
+  | { kind: 'anchor-drag'; objId: string; pointIndex: number; part: 'point' | 'in' | 'out'; origObj: VectorObject }
+  | { kind: 'transform-tool'; tool: ToolId; startWorld: Point2D; origObjects: Record<string, VectorObject> }
+  | { kind: 'knife'; startWorld: Point2D; currWorld: Point2D };
+
+export const VectorCanvas: React.FC<VectorCanvasProps> = ({
+  doc,
+  activeArtboard,
+  selectedIds,
+  setSelectedIds,
+  selectedAnchor,
+  setSelectedAnchor,
+  activeTool,
+  setActiveTool,
+  toolOptions,
+  view,
+  setView,
+  onCommitDoc,
+  onMutateSilent,
+  onPushSnapshot,
+  onAddObjects,
+  onModifyAnchor,
+  onApplyPathfinderUnite,
+  onDeleteSelected,
+  onCopy,
+  onCut,
+  onPaste,
+  onDuplicate,
+  onGroup,
+  onUngroup,
+  onArrange,
+  onExpandToPaths,
+  onSetStatus,
+  isTouchLayout,
+}) => {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [drag, setDrag] = useState<DragMode>({ kind: 'none' });
+  const [spacePressed, setSpacePressed] = useState(false);
+  const [penPoints, setPenPoints] = useState<AnchorPoint[]>([]);
+  const [cursorWorld, setCursorWorld] = useState<Point2D>({ x: 0, y: 0 });
+  const [smartGuides, setSmartGuides] = useState<{ xLines: number[]; yLines: number[] }>({ xLines: [], yLines: [] });
+  const [editingTextId, setEditingTextId] = useState<string | null>(null);
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
+
+  // Touch pinch-to-zoom & 2-finger pan tracking
+  const activeTouchesRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchStartRef = useRef<{ dist: number; zoom: number; midX: number; midY: number; panX: number; panY: number } | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+
+  const clientToWorld = useCallback(
+    (clientX: number, clientY: number): Point2D => {
+      const rect = containerRef.current?.getBoundingClientRect();
+      if (!rect) return { x: 0, y: 0 };
+      const rulerOffset = view.showRulers && !isTouchLayout ? 24 : 0;
+      const centerX = (rect.width - rulerOffset) / 2;
+      const centerY = (rect.height - rulerOffset) / 2;
+      const sx = clientX - rect.left - rulerOffset - centerX - view.panX;
+      const sy = clientY - rect.top - rulerOffset - centerY - view.panY;
+      return {
+        x: sx / view.zoom + activeArtboard.width / 2 + activeArtboard.x,
+        y: sy / view.zoom + activeArtboard.height / 2 + activeArtboard.y,
+      };
+    },
+    [activeArtboard, isTouchLayout, view.panX, view.panY, view.showRulers, view.zoom]
+  );
+
+  const snapCoord = useCallback(
+    (val: number): number => {
+      if (!view.snapToGrid) return val;
+      const g = Math.max(4, doc.gridSize || 20);
+      return Math.round(val / g) * g;
+    },
+    [doc.gridSize, view.snapToGrid]
+  );
+
+  // Finish Pen/Curvature path
+  const commitPenPath = useCallback(
+    (closePath = false) => {
+      if (penPoints.length < 2) {
+        setPenPoints([]);
+        return;
+      }
+      const norm = normalizePathToOrigin({ closed: closePath, points: penPoints });
+      const layer = doc.layers.find((l) => l.id === doc.activeLayerId) ?? doc.layers[0];
+      const newObj = createVectorObject('path', layer.id, {
+        name: closePath ? 'Closed Vector Path' : 'Open Vector Path',
+        x: norm.offsetX,
+        y: norm.offsetY,
+        width: norm.width,
+        height: norm.height,
+        pathData: norm.normalized,
+        fill: closePath ? createDefaultFill({ color: toolOptions.defaultFill }) : createDefaultFill({ type: 'none' }),
+        stroke: createDefaultStroke({ color: toolOptions.defaultStroke, width: toolOptions.strokeWidth }),
+      });
+      onAddObjects([newObj], true, 'Draw Pen Path');
+      setPenPoints([]);
+      onSetStatus('Path created');
+    },
+    [doc.activeLayerId, doc.layers, onAddObjects, onSetStatus, penPoints, toolOptions]
+  );
+
+  // Spacebar pan + Enter/Escape for Pen
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) {
+        return;
+      }
+      if (e.code === 'Space') {
+        e.preventDefault();
+        setSpacePressed(true);
+      }
+      if (e.key === 'Enter' && penPoints.length >= 2) {
+        commitPenPath(false);
+      }
+      if (e.key === 'Escape') {
+        setPenPoints([]);
+        setContextMenu(null);
+        setEditingTextId(null);
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') setSpacePressed(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+    };
+  }, [commitPenPath, penPoints.length]);
+
+  const selectedObjects = useMemo(
+    () => selectedIds.map((id) => doc.objects[id]).filter(Boolean),
+    [doc.objects, selectedIds]
+  );
+
+  const selectionBounds = useMemo(() => getSelectionBounds(selectedObjects), [selectedObjects]);
+
+  const handleWheel = (e: React.WheelEvent) => {
+    e.preventDefault();
+    if (e.ctrlKey || e.metaKey || Math.abs(e.deltaY) > 0) {
+      const factor = e.deltaY < 0 ? 1.12 : 0.89;
+      setView((v) => ({
+        ...v,
+        zoom: Math.max(0.01, Math.min(64, Number((v.zoom * factor).toFixed(3)))),
+      }));
+    }
+  };
+
+  // Find topmost selectable object at world point
+  const hitTestWorld = useCallback(
+    (pt: Point2D): VectorObject | null => {
+      for (let li = doc.layers.length - 1; li >= 0; li--) {
+        const layer = doc.layers[li];
+        if (!layer.visible || layer.locked) continue;
+        for (let oi = layer.objectIds.length - 1; oi >= 0; oi--) {
+          const obj = doc.objects[layer.objectIds[oi]];
+          if (!obj || !obj.visible || obj.locked || obj.parentId) continue;
+          const pad = Math.max(6, obj.stroke.width / 2);
+          if (
+            pt.x >= obj.x - pad &&
+            pt.x <= obj.x + obj.width + pad &&
+            pt.y >= obj.y - pad &&
+            pt.y <= obj.y + obj.height + pad
+          ) {
+            return obj;
+          }
+        }
+      }
+      return null;
+    },
+    [doc.layers, doc.objects]
+  );
+
+  const handleCanvasPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    setContextMenu(null);
+    if (editingTextId) {
+      setEditingTextId(null);
+    }
+
+    // Track multi-touch for Android pinch/pan
+    activeTouchesRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (activeTouchesRef.current.size === 2) {
+      const pts = Array.from(activeTouchesRef.current.values());
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      pinchStartRef.current = {
+        dist: Math.max(1, dist),
+        zoom: view.zoom,
+        midX: (pts[0].x + pts[1].x) / 2,
+        midY: (pts[0].y + pts[1].y) / 2,
+        panX: view.panX,
+        panY: view.panY,
+      };
+      setDrag({ kind: 'none' });
+      return;
+    }
+
+    // Long press on touch opens context menu
+    if (e.pointerType === 'touch') {
+      if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
+      const cx = e.clientX;
+      const cy = e.clientY;
+      longPressTimerRef.current = window.setTimeout(() => {
+        setContextMenu({ x: cx, y: cy });
+      }, 650);
+    }
+
+    if (e.button === 1 || activeTool === 'hand' || spacePressed) {
+      setDrag({
+        kind: 'pan',
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        origPanX: view.panX,
+        origPanY: view.panY,
+      });
+      return;
+    }
+
+    const world = clientToWorld(e.clientX, e.clientY);
+    const snapped = { x: snapCoord(world.x), y: snapCoord(world.y) };
+
+    if (activeTool === 'zoom') {
+      const factor = e.altKey ? 0.72 : 1.38;
+      setView((v) => ({
+        ...v,
+        zoom: Math.max(0.01, Math.min(64, Number((v.zoom * factor).toFixed(3)))),
+      }));
+      return;
+    }
+
+    // Text creation tools
+    if (activeTool === 'text' || activeTool === 'vertical-text' || activeTool === 'area-type' || activeTool === 'type-on-path') {
+      const hit = hitTestWorld(world);
+      if (hit && hit.type === 'text') {
+        setSelectedIds([hit.id]);
+        setEditingTextId(hit.id);
+        return;
+      }
+      const layer = doc.layers.find((l) => l.id === doc.activeLayerId) ?? doc.layers[0];
+      const textObj = createVectorObject('text', layer.id, {
+        name: activeTool === 'vertical-text' ? 'Vertical Text' : 'Text Layer',
+        x: snapped.x,
+        y: snapped.y,
+        width: activeTool === 'area-type' ? 280 : 240,
+        height: activeTool === 'area-type' ? 140 : 48,
+        text: activeTool === 'type-on-path' ? 'CURVED VECTOR TYPOGRAPHY' : 'Double-click to edit text',
+        fontFamily: 'Plus Jakarta Sans',
+        fontSize: 28,
+        fontWeight: 600,
+        verticalText: activeTool === 'vertical-text',
+        textBoxMode: activeTool === 'area-type' ? 'area' : 'point',
+        textOnPathData:
+          activeTool === 'type-on-path'
+            ? {
+                closed: false,
+                points: [
+                  { id: nextId(), x: 0, y: 80, outHandle: { dx: 90, dy: -90 }, pointType: 'smooth' },
+                  { id: nextId(), x: 260, y: 80, inHandle: { dx: -90, dy: -90 }, pointType: 'smooth' },
+                ],
+              }
+            : undefined,
+        fill: createDefaultFill({ color: '#0F172A' }),
+      });
+      onAddObjects([textObj], true, 'Create Text');
+      setEditingTextId(textObj.id);
+      setActiveTool('select');
+      return;
+    }
+
+    // Pen & Curvature tools
+    if (activeTool === 'pen' || activeTool === 'curvature') {
+      // Close if clicking near first point
+      if (penPoints.length >= 3) {
+        const first = penPoints[0];
+        if (Math.hypot(world.x - first.x, world.y - first.y) < 12 / view.zoom) {
+          commitPenPath(true);
+          return;
+        }
+      }
+      const newPt: AnchorPoint = {
+        id: nextId(),
+        x: snapped.x,
+        y: snapped.y,
+        pointType: activeTool === 'curvature' ? 'smooth' : 'corner',
+        inHandle: activeTool === 'curvature' && penPoints.length > 0 ? { dx: -24, dy: -16 } : undefined,
+        outHandle: activeTool === 'curvature' ? { dx: 24, dy: 16 } : undefined,
+      };
+      setPenPoints((prev) => [...prev, newPt]);
+      return;
+    }
+
+    // Symbol sprayer quick stamp
+    if (activeTool === 'symbol') {
+      const layer = doc.layers.find((l) => l.id === doc.activeLayerId) ?? doc.layers[0];
+      const sym = createVectorObject('star', layer.id, {
+        name: 'Symbol Star',
+        x: snapped.x - 32,
+        y: snapped.y - 32,
+        width: 64,
+        height: 64,
+        spikes: 5,
+        innerRadiusRatio: 0.45,
+        fill: createDefaultFill({ color: toolOptions.defaultFill }),
+        stroke: createDefaultStroke({ color: toolOptions.defaultStroke, width: 1.5 }),
+      });
+      onAddObjects([sym], true, 'Stamp Symbol');
+      return;
+    }
+
+    // Shape / Line / Artboard drawing tools
+    const drawTools: ToolId[] = [
+      'rect',
+      'rounded-rect',
+      'ellipse',
+      'polygon',
+      'star',
+      'line',
+      'arc',
+      'spiral',
+      'graph',
+      'artboard',
+    ];
+    if (drawTools.includes(activeTool)) {
+      setDrag({ kind: 'draw-shape', tool: activeTool, startWorld: snapped, currWorld: snapped });
+      return;
+    }
+
+    // Freehand drawing tools
+    if (activeTool === 'pencil' || activeTool === 'paintbrush' || activeTool === 'blob-brush') {
+      setDrag({ kind: 'freehand', tool: activeTool, points: [world] });
+      return;
+    }
+
+    // Knife tool
+    if (activeTool === 'knife') {
+      setDrag({ kind: 'knife', startWorld: world, currWorld: world });
+      return;
+    }
+
+    // Lasso selection
+    if (activeTool === 'lasso') {
+      setDrag({ kind: 'lasso', points: [world] });
+      return;
+    }
+
+    // Object click tools
+    const hit = hitTestWorld(world);
+
+    if (activeTool === 'eyedropper') {
+      if (hit && selectedIds.length > 0) {
+        onCommitDoc((draft) => {
+          for (const sid of selectedIds) {
+            const target = draft.objects[sid];
+            if (target && !target.locked) {
+              target.fill = structuredClone(hit.fill);
+              target.stroke = structuredClone(hit.stroke);
+              target.opacity = hit.opacity;
+            }
+          }
+        }, 'Eyedropper Sample');
+        onSetStatus(`Sampled appearance from "${hit.name}"`);
+      } else if (hit) {
+        setSelectedIds([hit.id]);
+      }
+      return;
+    }
+
+    if (activeTool === 'eraser') {
+      if (hit) {
+        onCommitDoc((draft) => {
+          delete draft.objects[hit.id];
+          for (const l of draft.layers) {
+            l.objectIds = l.objectIds.filter((oid) => oid !== hit.id);
+          }
+        }, 'Erase Object');
+        setSelectedIds(selectedIds.filter((id) => id !== hit.id));
+      }
+      return;
+    }
+
+    if (activeTool === 'magic-wand') {
+      if (hit) {
+        const matches = Object.values(doc.objects)
+          .filter((o) => o.visible && !o.locked && o.fill.color === hit.fill.color && o.fill.type === hit.fill.type)
+          .map((o) => o.id);
+        setSelectedIds(matches);
+        onSetStatus(`Magic Wand selected ${matches.length} matching object(s)`);
+      }
+      return;
+    }
+
+    if (activeTool === 'shape-builder') {
+      if (selectedIds.length >= 2) {
+        onApplyPathfinderUnite();
+      } else if (hit) {
+        setSelectedIds([hit.id]);
+        onSetStatus('Select 2+ overlapping objects, then click with Shape Builder to merge.');
+      }
+      return;
+    }
+
+    if (activeTool === 'gradient' || activeTool === 'mesh') {
+      const targetId = hit?.id ?? selectedIds[0];
+      if (targetId) {
+        const gradId = activeTool === 'mesh' ? 'grad_radial_spotlight' : 'grad_sky_ocean';
+        onCommitDoc((draft) => {
+          const obj = draft.objects[targetId];
+          if (obj && !obj.locked) {
+            obj.fill = { type: 'gradient', color: '#38BDF8', gradientId: gradId };
+          }
+        }, 'Apply Gradient');
+        setSelectedIds([targetId]);
+      }
+      return;
+    }
+
+    if (activeTool === 'blend') {
+      if (selectedObjects.length >= 2) {
+        const a = selectedObjects[0];
+        const b = selectedObjects[1];
+        const steps = 3;
+        const created: VectorObject[] = [];
+        for (let i = 1; i <= steps; i++) {
+          const t = i / (steps + 1);
+          created.push(
+            createVectorObject(a.type === 'text' || a.type === 'image' ? 'rect' : a.type, a.layerId, {
+              name: `Blend Step ${i}`,
+              x: Math.round(a.x + (b.x - a.x) * t),
+              y: Math.round(a.y + (b.y - a.y) * t),
+              width: Math.round(a.width + (b.width - a.width) * t),
+              height: Math.round(a.height + (b.height - a.height) * t),
+              opacity: Number((a.opacity + (b.opacity - a.opacity) * t).toFixed(2)),
+              fill: structuredClone(a.fill),
+              stroke: structuredClone(a.stroke),
+            })
+          );
+        }
+        onAddObjects(created, true, 'Blend Objects');
+      } else {
+        onSetStatus('Select 2 objects, then click with Blend Tool to interpolate steps.');
+      }
+      return;
+    }
+
+    if (activeTool === 'smooth' && hit) {
+      onModifyAnchor('smooth', hit.id, 0);
+      return;
+    }
+
+    if (activeTool === 'width' && hit) {
+      onCommitDoc((draft) => {
+        const obj = draft.objects[hit.id];
+        if (obj) {
+          obj.stroke.type = 'solid';
+          obj.stroke.width = Math.min(24, (obj.stroke.width || 1) + 2);
+        }
+      }, 'Adjust Stroke Width');
+      return;
+    }
+
+    if (activeTool === 'scissors' && hit) {
+      onModifyAnchor('split', hit.id, 0);
+      return;
+    }
+
+    if (activeTool === 'add-anchor' && hit) {
+      onModifyAnchor('add', hit.id, 0);
+      return;
+    }
+
+    if (activeTool === 'reflect' && (hit || selectedIds.length > 0)) {
+      const targets = selectedIds.length > 0 ? selectedIds : hit ? [hit.id] : [];
+      onCommitDoc((draft) => {
+        for (const tid of targets) {
+          const obj = draft.objects[tid];
+          if (obj && !obj.locked) {
+            obj.scaleX = (obj.scaleX || 1) * -1;
+          }
+        }
+      }, 'Reflect Horizontal');
+      return;
+    }
+
+    if (activeTool === 'rotate' || activeTool === 'scale' || activeTool === 'shear') {
+      const targets = selectedObjects.length > 0 ? selectedObjects : hit ? [hit] : [];
+      if (targets.length > 0) {
+        if (selectedIds.length === 0 && hit) setSelectedIds([hit.id]);
+        const origObjects: Record<string, VectorObject> = {};
+        targets.forEach((o) => {
+          origObjects[o.id] = structuredClone(o);
+        });
+        setDrag({ kind: 'transform-tool', tool: activeTool, startWorld: world, origObjects });
+        return;
+      }
+    }
+
+    // Selection / Direct Selection / Group Selection / Free Transform
+    if (hit) {
+      let nextSelection: string[];
+      if (e.shiftKey) {
+        nextSelection = selectedIds.includes(hit.id)
+          ? selectedIds.filter((id) => id !== hit.id)
+          : [...selectedIds, hit.id];
+      } else {
+        nextSelection = selectedIds.includes(hit.id) ? selectedIds : [hit.id];
+      }
+      setSelectedIds(nextSelection);
+
+      if (activeTool === 'select' || activeTool === 'free-transform' || activeTool === 'group-select' || activeTool === 'direct-select') {
+        const origPositions: Record<string, { x: number; y: number }> = {};
+        for (const id of nextSelection) {
+          const obj = doc.objects[id];
+          if (obj) origPositions[id] = { x: obj.x, y: obj.y };
+        }
+        setDrag({ kind: 'move', startWorld: world, origPositions });
+      }
+    } else {
+      if (!e.shiftKey) {
+        setSelectedIds([]);
+        setSelectedAnchor(null);
+      }
+      setDrag({ kind: 'marquee', startWorld: world, currWorld: world });
+    }
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (longPressTimerRef.current) {
+      clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+
+    // Update multi-touch tracking
+    if (activeTouchesRef.current.has(e.pointerId)) {
+      activeTouchesRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (activeTouchesRef.current.size === 2 && pinchStartRef.current) {
+        const pts = Array.from(activeTouchesRef.current.values());
+        const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        const midX = (pts[0].x + pts[1].x) / 2;
+        const midY = (pts[0].y + pts[1].y) / 2;
+        const ratio = dist / pinchStartRef.current.dist;
+        const nextZoom = Math.max(0.05, Math.min(32, pinchStartRef.current.zoom * ratio));
+        setView((v) => ({
+          ...v,
+          zoom: Number(nextZoom.toFixed(3)),
+          panX: pinchStartRef.current!.panX + (midX - pinchStartRef.current!.midX),
+          panY: pinchStartRef.current!.panY + (midY - pinchStartRef.current!.midY),
+        }));
+        return;
+      }
+    }
+
+    const world = clientToWorld(e.clientX, e.clientY);
+    setCursorWorld(world);
+
+    if (drag.kind === 'none') return;
+
+    if (drag.kind === 'pan') {
+      setView((v) => ({
+        ...v,
+        panX: drag.origPanX + (e.clientX - drag.startClientX),
+        panY: drag.origPanY + (e.clientY - drag.startClientY),
+      }));
+      return;
+    }
+
+    if (drag.kind === 'move') {
+      const dx = world.x - drag.startWorld.x;
+      const dy = world.y - drag.startWorld.y;
+      const xLines: number[] = [];
+      const yLines: number[] = [];
+
+      onMutateSilent((draft) => {
+        for (const [id, orig] of Object.entries(drag.origPositions)) {
+          const obj = draft.objects[id];
+          if (!obj || obj.locked) continue;
+          let nx = snapCoord(orig.x + dx);
+          let ny = snapCoord(orig.y + dy);
+
+          // Smart Guides snap to Artboard Center
+          if (view.showSmartGuides) {
+            const abCx = activeArtboard.x + activeArtboard.width / 2;
+            const abCy = activeArtboard.y + activeArtboard.height / 2;
+            const objCx = nx + obj.width / 2;
+            const objCy = ny + obj.height / 2;
+            if (Math.abs(objCx - abCx) < 6 / view.zoom) {
+              nx = abCx - obj.width / 2;
+              xLines.push(abCx);
+            }
+            if (Math.abs(objCy - abCy) < 6 / view.zoom) {
+              ny = abCy - obj.height / 2;
+              yLines.push(abCy);
+            }
+          }
+          obj.x = Math.round(nx);
+          obj.y = Math.round(ny);
+        }
+      });
+      setSmartGuides({ xLines, yLines });
+      return;
+    }
+
+    if (drag.kind === 'resize') {
+      const { handle, startWorld, origBox, origObjects } = drag;
+      let dx = world.x - startWorld.x;
+      let dy = world.y - startWorld.y;
+
+      let nx = origBox.x;
+      let ny = origBox.y;
+      let nw = origBox.width;
+      let nh = origBox.height;
+
+      if (handle.includes('e')) nw = Math.max(8, origBox.width + dx);
+      if (handle.includes('s')) nh = Math.max(8, origBox.height + dy);
+      if (handle.includes('w')) {
+        nw = Math.max(8, origBox.width - dx);
+        nx = origBox.x + (origBox.width - nw);
+      }
+      if (handle.includes('n')) {
+        nh = Math.max(8, origBox.height - dy);
+        ny = origBox.y + (origBox.height - nh);
+      }
+
+      if (e.shiftKey) {
+        const aspect = origBox.width / Math.max(1, origBox.height);
+        nh = nw / aspect;
+      }
+
+      const sx = nw / Math.max(1, origBox.width);
+      const sy = nh / Math.max(1, origBox.height);
+
+      onMutateSilent((draft) => {
+        for (const [id, orig] of Object.entries(origObjects)) {
+          const obj = draft.objects[id];
+          if (!obj || obj.locked) continue;
+          const relX = orig.x - origBox.x;
+          const relY = orig.y - origBox.y;
+          obj.x = Math.round(nx + relX * sx);
+          obj.y = Math.round(ny + relY * sy);
+          obj.width = Math.max(4, Math.round(orig.width * sx));
+          obj.height = Math.max(4, Math.round(orig.height * sy));
+          if (obj.type === 'text' && orig.fontSize) {
+            obj.fontSize = Math.max(8, Math.round(orig.fontSize * ((sx + sy) / 2)));
+          }
+          if (obj.pathData) {
+            // Scale local anchor points proportionally
+            const curW = Math.max(1, orig.width);
+            const curH = Math.max(1, orig.height);
+            const scalePtX = obj.width / curW;
+            const scalePtY = obj.height / curH;
+            obj.pathData.points = obj.pathData.points.map((p) => ({
+              ...p,
+              x: p.x * scalePtX,
+              y: p.y * scalePtY,
+              inHandle: p.inHandle ? { dx: p.inHandle.dx * scalePtX, dy: p.inHandle.dy * scalePtY } : undefined,
+              outHandle: p.outHandle ? { dx: p.outHandle.dx * scalePtX, dy: p.outHandle.dy * scalePtY } : undefined,
+            }));
+          }
+        }
+      });
+      return;
+    }
+
+    if (drag.kind === 'rotate') {
+      const angle = (Math.atan2(world.y - drag.center.y, world.x - drag.center.x) * 180) / Math.PI;
+      let delta = angle - drag.startAngle;
+      onMutateSilent((draft) => {
+        for (const [id, origRot] of Object.entries(drag.origRotations)) {
+          const obj = draft.objects[id];
+          if (!obj || obj.locked) continue;
+          let rot = origRot + delta;
+          if (e.shiftKey) rot = Math.round(rot / 15) * 15;
+          obj.rotation = Math.round(rot);
+        }
+      });
+      return;
+    }
+
+    if (drag.kind === 'anchor-drag') {
+      onMutateSilent((draft) => {
+        const obj = draft.objects[drag.objId];
+        if (!obj) return;
+        const pd = obj.pathData ? structuredClone(obj.pathData) : shapeToPathData(obj);
+        const pt = pd.points[drag.pointIndex];
+        if (!pt) return;
+        const localX = world.x - obj.x;
+        const localY = world.y - obj.y;
+        if (drag.part === 'point') {
+          pt.x = localX;
+          pt.y = localY;
+        } else if (drag.part === 'in') {
+          pt.inHandle = { dx: localX - pt.x, dy: localY - pt.y };
+          if (pt.pointType === 'symmetric') {
+            pt.outHandle = { dx: -(localX - pt.x), dy: -(localY - pt.y) };
+          }
+        } else if (drag.part === 'out') {
+          pt.outHandle = { dx: localX - pt.x, dy: localY - pt.y };
+          if (pt.pointType === 'symmetric') {
+            pt.inHandle = { dx: -(localX - pt.x), dy: -(localY - pt.y) };
+          }
+        }
+        obj.type = 'path';
+        obj.pathData = pd;
+      });
+      return;
+    }
+
+    if (drag.kind === 'transform-tool') {
+      const dx = world.x - drag.startWorld.x;
+      const dy = world.y - drag.startWorld.y;
+      onMutateSilent((draft) => {
+        for (const [id, orig] of Object.entries(drag.origObjects)) {
+          const obj = draft.objects[id];
+          if (!obj) continue;
+          if (drag.tool === 'rotate') {
+            obj.rotation = Math.round((orig.rotation || 0) + dx * 0.5);
+          } else if (drag.tool === 'scale') {
+            const factor = Math.max(0.15, 1 + dx / 180);
+            obj.width = Math.max(8, Math.round(orig.width * factor));
+            obj.height = Math.max(8, Math.round(orig.height * factor));
+          } else if (drag.tool === 'shear') {
+            obj.skewX = Math.max(-45, Math.min(45, Math.round(dx * 0.25)));
+            obj.skewY = Math.max(-45, Math.min(45, Math.round(dy * 0.25)));
+          }
+        }
+      });
+      return;
+    }
+
+    if (drag.kind === 'marquee' || drag.kind === 'draw-shape' || drag.kind === 'knife') {
+      setDrag({ ...drag, currWorld: { x: snapCoord(world.x), y: snapCoord(world.y) } });
+      return;
+    }
+
+    if (drag.kind === 'lasso' || drag.kind === 'freehand') {
+      const last = drag.points[drag.points.length - 1];
+      if (!last || Math.hypot(world.x - last.x, world.y - last.y) > 4 / view.zoom) {
+        setDrag({ ...drag, points: [...drag.points, world] });
+      }
+    }
+  };
+
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (longPressTimerRef.current) {
+      clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    activeTouchesRef.current.delete(e.pointerId);
+    if (activeTouchesRef.current.size < 2) {
+      pinchStartRef.current = null;
+    }
+
+    setSmartGuides({ xLines: [], yLines: [] });
+
+    if (drag.kind === 'move') {
+      onPushSnapshot('Move Objects');
+    } else if (drag.kind === 'resize') {
+      onPushSnapshot('Resize Objects');
+    } else if (drag.kind === 'rotate') {
+      onPushSnapshot('Rotate Objects');
+    } else if (drag.kind === 'transform-tool') {
+      onPushSnapshot(`Transform (${drag.tool})`);
+    } else if (drag.kind === 'anchor-drag') {
+      onCommitDoc((draft) => {
+        const obj = draft.objects[drag.objId];
+        if (obj && obj.pathData) {
+          const norm = normalizePathToOrigin(obj.pathData);
+          obj.x += norm.offsetX;
+          obj.y += norm.offsetY;
+          obj.width = norm.width;
+          obj.height = norm.height;
+          obj.pathData = norm.normalized;
+        }
+      }, 'Edit Anchor Point');
+    } else if (drag.kind === 'marquee') {
+      const minX = Math.min(drag.startWorld.x, drag.currWorld.x);
+      const minY = Math.min(drag.startWorld.y, drag.currWorld.y);
+      const maxX = Math.max(drag.startWorld.x, drag.currWorld.x);
+      const maxY = Math.max(drag.startWorld.y, drag.currWorld.y);
+      if (maxX - minX > 4 || maxY - minY > 4) {
+        const hits = Object.values(doc.objects)
+          .filter(
+            (o) =>
+              o.visible &&
+              !o.locked &&
+              !o.parentId &&
+              o.x + o.width >= minX &&
+              o.x <= maxX &&
+              o.y + o.height >= minY &&
+              o.y <= maxY
+          )
+          .map((o) => o.id);
+        setSelectedIds(hits);
+      }
+    } else if (drag.kind === 'lasso' && drag.points.length >= 3) {
+      const minX = Math.min(...drag.points.map((p) => p.x));
+      const maxX = Math.max(...drag.points.map((p) => p.x));
+      const minY = Math.min(...drag.points.map((p) => p.y));
+      const maxY = Math.max(...drag.points.map((p) => p.y));
+      const hits = Object.values(doc.objects)
+        .filter(
+          (o) =>
+            o.visible &&
+            !o.locked &&
+            !o.parentId &&
+            o.x + o.width / 2 >= minX &&
+            o.x + o.width / 2 <= maxX &&
+            o.y + o.height / 2 >= minY &&
+            o.y + o.height / 2 <= maxY
+        )
+        .map((o) => o.id);
+      setSelectedIds(hits);
+    } else if (drag.kind === 'draw-shape') {
+      let x = Math.min(drag.startWorld.x, drag.currWorld.x);
+      let y = Math.min(drag.startWorld.y, drag.currWorld.y);
+      let w = Math.abs(drag.currWorld.x - drag.startWorld.x);
+      let h = Math.abs(drag.currWorld.y - drag.startWorld.y);
+
+      if (w < 6 && h < 6) {
+        w = 140;
+        h = drag.tool === 'line' ? 2 : 140;
+      }
+      if (e.shiftKey && drag.tool !== 'line') {
+        const side = Math.max(w, h);
+        w = side;
+        h = side;
+      }
+
+      if (drag.tool === 'artboard') {
+        const abId = nextId('ab');
+        onCommitDoc((draft) => {
+          draft.artboards.push({
+            id: abId,
+            name: `Artboard ${draft.artboards.length + 1}`,
+            x: Math.round(x),
+            y: Math.round(y),
+            width: Math.max(100, Math.round(w)),
+            height: Math.max(100, Math.round(h)),
+            background: 'white',
+          });
+          draft.activeArtboardId = abId;
+        }, 'Create Artboard');
+        setDrag({ kind: 'none' });
+        return;
+      }
+
+      const layer = doc.layers.find((l) => l.id === doc.activeLayerId) ?? doc.layers[0];
+      if (drag.tool === 'graph') {
+        const bars: VectorObject[] = [0.42, 0.72, 0.56, 0.94].map((ratio, idx) =>
+          createVectorObject('rect', layer.id, {
+            name: `Chart Bar ${idx + 1}`,
+            x: Math.round(x + idx * (w / 4) + 6),
+            y: Math.round(y + h * (1 - ratio)),
+            width: Math.max(12, Math.round(w / 4 - 12)),
+            height: Math.max(12, Math.round(h * ratio)),
+            rx: 4,
+            ry: 4,
+            fill: createDefaultFill({ color: ['#94A3B8', '#38BDF8', '#2563EB', '#4F46E5'][idx] }),
+            stroke: createDefaultStroke({ type: 'none', width: 0 }),
+          })
+        );
+        onAddObjects(bars, true, 'Insert Bar Chart');
+      } else if (drag.tool === 'line') {
+        const norm = normalizePathToOrigin({
+          closed: false,
+          points: [
+            { id: nextId(), x: drag.startWorld.x, y: drag.startWorld.y, pointType: 'corner' },
+            { id: nextId(), x: drag.currWorld.x, y: drag.currWorld.y, pointType: 'corner' },
+          ],
+        });
+        const lineObj = createVectorObject('path', layer.id, {
+          name: 'Line Segment',
+          x: norm.offsetX,
+          y: norm.offsetY,
+          width: norm.width,
+          height: norm.height,
+          pathData: norm.normalized,
+          fill: createDefaultFill({ type: 'none' }),
+          stroke: createDefaultStroke({ color: toolOptions.defaultStroke, width: Math.max(2, toolOptions.strokeWidth) }),
+        });
+        onAddObjects([lineObj], true, 'Draw Line');
+      } else if (drag.tool === 'arc' || drag.tool === 'spiral') {
+        const pd = drag.tool === 'arc' ? createArcPathData(w, h) : createSpiralPathData(w, h, 3);
+        const obj = createVectorObject('path', layer.id, {
+          name: drag.tool === 'arc' ? 'Arc Path' : 'Spiral Path',
+          x: Math.round(x),
+          y: Math.round(y),
+          width: Math.round(w),
+          height: Math.round(h),
+          pathData: pd,
+          fill: createDefaultFill({ type: 'none' }),
+          stroke: createDefaultStroke({ color: toolOptions.defaultStroke, width: Math.max(2, toolOptions.strokeWidth) }),
+        });
+        onAddObjects([obj], true, `Draw ${drag.tool}`);
+      } else {
+        const typeMap: Partial<Record<ToolId, VectorObject['type']>> = {
+          rect: 'rect',
+          'rounded-rect': 'rect',
+          ellipse: 'ellipse',
+          polygon: 'polygon',
+          star: 'star',
+        };
+        const objType = typeMap[drag.tool] ?? 'rect';
+        const shapeObj = createVectorObject(objType, layer.id, {
+          x: Math.round(x),
+          y: Math.round(y),
+          width: Math.round(w),
+          height: Math.round(h),
+          rx: drag.tool === 'rounded-rect' ? toolOptions.cornerRadius : 0,
+          ry: drag.tool === 'rounded-rect' ? toolOptions.cornerRadius : 0,
+          sides: toolOptions.polygonSides,
+          spikes: toolOptions.starSpikes,
+          innerRadiusRatio: 0.45,
+          fill: createDefaultFill({ color: toolOptions.defaultFill }),
+          stroke: createDefaultStroke({ color: toolOptions.defaultStroke, width: toolOptions.strokeWidth }),
+        });
+        onAddObjects([shapeObj], true, `Draw ${shapeObj.name}`);
+      }
+    } else if (drag.kind === 'freehand' && drag.points.length >= 2) {
+      const rawPts: AnchorPoint[] = drag.points.map((p) => ({
+        id: nextId(),
+        x: p.x,
+        y: p.y,
+        pointType: 'smooth',
+      }));
+      const smoothed = smoothPathPoints(rawPts, 2);
+      const norm = normalizePathToOrigin({ closed: drag.tool === 'blob-brush', points: smoothed });
+      const layer = doc.layers.find((l) => l.id === doc.activeLayerId) ?? doc.layers[0];
+      const strokeW = drag.tool === 'paintbrush' ? Math.max(5, toolOptions.strokeWidth * 2) : Math.max(2, toolOptions.strokeWidth);
+      const pathObj = createVectorObject('path', layer.id, {
+        name: drag.tool === 'pencil' ? 'Pencil Sketch' : drag.tool === 'blob-brush' ? 'Blob Brush' : 'Brush Stroke',
+        x: norm.offsetX,
+        y: norm.offsetY,
+        width: norm.width,
+        height: norm.height,
+        pathData: norm.normalized,
+        fill: drag.tool === 'blob-brush' ? createDefaultFill({ color: toolOptions.defaultFill }) : createDefaultFill({ type: 'none' }),
+        stroke:
+          drag.tool === 'blob-brush'
+            ? createDefaultStroke({ type: 'none', width: 0 })
+            : createDefaultStroke({ color: toolOptions.defaultStroke, width: strokeW, lineCap: 'round', lineJoin: 'round' }),
+      });
+      onAddObjects([pathObj], true, `Draw ${pathObj.name}`);
+    } else if (drag.kind === 'knife' && selectedIds.length > 0) {
+      // Split first selected path
+      onModifyAnchor('split', selectedIds[0], 0);
+    }
+
+    setDrag({ kind: 'none' });
+  };
+
+  // Render individual vector object inside SVG artboard stage
+  const renderVectorObject = (obj: VectorObject) => {
+    if (!obj.visible) return null;
+    const cx = obj.width / 2;
+    const cy = obj.height / 2;
+    const transformParts = [`translate(${obj.x}, ${obj.y})`];
+    if (obj.rotation) transformParts.push(`rotate(${obj.rotation}, ${cx}, ${cy})`);
+    if (obj.scaleX !== 1 || obj.scaleY !== 1) {
+      transformParts.push(`translate(${cx}, ${cy}) scale(${obj.scaleX}, ${obj.scaleY}) translate(${-cx}, ${-cy})`);
+    }
+    if (obj.skewX) transformParts.push(`skewX(${obj.skewX})`);
+    if (obj.skewY) transformParts.push(`skewY(${obj.skewY})`);
+
+    const fillVal =
+      obj.fill.type === 'none'
+        ? 'none'
+        : obj.fill.type === 'gradient' && obj.fill.gradientId && doc.gradients[obj.fill.gradientId]
+          ? `url(#${obj.fill.gradientId})`
+          : obj.fill.color;
+
+    const strokeVal =
+      obj.stroke.type === 'none' || obj.stroke.width <= 0
+        ? 'none'
+        : obj.stroke.type === 'gradient' && obj.stroke.gradientId && doc.gradients[obj.stroke.gradientId]
+          ? `url(#${obj.stroke.gradientId})`
+          : obj.stroke.color;
+
+    const filterAttr =
+      obj.effects.dropShadow?.enabled || obj.effects.blur?.enabled ? `url(#fx_${obj.id})` : undefined;
+
+    const commonProps = {
+      fill: fillVal,
+      stroke: strokeVal,
+      strokeWidth: strokeVal === 'none' ? 0 : obj.stroke.width,
+      strokeDasharray: obj.stroke.dashArray.length ? obj.stroke.dashArray.join(' ') : undefined,
+      strokeLinecap: obj.stroke.lineCap,
+      strokeLinejoin: obj.stroke.lineJoin,
+      strokeMiterlimit: obj.stroke.miterLimit,
+      markerStart: obj.stroke.startArrow !== 'none' ? `url(#mk_${obj.stroke.startArrow})` : undefined,
+      markerEnd: obj.stroke.endArrow !== 'none' ? `url(#mk_${obj.stroke.endArrow})` : undefined,
+    };
+
+    return (
+      <g
+        key={obj.id}
+        transform={transformParts.join(' ')}
+        opacity={obj.opacity}
+        style={{ mixBlendMode: obj.blendMode }}
+        filter={filterAttr}
+        onDoubleClick={(e) => {
+          e.stopPropagation();
+          if (obj.type === 'text') setEditingTextId(obj.id);
+        }}
+      >
+        {obj.type === 'group' && obj.childrenIds && (
+          <g clipPath={obj.isClippingMask ? `url(#clip_${obj.id})` : undefined}>
+            {obj.childrenIds
+              .map((cid) => doc.objects[cid])
+              .filter(Boolean)
+              .map((child) => renderVectorObject(child))}
+          </g>
+        )}
+
+        {obj.type === 'rect' && (
+          <rect x={0} y={0} width={obj.width} height={obj.height} rx={obj.rx ?? 0} ry={obj.ry ?? 0} {...commonProps} />
+        )}
+
+        {obj.type === 'ellipse' && <ellipse cx={cx} cy={cy} rx={cx} ry={cy} {...commonProps} />}
+
+        {(obj.type === 'polygon' || obj.type === 'star' || obj.type === 'path' || obj.type === 'line') && (
+          <path
+            d={
+              obj.isCompoundPath && obj.compoundPaths?.length
+                ? obj.compoundPaths.map(pathDataToSvgD).join(' ')
+                : pathDataToSvgD(shapeToPathData(obj))
+            }
+            fillRule={obj.isCompoundPath ? 'evenodd' : 'nonzero'}
+            {...commonProps}
+          />
+        )}
+
+        {obj.type === 'image' && obj.src && (
+          <image href={obj.src} x={0} y={0} width={obj.width} height={obj.height} preserveAspectRatio="none" />
+        )}
+
+        {obj.type === 'text' && !obj.textOnPathData && (
+          <text
+            y={0}
+            fill={fillVal}
+            stroke={strokeVal}
+            strokeWidth={strokeVal === 'none' ? 0 : obj.stroke.width}
+            fontFamily={obj.fontFamily ?? 'Plus Jakarta Sans'}
+            fontSize={obj.fontSize ?? 24}
+            fontWeight={obj.fontWeight ?? 400}
+            fontStyle={obj.fontStyle ?? 'normal'}
+            textDecoration={obj.textDecoration ?? 'none'}
+            letterSpacing={obj.letterSpacing ?? 0}
+            textAnchor={obj.textAlign === 'center' ? 'middle' : obj.textAlign === 'right' ? 'end' : 'start'}
+            style={{
+              writingMode: obj.verticalText ? 'vertical-rl' : 'horizontal-tb',
+              userSelect: 'none',
+            }}
+          >
+            {(obj.text ?? '').split('\n').map((line, idx) => {
+              const fs = obj.fontSize ?? 24;
+              const lh = fs * (obj.lineHeight ?? 1.3);
+              const tx = obj.textAlign === 'center' ? obj.width / 2 : obj.textAlign === 'right' ? obj.width : 0;
+              return (
+                <tspan key={idx} x={tx} dy={idx === 0 ? fs : lh}>
+                  {line || ' '}
+                </tspan>
+              );
+            })}
+          </text>
+        )}
+
+        {obj.type === 'text' && obj.textOnPathData && (
+          <>
+            <path id={`tpath_${obj.id}`} d={pathDataToSvgD(obj.textOnPathData)} fill="none" stroke="rgba(56,189,248,0.35)" strokeDasharray="4 4" />
+            <text
+              fill={fillVal}
+              fontFamily={obj.fontFamily ?? 'Plus Jakarta Sans'}
+              fontSize={obj.fontSize ?? 24}
+              fontWeight={obj.fontWeight ?? 600}
+            >
+              <textPath href={`#tpath_${obj.id}`} startOffset="5%">
+                {obj.text}
+              </textPath>
+            </text>
+          </>
+        )}
+
+        {/* Extra appearances (Appearance panel) */}
+        {obj.extraStrokes?.map((es) => (
+          <path
+            key={es.id}
+            d={pathDataToSvgD(shapeToPathData(obj))}
+            fill="none"
+            stroke={es.stroke.color}
+            strokeWidth={es.stroke.width}
+            opacity={es.opacity}
+          />
+        ))}
+      </g>
+    );
+  };
+
+  // Compute SVG stage transform
+  const rulerOffset = view.showRulers && !isTouchLayout ? 24 : 0;
+
+  return (
+    <div
+      ref={containerRef}
+      className="relative flex-1 h-full overflow-hidden bg-[var(--vm-bg-canvas-void)] select-none touch-none"
+      onWheel={handleWheel}
+      onPointerDown={handleCanvasPointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUp}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        setContextMenu({ x: e.clientX, y: e.clientY });
+      }}
+    >
+      {/* Top & Left Precision Rulers */}
+      {view.showRulers && !isTouchLayout && (
+        <>
+          <div
+            className="absolute top-0 left-6 right-0 h-6 bg-[var(--vm-bg-panel)] border-b border-[var(--vm-border)] z-20 flex items-end overflow-hidden cursor-s-resize"
+            title="Click ruler to add horizontal guide"
+            onClick={(e) => {
+              e.stopPropagation();
+              const w = clientToWorld(e.clientX, e.clientY + 60);
+              onCommitDoc((draft) => {
+                draft.guides.push({ id: nextId('gd'), orientation: 'horizontal', position: Math.round(w.y) });
+              }, 'Add Horizontal Guide');
+            }}
+          >
+            {Array.from({ length: 24 }).map((_, i) => {
+              const val = Math.round((i - 6) * (100 / Math.max(0.2, view.zoom)));
+              return (
+                <div key={i} className="flex-1 border-l border-[var(--vm-border)] h-2.5 pl-1 text-[9px] font-mono-tabular text-[var(--vm-text-muted)] leading-none">
+                  {val}
+                </div>
+              );
+            })}
+          </div>
+          <div
+            className="absolute top-6 left-0 bottom-0 w-6 bg-[var(--vm-bg-panel)] border-r border-[var(--vm-border)] z-20 flex flex-col overflow-hidden cursor-e-resize"
+            title="Click ruler to add vertical guide"
+            onClick={(e) => {
+              e.stopPropagation();
+              const w = clientToWorld(e.clientX + 60, e.clientY);
+              onCommitDoc((draft) => {
+                draft.guides.push({ id: nextId('gd'), orientation: 'vertical', position: Math.round(w.x) });
+              }, 'Add Vertical Guide');
+            }}
+          >
+            {Array.from({ length: 18 }).map((_, i) => {
+              const val = Math.round((i - 4) * (100 / Math.max(0.2, view.zoom)));
+              return (
+                <div key={i} className="flex-1 border-t border-[var(--vm-border)] pt-0.5 pl-0.5 text-[8px] font-mono-tabular text-[var(--vm-text-muted)] leading-none">
+                  {val}
+                </div>
+              );
+            })}
+          </div>
+          <div className="absolute top-0 left-0 w-6 h-6 bg-[var(--vm-bg-elevated)] border-r border-b border-[var(--vm-border)] z-20 flex items-center justify-center text-[9px] font-mono-tabular text-[var(--vm-text-muted)]">
+            {doc.units}
+          </div>
+        </>
+      )}
+
+      {/* Infinite Workspace Viewport */}
+      <div
+        className="absolute inset-0 flex items-center justify-center pointer-events-none"
+        style={{
+          left: rulerOffset,
+          top: rulerOffset,
+        }}
+      >
+        <div
+          className="relative pointer-events-none"
+          style={{
+            width: activeArtboard.width,
+            height: activeArtboard.height,
+            transform: `translate(${view.panX}px, ${view.panY}px) scale(${view.zoom})`,
+            transformOrigin: 'center center',
+          }}
+        >
+          {/* Overflowing SVG Canvas covering infinite artboard space */}
+          <svg
+            width={activeArtboard.width}
+            height={activeArtboard.height}
+            viewBox={`${activeArtboard.x} ${activeArtboard.y} ${activeArtboard.width} ${activeArtboard.height}`}
+            className="overflow-visible pointer-events-auto"
+            style={{
+              cursor:
+                activeTool === 'hand' || spacePressed
+                  ? 'grab'
+                  : activeTool === 'zoom'
+                    ? 'zoom-in'
+                    : activeTool === 'select'
+                      ? 'default'
+                      : 'crosshair',
+            }}
+          >
+            <defs>
+              {/* Gradients */}
+              {Object.values(doc.gradients).map((g) => {
+                if (g.type === 'radial') {
+                  return (
+                    <radialGradient key={g.id} id={g.id} cx={g.cx ?? 0.5} cy={g.cy ?? 0.5} r={g.r ?? 0.65}>
+                      {g.stops.map((s) => (
+                        <stop key={s.id} offset={`${s.offset * 100}%`} stopColor={s.color} stopOpacity={s.opacity} />
+                      ))}
+                    </radialGradient>
+                  );
+                }
+                const rad = ((g.angle ?? 0) * Math.PI) / 180;
+                const x1 = 50 - Math.cos(rad) * 50;
+                const y1 = 50 - Math.sin(rad) * 50;
+                const x2 = 50 + Math.cos(rad) * 50;
+                const y2 = 50 + Math.sin(rad) * 50;
+                return (
+                  <linearGradient key={g.id} id={g.id} x1={`${x1}%`} y1={`${y1}%`} x2={`${x2}%`} y2={`${y2}%`}>
+                    {g.stops.map((s) => (
+                      <stop key={s.id} offset={`${s.offset * 100}%`} stopColor={s.color} stopOpacity={s.opacity} />
+                    ))}
+                  </linearGradient>
+                );
+              })}
+
+              {/* Grid Pattern */}
+              <pattern id="vm_grid_pattern" width={doc.gridSize} height={doc.gridSize} patternUnits="userSpaceOnUse">
+                <path
+                  d={`M ${doc.gridSize} 0 L 0 0 0 ${doc.gridSize}`}
+                  fill="none"
+                  stroke="rgba(148,163,184,0.22)"
+                  strokeWidth={1 / view.zoom}
+                />
+              </pattern>
+
+              {/* Checkerboard for transparent artboards */}
+              <pattern id="vm_checker" width="24" height="24" patternUnits="userSpaceOnUse">
+                <rect width="24" height="24" fill="#ffffff" />
+                <rect width="12" height="12" fill="#e2e8f0" />
+                <rect x="12" y="12" width="12" height="12" fill="#e2e8f0" />
+              </pattern>
+
+              {/* Arrow Markers */}
+              <marker id="mk_arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="context-stroke" />
+              </marker>
+              <marker id="mk_circle" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="5" markerHeight="5">
+                <circle cx="5" cy="5" r="4" fill="context-stroke" />
+              </marker>
+              <marker id="mk_diamond" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                <path d="M 5 0 L 10 5 L 5 10 L 0 5 z" fill="context-stroke" />
+              </marker>
+
+              {/* Object Effects Filters */}
+              {Object.values(doc.objects).map((obj) => {
+                if (!obj.effects.dropShadow?.enabled && !obj.effects.blur?.enabled) return null;
+                return (
+                  <filter key={`fx_${obj.id}`} id={`fx_${obj.id}`} x="-30%" y="-30%" width="160%" height="160%">
+                    {obj.effects.blur?.enabled && <feGaussianBlur stdDeviation={obj.effects.blur.radius} />}
+                    {obj.effects.dropShadow?.enabled && (
+                      <feDropShadow
+                        dx={obj.effects.dropShadow.dx}
+                        dy={obj.effects.dropShadow.dy}
+                        stdDeviation={obj.effects.dropShadow.blur}
+                        floodColor={obj.effects.dropShadow.color}
+                        floodOpacity={obj.effects.dropShadow.opacity}
+                      />
+                    )}
+                  </filter>
+                );
+              })}
+            </defs>
+
+            {/* Artboards */}
+            {doc.artboards.map((ab) => {
+              const isActive = ab.id === activeArtboard.id;
+              return (
+                <g key={ab.id}>
+                  <rect
+                    x={ab.x}
+                    y={ab.y}
+                    width={ab.width}
+                    height={ab.height}
+                    fill={ab.background === 'transparent' ? 'url(#vm_checker)' : ab.background}
+                    stroke={isActive ? '#38BDF8' : '#334155'}
+                    strokeWidth={(isActive ? 2 : 1) / view.zoom}
+                  />
+                  {!view.presentationMode && (
+                    <text
+                      x={ab.x}
+                      y={ab.y - 10 / view.zoom}
+                      fill={isActive ? '#38BDF8' : '#94A3B8'}
+                      fontSize={12 / view.zoom}
+                      fontFamily="Plus Jakarta Sans"
+                      fontWeight={600}
+                    >
+                      {ab.name} ({ab.width}×{ab.height})
+                    </text>
+                  )}
+                  {view.showGrid && (
+                    <rect
+                      x={ab.x}
+                      y={ab.y}
+                      width={ab.width}
+                      height={ab.height}
+                      fill="url(#vm_grid_pattern)"
+                      pointerEvents="none"
+                    />
+                  )}
+                  {doc.bleed > 0 && (
+                    <rect
+                      x={ab.x - doc.bleed}
+                      y={ab.y - doc.bleed}
+                      width={ab.width + doc.bleed * 2}
+                      height={ab.height + doc.bleed * 2}
+                      fill="none"
+                      stroke="#F43F5E"
+                      strokeWidth={1 / view.zoom}
+                      strokeDasharray={`${4 / view.zoom} ${4 / view.zoom}`}
+                      pointerEvents="none"
+                    />
+                  )}
+                </g>
+              );
+            })}
+
+            {/* Render All Vector Layers & Objects */}
+            {doc.layers.map((layer) => {
+              if (!layer.visible) return null;
+              return (
+                <g key={layer.id}>
+                  {layer.objectIds.map((oid) => {
+                    const obj = doc.objects[oid];
+                    if (!obj || obj.parentId) return null;
+                    return renderVectorObject(obj);
+                  })}
+                </g>
+              );
+            })}
+
+            {/* Guides */}
+            {view.showGuides &&
+              !view.presentationMode &&
+              doc.guides.map((g) =>
+                g.orientation === 'horizontal' ? (
+                  <line
+                    key={g.id}
+                    x1={activeArtboard.x - 2000}
+                    y1={g.position}
+                    x2={activeArtboard.x + activeArtboard.width + 2000}
+                    y2={g.position}
+                    stroke="#22D3EE"
+                    strokeWidth={1 / view.zoom}
+                    strokeDasharray={`${6 / view.zoom} ${4 / view.zoom}`}
+                  />
+                ) : (
+                  <line
+                    key={g.id}
+                    x1={g.position}
+                    y1={activeArtboard.y - 2000}
+                    x2={g.position}
+                    y2={activeArtboard.y + activeArtboard.height + 2000}
+                    stroke="#22D3EE"
+                    strokeWidth={1 / view.zoom}
+                    strokeDasharray={`${6 / view.zoom} ${4 / view.zoom}`}
+                  />
+                )
+              )}
+
+            {/* Smart Guides */}
+            {smartGuides.xLines.map((xPos, idx) => (
+              <line
+                key={`sgx_${idx}`}
+                x1={xPos}
+                y1={activeArtboard.y - 200}
+                x2={xPos}
+                y2={activeArtboard.y + activeArtboard.height + 200}
+                stroke="#EC4899"
+                strokeWidth={1.2 / view.zoom}
+                pointerEvents="none"
+              />
+            ))}
+            {smartGuides.yLines.map((yPos, idx) => (
+              <line
+                key={`sgy_${idx}`}
+                x1={activeArtboard.x - 200}
+                y1={yPos}
+                x2={activeArtboard.x + activeArtboard.width + 200}
+                y2={yPos}
+                stroke="#EC4899"
+                strokeWidth={1.2 / view.zoom}
+                pointerEvents="none"
+              />
+            ))}
+
+            {/* Pen Tool Live Preview */}
+            {penPoints.length > 0 && (
+              <g pointerEvents="none">
+                <path
+                  d={`${pathDataToSvgD({ closed: false, points: penPoints })} L ${cursorWorld.x} ${cursorWorld.y}`}
+                  fill="none"
+                  stroke="#38BDF8"
+                  strokeWidth={2 / view.zoom}
+                  strokeDasharray={`${5 / view.zoom} ${3 / view.zoom}`}
+                />
+                {penPoints.map((pt, idx) => (
+                  <circle
+                    key={pt.id}
+                    cx={pt.x}
+                    cy={pt.y}
+                    r={(idx === 0 ? 5.5 : 4) / view.zoom}
+                    fill={idx === 0 ? '#38BDF8' : '#FFFFFF'}
+                    stroke="#0F172A"
+                    strokeWidth={1.5 / view.zoom}
+                  />
+                ))}
+              </g>
+            )}
+
+            {/* Live Drawing Previews */}
+            {drag.kind === 'draw-shape' && (
+              <rect
+                x={Math.min(drag.startWorld.x, drag.currWorld.x)}
+                y={Math.min(drag.startWorld.y, drag.currWorld.y)}
+                width={Math.max(2, Math.abs(drag.currWorld.x - drag.startWorld.x))}
+                height={Math.max(2, Math.abs(drag.currWorld.y - drag.startWorld.y))}
+                fill="rgba(56, 189, 248, 0.14)"
+                stroke="#38BDF8"
+                strokeWidth={1.5 / view.zoom}
+                strokeDasharray={`${4 / view.zoom} ${4 / view.zoom}`}
+                pointerEvents="none"
+              />
+            )}
+
+            {drag.kind === 'freehand' && drag.points.length > 1 && (
+              <polyline
+                points={drag.points.map((p) => `${p.x},${p.y}`).join(' ')}
+                fill="none"
+                stroke="#38BDF8"
+                strokeWidth={2 / view.zoom}
+                pointerEvents="none"
+              />
+            )}
+
+            {drag.kind === 'marquee' && (
+              <rect
+                x={Math.min(drag.startWorld.x, drag.currWorld.x)}
+                y={Math.min(drag.startWorld.y, drag.currWorld.y)}
+                width={Math.abs(drag.currWorld.x - drag.startWorld.x)}
+                height={Math.abs(drag.currWorld.y - drag.startWorld.y)}
+                fill="rgba(56, 189, 248, 0.12)"
+                stroke="#38BDF8"
+                strokeWidth={1.2 / view.zoom}
+                pointerEvents="none"
+              />
+            )}
+
+            {drag.kind === 'lasso' && drag.points.length > 1 && (
+              <polyline
+                points={drag.points.map((p) => `${p.x},${p.y}`).join(' ')}
+                fill="rgba(56, 189, 248, 0.1)"
+                stroke="#38BDF8"
+                strokeWidth={1.5 / view.zoom}
+                strokeDasharray={`${4 / view.zoom} ${3 / view.zoom}`}
+                pointerEvents="none"
+              />
+            )}
+
+            {drag.kind === 'knife' && (
+              <line
+                x1={drag.startWorld.x}
+                y1={drag.startWorld.y}
+                x2={drag.currWorld.x}
+                y2={drag.currWorld.y}
+                stroke="#F43F5E"
+                strokeWidth={2 / view.zoom}
+                strokeDasharray={`${5 / view.zoom} ${3 / view.zoom}`}
+                pointerEvents="none"
+              />
+            )}
+
+            {/* Selection Bounding Box & Transform Handles */}
+            {view.showEdges && !view.presentationMode && selectionBounds && activeTool !== 'direct-select' && (
+              <g>
+                <rect
+                  x={selectionBounds.x}
+                  y={selectionBounds.y}
+                  width={selectionBounds.width}
+                  height={selectionBounds.height}
+                  fill="none"
+                  stroke="#38BDF8"
+                  strokeWidth={1.5 / view.zoom}
+                  pointerEvents="none"
+                />
+                {/* Rotation Handle */}
+                <line
+                  x1={selectionBounds.x + selectionBounds.width / 2}
+                  y1={selectionBounds.y}
+                  x2={selectionBounds.x + selectionBounds.width / 2}
+                  y2={selectionBounds.y - 24 / view.zoom}
+                  stroke="#38BDF8"
+                  strokeWidth={1.2 / view.zoom}
+                />
+                <circle
+                  cx={selectionBounds.x + selectionBounds.width / 2}
+                  cy={selectionBounds.y - 24 / view.zoom}
+                  r={(isTouchLayout ? 9 : 5.5) / view.zoom}
+                  fill="#FFFFFF"
+                  stroke="#0284C7"
+                  strokeWidth={2 / view.zoom}
+                  style={{ cursor: 'grab' }}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    const center = {
+                      x: selectionBounds.x + selectionBounds.width / 2,
+                      y: selectionBounds.y + selectionBounds.height / 2,
+                    };
+                    const w = clientToWorld(e.clientX, e.clientY);
+                    const startAngle = (Math.atan2(w.y - center.y, w.x - center.x) * 180) / Math.PI;
+                    const origRotations: Record<string, number> = {};
+                    selectedObjects.forEach((o) => {
+                      origRotations[o.id] = o.rotation || 0;
+                    });
+                    setDrag({ kind: 'rotate', center, startAngle, origRotations });
+                  }}
+                />
+                {/* 8 Resize Handles */}
+                {[
+                  { id: 'nw', x: selectionBounds.x, y: selectionBounds.y, cursor: 'nwse-resize' },
+                  { id: 'n', x: selectionBounds.x + selectionBounds.width / 2, y: selectionBounds.y, cursor: 'ns-resize' },
+                  { id: 'ne', x: selectionBounds.x + selectionBounds.width, y: selectionBounds.y, cursor: 'nesw-resize' },
+                  { id: 'e', x: selectionBounds.x + selectionBounds.width, y: selectionBounds.y + selectionBounds.height / 2, cursor: 'ew-resize' },
+                  { id: 'se', x: selectionBounds.x + selectionBounds.width, y: selectionBounds.y + selectionBounds.height, cursor: 'nwse-resize' },
+                  { id: 's', x: selectionBounds.x + selectionBounds.width / 2, y: selectionBounds.y + selectionBounds.height, cursor: 'ns-resize' },
+                  { id: 'sw', x: selectionBounds.x, y: selectionBounds.y + selectionBounds.height, cursor: 'nesw-resize' },
+                  { id: 'w', x: selectionBounds.x, y: selectionBounds.y + selectionBounds.height / 2, cursor: 'ew-resize' },
+                ].map((h) => {
+                  const sz = (isTouchLayout ? 14 : 8) / view.zoom;
+                  return (
+                    <rect
+                      key={h.id}
+                      x={h.x - sz / 2}
+                      y={h.y - sz / 2}
+                      width={sz}
+                      height={sz}
+                      rx={1.5 / view.zoom}
+                      fill="#FFFFFF"
+                      stroke="#0284C7"
+                      strokeWidth={1.5 / view.zoom}
+                      style={{ cursor: h.cursor }}
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        const w = clientToWorld(e.clientX, e.clientY);
+                        const origObjects: Record<string, { x: number; y: number; width: number; height: number; fontSize?: number }> = {};
+                        selectedObjects.forEach((o) => {
+                          origObjects[o.id] = { x: o.x, y: o.y, width: o.width, height: o.height, fontSize: o.fontSize };
+                        });
+                        setDrag({
+                          kind: 'resize',
+                          handle: h.id,
+                          startWorld: w,
+                          origBox: { ...selectionBounds },
+                          origObjects,
+                        });
+                      }}
+                    />
+                  );
+                })}
+              </g>
+            )}
+
+            {/* Direct Selection Anchor Points & Bezier Handles */}
+            {(activeTool === 'direct-select' ||
+              activeTool === 'delete-anchor' ||
+              activeTool === 'convert-anchor' ||
+              activeTool === 'add-anchor') &&
+              selectedObjects.map((obj) => {
+                const pd = obj.pathData ?? shapeToPathData(obj);
+                const r = (isTouchLayout ? 8 : 4.5) / view.zoom;
+                return (
+                  <g key={`anchors_${obj.id}`}>
+                    <path
+                      d={pathDataToSvgD(pd)}
+                      transform={`translate(${obj.x}, ${obj.y})`}
+                      fill="none"
+                      stroke="#38BDF8"
+                      strokeWidth={1.5 / view.zoom}
+                      pointerEvents="none"
+                    />
+                    {pd.points.map((pt, idx) => {
+                      const wx = obj.x + pt.x;
+                      const wy = obj.y + pt.y;
+                      const isSel = selectedAnchor?.objId === obj.id && selectedAnchor?.pointIndex === idx;
+                      return (
+                        <g key={pt.id}>
+                          {pt.inHandle && (
+                            <>
+                              <line
+                                x1={wx}
+                                y1={wy}
+                                x2={wx + pt.inHandle.dx}
+                                y2={wy + pt.inHandle.dy}
+                                stroke="#38BDF8"
+                                strokeWidth={1 / view.zoom}
+                              />
+                              <circle
+                                cx={wx + pt.inHandle.dx}
+                                cy={wy + pt.inHandle.dy}
+                                r={r * 0.85}
+                                fill="#38BDF8"
+                                stroke="#FFFFFF"
+                                strokeWidth={1 / view.zoom}
+                                style={{ cursor: 'pointer' }}
+                                onPointerDown={(e) => {
+                                  e.stopPropagation();
+                                  setDrag({ kind: 'anchor-drag', objId: obj.id, pointIndex: idx, part: 'in', origObj: structuredClone(obj) });
+                                }}
+                              />
+                            </>
+                          )}
+                          {pt.outHandle && (
+                            <>
+                              <line
+                                x1={wx}
+                                y1={wy}
+                                x2={wx + pt.outHandle.dx}
+                                y2={wy + pt.outHandle.dy}
+                                stroke="#38BDF8"
+                                strokeWidth={1 / view.zoom}
+                              />
+                              <circle
+                                cx={wx + pt.outHandle.dx}
+                                cy={wy + pt.outHandle.dy}
+                                r={r * 0.85}
+                                fill="#38BDF8"
+                                stroke="#FFFFFF"
+                                strokeWidth={1 / view.zoom}
+                                style={{ cursor: 'pointer' }}
+                                onPointerDown={(e) => {
+                                  e.stopPropagation();
+                                  setDrag({ kind: 'anchor-drag', objId: obj.id, pointIndex: idx, part: 'out', origObj: structuredClone(obj) });
+                                }}
+                              />
+                            </>
+                          )}
+                          <rect
+                            x={wx - r}
+                            y={wy - r}
+                            width={r * 2}
+                            height={r * 2}
+                            fill={isSel ? '#0EA5E9' : '#FFFFFF'}
+                            stroke="#0284C7"
+                            strokeWidth={1.5 / view.zoom}
+                            style={{ cursor: 'pointer' }}
+                            onPointerDown={(e) => {
+                              e.stopPropagation();
+                              setSelectedAnchor({ objId: obj.id, pointIndex: idx });
+                              if (activeTool === 'delete-anchor') {
+                                onModifyAnchor('delete', obj.id, idx);
+                                return;
+                              }
+                              if (activeTool === 'convert-anchor') {
+                                onModifyAnchor('convert', obj.id, idx);
+                                return;
+                              }
+                              setDrag({ kind: 'anchor-drag', objId: obj.id, pointIndex: idx, part: 'point', origObj: structuredClone(obj) });
+                            }}
+                          />
+                        </g>
+                      );
+                    })}
+                  </g>
+                );
+              })}
+          </svg>
+        </div>
+      </div>
+
+      {/* Pen Tool Floating Finish Pill when drawing */}
+      {penPoints.length > 0 && (
+        <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 px-3 py-2 rounded-lg bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] shadow-lg text-xs">
+          <span className="text-[var(--vm-text-secondary)]">
+            Pen: {penPoints.length} point{penPoints.length > 1 ? 's' : ''}
+          </span>
+          <button
+            onClick={() => commitPenPath(false)}
+            disabled={penPoints.length < 2}
+            className="px-2.5 py-1 rounded bg-sky-600 text-white hover:bg-sky-500 disabled:opacity-40 whitespace-nowrap"
+          >
+            Finish Open
+          </button>
+          <button
+            onClick={() => commitPenPath(true)}
+            disabled={penPoints.length < 3}
+            className="px-2.5 py-1 rounded bg-emerald-600 text-white hover:bg-emerald-500 disabled:opacity-40 whitespace-nowrap"
+          >
+            Close Shape
+          </button>
+          <button
+            onClick={() => setPenPoints([])}
+            className="px-2 py-1 rounded bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] whitespace-nowrap"
+          >
+            Cancel
+          </button>
+        </div>
+      )}
+
+      {/* Inline Text Editor Modal */}
+      {editingTextId && doc.objects[editingTextId] && (
+        <div
+          className="absolute inset-0 z-40 flex items-center justify-center bg-black/40 backdrop-blur-[1px]"
+          onClick={() => setEditingTextId(null)}
+        >
+          <div
+            className="w-full max-w-md mx-4 p-4 rounded-xl bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] shadow-2xl space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-[var(--vm-text-primary)]">
+                Edit Text (English &amp; বাংলা Unicode Supported)
+              </h3>
+              <button
+                onClick={() => setEditingTextId(null)}
+                className="px-2.5 py-1 text-xs rounded bg-sky-600 text-white hover:bg-sky-500"
+              >
+                Done
+              </button>
+            </div>
+            <textarea
+              autoFocus
+              rows={4}
+              value={doc.objects[editingTextId].text ?? ''}
+              onChange={(e) => {
+                const val = e.target.value;
+                onCommitDoc((draft) => {
+                  const obj = draft.objects[editingTextId];
+                  if (obj) obj.text = val;
+                }, 'Edit Text');
+              }}
+              className="w-full p-3 rounded-lg bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] text-sm text-[var(--vm-text-primary)] focus:outline-none focus:border-sky-500"
+              style={{ fontFamily: doc.objects[editingTextId].fontFamily }}
+              placeholder="Type English or বাংলা text..."
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Presentation Mode Exit Floating Button */}
+      {view.presentationMode && (
+        <button
+          onClick={() => setView((v) => ({ ...v, presentationMode: false }))}
+          className="absolute top-4 right-4 z-50 px-3 py-1.5 rounded-lg bg-[var(--vm-bg-panel)]/90 border border-[var(--vm-border)] text-xs font-medium text-[var(--vm-text-primary)] shadow-lg hover:bg-[var(--vm-bg-elevated)]"
+        >
+          Exit Presentation Mode
+        </button>
+      )}
+
+      {/* Right-Click / Long-Press Context Menu */}
+      {contextMenu && (
+        <div
+          className="fixed z-50 w-48 py-1.5 rounded-lg bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] shadow-2xl text-xs text-[var(--vm-text-primary)]"
+          style={{
+            left: Math.min(contextMenu.x, window.innerWidth - 200),
+            top: Math.min(contextMenu.y, window.innerHeight - 320),
+          }}
+          onClick={() => setContextMenu(null)}
+        >
+          {[
+            { label: 'Cut', action: onCut, disabled: selectedIds.length === 0 },
+            { label: 'Copy', action: onCopy, disabled: selectedIds.length === 0 },
+            { label: 'Paste', action: onPaste, disabled: false },
+            { label: 'Duplicate', action: onDuplicate, disabled: selectedIds.length === 0 },
+            { label: 'Group', action: onGroup, disabled: selectedIds.length < 2 },
+            { label: 'Ungroup', action: onUngroup, disabled: selectedIds.length === 0 },
+            { label: 'Bring to Front', action: () => onArrange('front'), disabled: selectedIds.length === 0 },
+            { label: 'Send to Back', action: () => onArrange('back'), disabled: selectedIds.length === 0 },
+            { label: 'Expand to Paths', action: onExpandToPaths, disabled: selectedIds.length === 0 },
+            { label: 'Delete', action: onDeleteSelected, disabled: selectedIds.length === 0, danger: true },
+          ].map((item) => (
+            <button
+              key={item.label}
+              disabled={item.disabled}
+              onClick={(e) => {
+                e.stopPropagation();
+                item.action();
+                setContextMenu(null);
+              }}
+              className={`w-full text-left px-3 py-1.5 flex items-center justify-between hover:bg-[var(--vm-bg-elevated)] disabled:opacity-35 ${
+                item.danger ? 'text-rose-400' : ''
+              }`}
+            >
+              <span>{item.label}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};

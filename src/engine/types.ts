@@ -1,0 +1,321 @@
+export type UnitType = 'px' | 'mm' | 'in' | 'pt';
+export type ColorMode = 'RGB' | 'CMYK';
+export type WorkspaceMode = 'beginner' | 'standard' | 'professional';
+export type ThemeMode = 'dark' | 'light';
+
+export type ToolId =
+  | 'select'
+  | 'direct-select'
+  | 'group-select'
+  | 'magic-wand'
+  | 'lasso'
+  | 'pen'
+  | 'add-anchor'
+  | 'delete-anchor'
+  | 'convert-anchor'
+  | 'curvature'
+  | 'line'
+  | 'arc'
+  | 'rect'
+  | 'rounded-rect'
+  | 'ellipse'
+  | 'polygon'
+  | 'star'
+  | 'spiral'
+  | 'pencil'
+  | 'smooth'
+  | 'eraser'
+  | 'shape-builder'
+  | 'paintbrush'
+  | 'blob-brush'
+  | 'width'
+  | 'scissors'
+  | 'knife'
+  | 'rotate'
+  | 'reflect'
+  | 'scale'
+  | 'shear'
+  | 'free-transform'
+  | 'gradient'
+  | 'mesh'
+  | 'eyedropper'
+  | 'blend'
+  | 'symbol'
+  | 'graph'
+  | 'artboard'
+  | 'hand'
+  | 'zoom'
+  | 'text'
+  | 'vertical-text'
+  | 'area-type'
+  | 'type-on-path';
+
+export type PanelId =
+  | 'properties'
+  | 'layers'
+  | 'color'
+  | 'swatches'
+  | 'stroke'
+  | 'appearance'
+  | 'align'
+  | 'pathfinder'
+  | 'gradient'
+  | 'transform'
+  | 'character'
+  | 'paragraph'
+  | 'artboards'
+  | 'history'
+  | 'assets'
+  | 'export'
+  | 'doc-info'
+  | 'ai-assistant';
+
+export interface Point2D {
+  x: number;
+  y: number;
+}
+
+export interface HandleDelta {
+  dx: number;
+  dy: number;
+}
+
+export interface AnchorPoint {
+  id: string;
+  x: number;
+  y: number;
+  inHandle?: HandleDelta;
+  outHandle?: HandleDelta;
+  pointType: 'corner' | 'smooth' | 'symmetric';
+}
+
+export interface PathData {
+  points: AnchorPoint[];
+  closed: boolean;
+}
+
+export interface GradientStop {
+  id: string;
+  offset: number; // 0 to 1
+  color: string;
+  opacity: number; // 0 to 1
+}
+
+export interface GradientDef {
+  id: string;
+  name: string;
+  type: 'linear' | 'radial';
+  angle: number; // degrees for linear
+  cx?: number; // 0..1 for radial
+  cy?: number; // 0..1 for radial
+  r?: number; // 0..1 for radial
+  stops: GradientStop[];
+}
+
+export interface PaintStyle {
+  type: 'none' | 'solid' | 'gradient';
+  color: string;
+  gradientId?: string;
+}
+
+export type ArrowHeadType = 'none' | 'arrow' | 'circle' | 'diamond';
+
+export interface StrokeStyle {
+  type: 'none' | 'solid' | 'gradient';
+  color: string;
+  gradientId?: string;
+  width: number;
+  dashArray: number[];
+  lineCap: 'butt' | 'round' | 'square';
+  lineJoin: 'miter' | 'round' | 'bevel';
+  miterLimit: number;
+  startArrow: ArrowHeadType;
+  endArrow: ArrowHeadType;
+}
+
+export interface ObjectEffects {
+  dropShadow?: {
+    enabled: boolean;
+    dx: number;
+    dy: number;
+    blur: number;
+    color: string;
+    opacity: number;
+  };
+  blur?: {
+    enabled: boolean;
+    radius: number;
+  };
+}
+
+export type BlendModeType = 'normal' | 'multiply' | 'screen' | 'overlay' | 'darken' | 'lighten';
+
+export type VectorObjectType =
+  | 'rect'
+  | 'ellipse'
+  | 'polygon'
+  | 'star'
+  | 'line'
+  | 'path'
+  | 'text'
+  | 'image'
+  | 'group';
+
+export interface VectorObject {
+  id: string;
+  name: string;
+  type: VectorObjectType;
+  layerId: string;
+  parentId?: string | null;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  rotation: number;
+  scaleX: number;
+  scaleY: number;
+  skewX: number;
+  skewY: number;
+  fill: PaintStyle;
+  stroke: StrokeStyle;
+  opacity: number;
+  blendMode: BlendModeType;
+  effects: ObjectEffects;
+  extraFills?: Array<{ id: string; fill: PaintStyle; opacity: number }>;
+  extraStrokes?: Array<{ id: string; stroke: StrokeStyle; opacity: number }>;
+  visible: boolean;
+  locked: boolean;
+
+  // Rect
+  rx?: number;
+  ry?: number;
+
+  // Polygon / Star
+  sides?: number;
+  spikes?: number;
+  innerRadiusRatio?: number;
+
+  // Path / Line
+  pathData?: PathData;
+  compoundPaths?: PathData[];
+  isCompoundPath?: boolean;
+
+  // Text
+  text?: string;
+  fontFamily?: string;
+  fontSize?: number;
+  fontWeight?: number | string;
+  fontStyle?: 'normal' | 'italic';
+  textDecoration?: 'none' | 'underline';
+  textAlign?: 'left' | 'center' | 'right';
+  letterSpacing?: number;
+  lineHeight?: number;
+  paragraphSpacing?: number;
+  verticalText?: boolean;
+  textBoxMode?: 'point' | 'area';
+  textOnPathData?: PathData;
+
+  // Image
+  src?: string;
+  mimeType?: string;
+
+  // Group / Clipping
+  childrenIds?: string[];
+  isClippingMask?: boolean;
+}
+
+export interface Artboard {
+  id: string;
+  name: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  background: 'white' | 'transparent' | string;
+}
+
+export interface Layer {
+  id: string;
+  name: string;
+  visible: boolean;
+  locked: boolean;
+  color: string;
+  expanded: boolean;
+  objectIds: string[];
+}
+
+export interface GuideLine {
+  id: string;
+  orientation: 'horizontal' | 'vertical';
+  position: number;
+}
+
+export interface SwatchItem {
+  id: string;
+  name: string;
+  color: string;
+  custom?: boolean;
+}
+
+export interface VectorDocument {
+  version: string;
+  id: string;
+  name: string;
+  createdAt: string;
+  updatedAt: string;
+  units: UnitType;
+  colorMode: ColorMode;
+  resolution: number;
+  bleed: number;
+  artboards: Artboard[];
+  activeArtboardId: string;
+  layers: Layer[];
+  activeLayerId: string;
+  objects: Record<string, VectorObject>;
+  gradients: Record<string, GradientDef>;
+  swatches: SwatchItem[];
+  guides: GuideLine[];
+  gridSize: number;
+  gridSubdivisions: number;
+}
+
+export interface ViewSettings {
+  zoom: number;
+  panX: number;
+  panY: number;
+  showRulers: boolean;
+  showGuides: boolean;
+  showSmartGuides: boolean;
+  showGrid: boolean;
+  snapToGrid: boolean;
+  snapToPoint: boolean;
+  snapToObject: boolean;
+  showEdges: boolean;
+  presentationMode: boolean;
+}
+
+export interface HistoryEntry {
+  id: string;
+  label: string;
+  timestamp: number;
+  snapshot: VectorDocument;
+}
+
+export interface ProjectSummary {
+  id: string;
+  name: string;
+  updatedAt: string;
+  width: number;
+  height: number;
+  objectCount: number;
+  previewSvg?: string;
+}
+
+export interface EditorPreferences {
+  theme: ThemeMode;
+  workspaceMode: WorkspaceMode;
+  autoSaveIntervalSec: number;
+  defaultUnits: UnitType;
+  nudgeStep: number;
+  onboardingDismissed: boolean;
+}

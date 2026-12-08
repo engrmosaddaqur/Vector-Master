@@ -1,0 +1,74 @@
+const { app, BrowserWindow, dialog, ipcMain } = require('electron');
+const fs = require('fs');
+const path = require('path');
+
+let mainWindow = null;
+
+function createWindow(initialFilePath) {
+  mainWindow = new BrowserWindow({
+    width: 1440,
+    height: 900,
+    minWidth: 960,
+    minHeight: 640,
+    frame: false,
+    backgroundColor: '#121417',
+    title: 'VECTOR MASTER',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+    },
+  });
+
+  const devUrl = process.env.VITE_DEV_SERVER_URL;
+  if (devUrl) {
+    mainWindow.loadURL(devUrl);
+  } else {
+    mainWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
+  }
+
+  mainWindow.webContents.on('did-finish-load', () => {
+    if (initialFilePath && fs.existsSync(initialFilePath)) {
+      try {
+        const content = fs.readFileSync(initialFilePath, 'utf-8');
+        mainWindow.webContents.send('vm:open-file', content, path.basename(initialFilePath));
+      } catch (err) {
+        console.error('Failed to open .vmp file:', err);
+      }
+    }
+  });
+}
+
+ipcMain.on('vm:minimize', () => mainWindow?.minimize());
+ipcMain.on('vm:maximize', () => {
+  if (!mainWindow) return;
+  if (mainWindow.isMaximized()) mainWindow.unmaximize();
+  else mainWindow.maximize();
+});
+ipcMain.on('vm:close', () => mainWindow?.close());
+
+ipcMain.handle('vm:save-vmp', async (_event, defaultName, content) => {
+  if (!mainWindow) return false;
+  const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
+    title: 'Save VECTOR MASTER Project',
+    defaultPath: defaultName || 'design.vmp',
+    filters: [{ name: 'VECTOR MASTER Project', extensions: ['vmp'] }],
+  });
+  if (canceled || !filePath) return false;
+  fs.writeFileSync(filePath, content, 'utf-8');
+  return true;
+});
+
+app.whenReady().then(() => {
+  const fileArg = process.argv.find((arg) => arg.toLowerCase().endsWith('.vmp'));
+  createWindow(fileArg);
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit();
+});

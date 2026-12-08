@@ -1,0 +1,600 @@
+import { AnchorPoint, PathData, Point2D, VectorObject } from './types';
+
+let uidCounter = 1;
+export function nextId(prefix = 'pt'): string {
+  uidCounter += 1;
+  return `${prefix}_${Date.now().toString(36)}_${uidCounter.toString(36)}`;
+}
+
+function fmt(n: number): string {
+  return Number.isInteger(n) ? String(n) : Number(n.toFixed(2)).toString();
+}
+
+export function pathDataToSvgD(pathData: PathData): string {
+  const { points, closed } = pathData;
+  if (!points || points.length === 0) return '';
+  const parts: string[] = [`M ${fmt(points[0].x)} ${fmt(points[0].y)}`];
+  const len = points.length;
+  const segCount = closed ? len : len - 1;
+
+  for (let i = 0; i < segCount; i++) {
+    const p0 = points[i];
+    const p1 = points[(i + 1) % len];
+    const hasOut = p0.outHandle && (p0.outHandle.dx !== 0 || p0.outHandle.dy !== 0);
+    const hasIn = p1.inHandle && (p1.inHandle.dx !== 0 || p1.inHandle.dy !== 0);
+
+    if (hasOut || hasIn) {
+      const c1x = p0.x + (p0.outHandle?.dx ?? 0);
+      const c1y = p0.y + (p0.outHandle?.dy ?? 0);
+      const c2x = p1.x + (p1.inHandle?.dx ?? 0);
+      const c2y = p1.y + (p1.inHandle?.dy ?? 0);
+      parts.push(`C ${fmt(c1x)} ${fmt(c1y)}, ${fmt(c2x)} ${fmt(c2y)}, ${fmt(p1.x)} ${fmt(p1.y)}`);
+    } else {
+      parts.push(`L ${fmt(p1.x)} ${fmt(p1.y)}`);
+    }
+  }
+
+  if (closed && len > 2) {
+    parts.push('Z');
+  }
+  return parts.join(' ');
+}
+
+export function shapeToPathData(obj: VectorObject): PathData {
+  if (obj.type === 'path' && obj.pathData) {
+    return structuredClone(obj.pathData);
+  }
+  const w = Math.max(1, obj.width);
+  const h = Math.max(1, obj.height);
+
+  if (obj.type === 'line') {
+    if (obj.pathData) return structuredClone(obj.pathData);
+    return {
+      closed: false,
+      points: [
+        { id: nextId(), x: 0, y: 0, pointType: 'corner' },
+        { id: nextId(), x: w, y: h, pointType: 'corner' },
+      ],
+    };
+  }
+
+  if (obj.type === 'ellipse') {
+    const rx = w / 2;
+    const ry = h / 2;
+    const k = 0.5522847498;
+    const kx = rx * k;
+    const ky = ry * k;
+    return {
+      closed: true,
+      points: [
+        { id: nextId(), x: rx, y: 0, inHandle: { dx: -kx, dy: 0 }, outHandle: { dx: kx, dy: 0 }, pointType: 'symmetric' },
+        { id: nextId(), x: w, y: ry, inHandle: { dx: 0, dy: -ky }, outHandle: { dx: 0, dy: ky }, pointType: 'symmetric' },
+        { id: nextId(), x: rx, y: h, inHandle: { dx: kx, dy: 0 }, outHandle: { dx: -kx, dy: 0 }, pointType: 'symmetric' },
+        { id: nextId(), x: 0, y: ry, inHandle: { dx: 0, dy: ky }, outHandle: { dx: 0, dy: -ky }, pointType: 'symmetric' },
+      ],
+    };
+  }
+
+  if (obj.type === 'polygon') {
+    const sides = Math.max(3, obj.sides ?? 6);
+    const cx = w / 2;
+    const cy = h / 2;
+    const rx = w / 2;
+    const ry = h / 2;
+    const pts: AnchorPoint[] = [];
+    for (let i = 0; i < sides; i++) {
+      const angle = (i / sides) * Math.PI * 2 - Math.PI / 2;
+      pts.push({
+        id: nextId(),
+        x: cx + Math.cos(angle) * rx,
+        y: cy + Math.sin(angle) * ry,
+        pointType: 'corner',
+      });
+    }
+    return { closed: true, points: pts };
+  }
+
+  if (obj.type === 'star') {
+    const spikes = Math.max(3, obj.spikes ?? 5);
+    const innerRatio = obj.innerRadiusRatio ?? 0.45;
+    const cx = w / 2;
+    const cy = h / 2;
+    const rx = w / 2;
+    const ry = h / 2;
+    const pts: AnchorPoint[] = [];
+    const total = spikes * 2;
+    for (let i = 0; i < total; i++) {
+      const angle = (i / total) * Math.PI * 2 - Math.PI / 2;
+      const mult = i % 2 === 0 ? 1 : innerRatio;
+      pts.push({
+        id: nextId(),
+        x: cx + Math.cos(angle) * rx * mult,
+        y: cy + Math.sin(angle) * ry * mult,
+        pointType: 'corner',
+      });
+    }
+    return { closed: true, points: pts };
+  }
+
+  // Default rect (with optional corner radius)
+  const r = Math.min(obj.rx ?? 0, w / 2, h / 2);
+  if (r <= 0.5) {
+    return {
+      closed: true,
+      points: [
+        { id: nextId(), x: 0, y: 0, pointType: 'corner' },
+        { id: nextId(), x: w, y: 0, pointType: 'corner' },
+        { id: nextId(), x: w, y: h, pointType: 'corner' },
+        { id: nextId(), x: 0, y: h, pointType: 'corner' },
+      ],
+    };
+  }
+  const kr = r * 0.5522847498;
+  return {
+    closed: true,
+    points: [
+      { id: nextId(), x: r, y: 0, inHandle: { dx: -kr, dy: 0 }, pointType: 'corner' },
+      { id: nextId(), x: w - r, y: 0, outHandle: { dx: kr, dy: 0 }, pointType: 'corner' },
+      { id: nextId(), x: w, y: r, inHandle: { dx: 0, dy: -kr }, pointType: 'corner' },
+      { id: nextId(), x: w, y: h - r, outHandle: { dx: 0, dy: kr }, pointType: 'corner' },
+      { id: nextId(), x: w - r, y: h, inHandle: { dx: kr, dy: 0 }, pointType: 'corner' },
+      { id: nextId(), x: r, y: h, outHandle: { dx: -kr, dy: 0 }, pointType: 'corner' },
+      { id: nextId(), x: 0, y: h - r, inHandle: { dx: 0, dy: kr }, pointType: 'corner' },
+      { id: nextId(), x: 0, y: r, outHandle: { dx: 0, dy: -kr }, pointType: 'corner' },
+    ],
+  };
+}
+
+export function getPolygonPointsAttr(obj: VectorObject): string {
+  const pathData = shapeToPathData(obj);
+  return pathData.points.map((p) => `${fmt(p.x)},${fmt(p.y)}`).join(' ');
+}
+
+export function computePathBoundingBox(points: AnchorPoint[]): { x: number; y: number; width: number; height: number } {
+  if (points.length === 0) return { x: 0, y: 0, width: 0, height: 0 };
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+
+  for (const p of points) {
+    minX = Math.min(minX, p.x);
+    minY = Math.min(minY, p.y);
+    maxX = Math.max(maxX, p.x);
+    maxY = Math.max(maxY, p.y);
+    if (p.inHandle) {
+      minX = Math.min(minX, p.x + p.inHandle.dx);
+      minY = Math.min(minY, p.y + p.inHandle.dy);
+      maxX = Math.max(maxX, p.x + p.inHandle.dx);
+      maxY = Math.max(maxY, p.y + p.inHandle.dy);
+    }
+    if (p.outHandle) {
+      minX = Math.min(minX, p.x + p.outHandle.dx);
+      minY = Math.min(minY, p.y + p.outHandle.dy);
+      maxX = Math.max(maxX, p.x + p.outHandle.dx);
+      maxY = Math.max(maxY, p.y + p.outHandle.dy);
+    }
+  }
+  return {
+    x: minX,
+    y: minY,
+    width: Math.max(1, maxX - minX),
+    height: Math.max(1, maxY - minY),
+  };
+}
+
+export function normalizePathToOrigin(pathData: PathData): {
+  offsetX: number;
+  offsetY: number;
+  width: number;
+  height: number;
+  normalized: PathData;
+} {
+  const bbox = computePathBoundingBox(pathData.points);
+  const normalized: PathData = {
+    closed: pathData.closed,
+    points: pathData.points.map((p) => ({
+      ...p,
+      x: p.x - bbox.x,
+      y: p.y - bbox.y,
+    })),
+  };
+  return {
+    offsetX: bbox.x,
+    offsetY: bbox.y,
+    width: bbox.width,
+    height: bbox.height,
+    normalized,
+  };
+}
+
+export function samplePathToPolyline(pathData: PathData, stepsPerCurve = 16): Point2D[] {
+  const { points, closed } = pathData;
+  if (points.length === 0) return [];
+  const result: Point2D[] = [{ x: points[0].x, y: points[0].y }];
+  const len = points.length;
+  const segCount = closed ? len : len - 1;
+
+  for (let i = 0; i < segCount; i++) {
+    const p0 = points[i];
+    const p1 = points[(i + 1) % len];
+    const hasOut = p0.outHandle && (p0.outHandle.dx !== 0 || p0.outHandle.dy !== 0);
+    const hasIn = p1.inHandle && (p1.inHandle.dx !== 0 || p1.inHandle.dy !== 0);
+
+    if (!hasOut && !hasIn) {
+      result.push({ x: p1.x, y: p1.y });
+    } else {
+      const c1x = p0.x + (p0.outHandle?.dx ?? 0);
+      const c1y = p0.y + (p0.outHandle?.dy ?? 0);
+      const c2x = p1.x + (p1.inHandle?.dx ?? 0);
+      const c2y = p1.y + (p1.inHandle?.dy ?? 0);
+      for (let s = 1; s <= stepsPerCurve; s++) {
+        const t = s / stepsPerCurve;
+        const mt = 1 - t;
+        const x = mt * mt * mt * p0.x + 3 * mt * mt * t * c1x + 3 * mt * t * t * c2x + t * t * t * p1.x;
+        const y = mt * mt * mt * p0.y + 3 * mt * mt * t * c1y + 3 * mt * t * t * c2y + t * t * t * p1.y;
+        result.push({ x, y });
+      }
+    }
+  }
+  return result;
+}
+
+export function addAnchorAtSegment(pathData: PathData, segmentIndex: number, t = 0.5): PathData {
+  const points = structuredClone(pathData.points);
+  const len = points.length;
+  if (len < 2 || segmentIndex < 0 || segmentIndex >= (pathData.closed ? len : len - 1)) {
+    return pathData;
+  }
+  const i0 = segmentIndex;
+  const i1 = (segmentIndex + 1) % len;
+  const p0 = points[i0];
+  const p1 = points[i1];
+
+  const c1x = p0.x + (p0.outHandle?.dx ?? 0);
+  const c1y = p0.y + (p0.outHandle?.dy ?? 0);
+  const c2x = p1.x + (p1.inHandle?.dx ?? 0);
+  const c2y = p1.y + (p1.inHandle?.dy ?? 0);
+
+  const lerp = (a: number, b: number) => a + (b - a) * t;
+  const ax = lerp(p0.x, c1x);
+  const ay = lerp(p0.y, c1y);
+  const bx = lerp(c1x, c2x);
+  const by = lerp(c1y, c2y);
+  const cx = lerp(c2x, p1.x);
+  const cy = lerp(c2y, p1.y);
+
+  const dx = lerp(ax, bx);
+  const dy = lerp(ay, by);
+  const ex = lerp(bx, cx);
+  const ey = lerp(by, cy);
+
+  const fx = lerp(dx, ex);
+  const fy = lerp(dy, ey);
+
+  const hasCurve = Boolean(p0.outHandle || p1.inHandle);
+  if (hasCurve) {
+    p0.outHandle = { dx: ax - p0.x, dy: ay - p0.y };
+    p1.inHandle = { dx: cx - p1.x, dy: cy - p1.y };
+  }
+
+  const newPt: AnchorPoint = {
+    id: nextId(),
+    x: fx,
+    y: fy,
+    pointType: hasCurve ? 'smooth' : 'corner',
+    inHandle: hasCurve ? { dx: dx - fx, dy: dy - fy } : undefined,
+    outHandle: hasCurve ? { dx: ex - fx, dy: ey - fy } : undefined,
+  };
+
+  points.splice(i0 + 1, 0, newPt);
+  return { ...pathData, points };
+}
+
+export function deleteAnchorAt(pathData: PathData, index: number): PathData {
+  if (pathData.points.length <= 2) return pathData;
+  const points = pathData.points.filter((_, i) => i !== index);
+  return { ...pathData, points };
+}
+
+export function toggleAnchorPointType(point: AnchorPoint): AnchorPoint {
+  if (point.pointType === 'corner') {
+    const defaultLen = 28;
+    return {
+      ...point,
+      pointType: 'smooth',
+      inHandle: point.inHandle ?? { dx: -defaultLen, dy: 0 },
+      outHandle: point.outHandle ?? { dx: defaultLen, dy: 0 },
+    };
+  }
+  return {
+    ...point,
+    pointType: 'corner',
+    inHandle: undefined,
+    outHandle: undefined,
+  };
+}
+
+export function smoothPathPoints(points: AnchorPoint[], iterations = 1): AnchorPoint[] {
+  if (points.length < 3) return points;
+  let current = structuredClone(points);
+  for (let iter = 0; iter < iterations; iter++) {
+    const next = structuredClone(current);
+    for (let i = 1; i < current.length - 1; i++) {
+      const prev = current[i - 1];
+      const curr = current[i];
+      const nxt = current[i + 1];
+      next[i] = {
+        ...curr,
+        x: prev.x * 0.25 + curr.x * 0.5 + nxt.x * 0.25,
+        y: prev.y * 0.25 + curr.y * 0.5 + nxt.y * 0.25,
+        pointType: 'smooth',
+      };
+    }
+    current = next;
+  }
+  return current;
+}
+
+export function splitPathAtSegment(pathData: PathData, segmentIndex: number): [PathData, PathData] | [PathData] {
+  const withSplit = addAnchorAtSegment(pathData, segmentIndex, 0.5);
+  const splitIdx = segmentIndex + 1;
+  if (!withSplit.closed) {
+    const first: PathData = {
+      closed: false,
+      points: withSplit.points.slice(0, splitIdx + 1),
+    };
+    const second: PathData = {
+      closed: false,
+      points: withSplit.points.slice(splitIdx),
+    };
+    return [first, second];
+  }
+  // Closed path opened at split point
+  const rotated = [...withSplit.points.slice(splitIdx), ...withSplit.points.slice(0, splitIdx + 1)];
+  return [{ closed: false, points: rotated }];
+}
+
+/**
+ * Parse an SVG path `d` string into structured AnchorPoints (supporting M, L, H, V, C, S, Q, T, A, Z).
+ */
+export function svgDToPathData(d: string): PathData {
+  const tokens = d.match(/[a-zA-Z]|[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?/g);
+  if (!tokens || tokens.length === 0) {
+    return { points: [], closed: false };
+  }
+
+  const points: AnchorPoint[] = [];
+  let closed = false;
+  let i = 0;
+  let cmd = '';
+  let cx = 0;
+  let cy = 0;
+  let sx = 0;
+  let sy = 0;
+  let lastCtrlX = 0;
+  let lastCtrlY = 0;
+  let lastCmd = '';
+
+  const readNum = (): number => {
+    const val = parseFloat(tokens[i] ?? '0');
+    i += 1;
+    return Number.isFinite(val) ? val : 0;
+  };
+
+  const isCmd = (tok: string | undefined) => Boolean(tok && /^[a-zA-Z]$/.test(tok));
+
+  while (i < tokens.length) {
+    if (isCmd(tokens[i])) {
+      cmd = tokens[i];
+      i += 1;
+    }
+
+    if (cmd === 'Z' || cmd === 'z') {
+      closed = true;
+      cx = sx;
+      cy = sy;
+      lastCmd = cmd;
+      continue;
+    }
+
+    if (cmd === 'M' || cmd === 'm') {
+      const rel = cmd === 'm';
+      const x = readNum() + (rel ? cx : 0);
+      const y = readNum() + (rel ? cy : 0);
+      cx = x;
+      cy = y;
+      sx = x;
+      sy = y;
+      points.push({ id: nextId(), x, y, pointType: 'corner' });
+      cmd = rel ? 'l' : 'L';
+      lastCmd = 'M';
+      continue;
+    }
+
+    if (cmd === 'L' || cmd === 'l') {
+      const rel = cmd === 'l';
+      const x = readNum() + (rel ? cx : 0);
+      const y = readNum() + (rel ? cy : 0);
+      cx = x;
+      cy = y;
+      points.push({ id: nextId(), x, y, pointType: 'corner' });
+      lastCmd = cmd;
+      continue;
+    }
+
+    if (cmd === 'H' || cmd === 'h') {
+      const rel = cmd === 'h';
+      const x = readNum() + (rel ? cx : 0);
+      cx = x;
+      points.push({ id: nextId(), x, y: cy, pointType: 'corner' });
+      lastCmd = cmd;
+      continue;
+    }
+
+    if (cmd === 'V' || cmd === 'v') {
+      const rel = cmd === 'v';
+      const y = readNum() + (rel ? cy : 0);
+      cy = y;
+      points.push({ id: nextId(), x: cx, y, pointType: 'corner' });
+      lastCmd = cmd;
+      continue;
+    }
+
+    if (cmd === 'C' || cmd === 'c') {
+      const rel = cmd === 'c';
+      const x1 = readNum() + (rel ? cx : 0);
+      const y1 = readNum() + (rel ? cy : 0);
+      const x2 = readNum() + (rel ? cx : 0);
+      const y2 = readNum() + (rel ? cy : 0);
+      const x = readNum() + (rel ? cx : 0);
+      const y = readNum() + (rel ? cy : 0);
+      const prev = points[points.length - 1];
+      if (prev) {
+        prev.outHandle = { dx: x1 - prev.x, dy: y1 - prev.y };
+      }
+      points.push({
+        id: nextId(),
+        x,
+        y,
+        inHandle: { dx: x2 - x, dy: y2 - y },
+        pointType: 'smooth',
+      });
+      lastCtrlX = x2;
+      lastCtrlY = y2;
+      cx = x;
+      cy = y;
+      lastCmd = cmd;
+      continue;
+    }
+
+    if (cmd === 'S' || cmd === 's') {
+      const rel = cmd === 's';
+      const x2 = readNum() + (rel ? cx : 0);
+      const y2 = readNum() + (rel ? cy : 0);
+      const x = readNum() + (rel ? cx : 0);
+      const y = readNum() + (rel ? cy : 0);
+      const prev = points[points.length - 1];
+      const reflectX = /[CcSs]/.test(lastCmd) ? 2 * cx - lastCtrlX : cx;
+      const reflectY = /[CcSs]/.test(lastCmd) ? 2 * cy - lastCtrlY : cy;
+      if (prev) {
+        prev.outHandle = { dx: reflectX - prev.x, dy: reflectY - prev.y };
+      }
+      points.push({
+        id: nextId(),
+        x,
+        y,
+        inHandle: { dx: x2 - x, dy: y2 - y },
+        pointType: 'smooth',
+      });
+      lastCtrlX = x2;
+      lastCtrlY = y2;
+      cx = x;
+      cy = y;
+      lastCmd = cmd;
+      continue;
+    }
+
+    if (cmd === 'Q' || cmd === 'q') {
+      const rel = cmd === 'q';
+      const qx = readNum() + (rel ? cx : 0);
+      const qy = readNum() + (rel ? cy : 0);
+      const x = readNum() + (rel ? cx : 0);
+      const y = readNum() + (rel ? cy : 0);
+      const prev = points[points.length - 1];
+      if (prev) {
+        prev.outHandle = { dx: (2 / 3) * (qx - prev.x), dy: (2 / 3) * (qy - prev.y) };
+      }
+      points.push({
+        id: nextId(),
+        x,
+        y,
+        inHandle: { dx: (2 / 3) * (qx - x), dy: (2 / 3) * (qy - y) },
+        pointType: 'smooth',
+      });
+      lastCtrlX = qx;
+      lastCtrlY = qy;
+      cx = x;
+      cy = y;
+      lastCmd = cmd;
+      continue;
+    }
+
+    if (cmd === 'T' || cmd === 't') {
+      const rel = cmd === 't';
+      const x = readNum() + (rel ? cx : 0);
+      const y = readNum() + (rel ? cy : 0);
+      const qx = /[QqTt]/.test(lastCmd) ? 2 * cx - lastCtrlX : cx;
+      const qy = /[QqTt]/.test(lastCmd) ? 2 * cy - lastCtrlY : cy;
+      const prev = points[points.length - 1];
+      if (prev) {
+        prev.outHandle = { dx: (2 / 3) * (qx - prev.x), dy: (2 / 3) * (qy - prev.y) };
+      }
+      points.push({
+        id: nextId(),
+        x,
+        y,
+        inHandle: { dx: (2 / 3) * (qx - x), dy: (2 / 3) * (qy - y) },
+        pointType: 'smooth',
+      });
+      lastCtrlX = qx;
+      lastCtrlY = qy;
+      cx = x;
+      cy = y;
+      lastCmd = cmd;
+      continue;
+    }
+
+    if (cmd === 'A' || cmd === 'a') {
+      const rel = cmd === 'a';
+      readNum(); // rx
+      readNum(); // ry
+      readNum(); // rot
+      readNum(); // largeArc
+      readNum(); // sweep
+      const x = readNum() + (rel ? cx : 0);
+      const y = readNum() + (rel ? cy : 0);
+      cx = x;
+      cy = y;
+      points.push({ id: nextId(), x, y, pointType: 'corner' });
+      lastCmd = cmd;
+      continue;
+    }
+
+    // Unknown token safety advance
+    i += 1;
+  }
+
+  return { points, closed };
+}
+
+export function createArcPathData(width: number, height: number): PathData {
+  const k = 0.5522847498;
+  return {
+    closed: false,
+    points: [
+      { id: nextId(), x: 0, y: height, outHandle: { dx: 0, dy: -height * k }, pointType: 'smooth' },
+      { id: nextId(), x: width, y: 0, inHandle: { dx: -width * k, dy: 0 }, pointType: 'smooth' },
+    ],
+  };
+}
+
+export function createSpiralPathData(width: number, height: number, turns = 3): PathData {
+  const cx = width / 2;
+  const cy = height / 2;
+  const maxR = Math.min(width, height) / 2;
+  const steps = turns * 12;
+  const pts: AnchorPoint[] = [];
+  for (let s = 0; s <= steps; s++) {
+    const t = s / steps;
+    const angle = t * turns * Math.PI * 2;
+    const r = t * maxR;
+    pts.push({
+      id: nextId(),
+      x: cx + Math.cos(angle) * r,
+      y: cy + Math.sin(angle) * r,
+      pointType: 'smooth',
+    });
+  }
+  return { closed: false, points: pts };
+}

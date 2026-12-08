@@ -1,0 +1,6 @@
+{
+  "name": "VECTOR MASTER",
+  "description": "Professional Vector Graphics & Illustration Software by Mosaddaq (v1.0) — Create. Design. Illustrate.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
