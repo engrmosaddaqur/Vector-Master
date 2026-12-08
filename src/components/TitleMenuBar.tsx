@@ -73,7 +73,7 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
   onOpenTemplates,
   onOpenAi,
 }) => {
-  const [openMenu, setOpenMenu] = useState<string | null>(null);
+  const [openMenu, setOpenMenu] = useState<{ name: string; top: number; left: number } | null>(null);
   const menuContainerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -82,8 +82,18 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
         setOpenMenu(null);
       }
     };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenMenu(null);
+    };
+    const handleResize = () => setOpenMenu(null);
     window.addEventListener('mousedown', handleOutside);
-    return () => window.removeEventListener('mousedown', handleOutside);
+    window.addEventListener('keydown', handleKey);
+    window.addEventListener('resize', handleResize);
+    return () => {
+      window.removeEventListener('mousedown', handleOutside);
+      window.removeEventListener('keydown', handleKey);
+      window.removeEventListener('resize', handleResize);
+    };
   }, []);
 
   const hasSelection = selectedObjects.length > 0;
@@ -312,54 +322,68 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
         className="h-7 px-2 bg-[var(--vm-bg-panel)] border-b border-[var(--vm-border)] flex items-center justify-between gap-2"
       >
         <div className="flex items-center gap-0.5 overflow-x-auto">
-          {Object.entries(menus).map(([menuName, items]) => (
-            <div key={menuName} className="relative">
-              <button
-                type="button"
-                onClick={() => setOpenMenu(openMenu === menuName ? null : menuName)}
-                onMouseEnter={() => {
-                  if (openMenu) setOpenMenu(menuName);
-                }}
-                className={`px-2.5 py-0.5 rounded text-xs font-medium transition-colors whitespace-nowrap ${
-                  openMenu === menuName
-                    ? 'bg-sky-500/20 text-sky-400'
-                    : 'text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]'
-                }`}
-              >
-                {menuName}
-              </button>
-              {openMenu === menuName && (
-                <div className="fixed z-50 mt-1 w-64 py-1 rounded-lg bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] shadow-2xl max-h-[75vh] overflow-y-auto">
-                  {items.map((item) => (
-                    <React.Fragment key={item.label}>
-                      <button
-                        type="button"
-                        disabled={item.disabled}
-                        onClick={() => {
-                          setOpenMenu(null);
-                          item.action();
-                        }}
-                        className="w-full px-3 py-1.5 text-left text-xs flex items-center justify-between text-[var(--vm-text-primary)] hover:bg-sky-500/15 disabled:opacity-35"
-                      >
-                        <span className="flex items-center gap-2 truncate">
-                          <span className="w-3.5 flex items-center justify-center shrink-0">
-                            {item.checked && <Check className="w-3 h-3 text-sky-400" />}
+          {Object.entries(menus).map(([menuName, items]) => {
+            const isMenuOpen = openMenu?.name === menuName;
+            const openFromBtn = (btn: HTMLElement) => {
+              const r = btn.getBoundingClientRect();
+              setOpenMenu({
+                name: menuName,
+                top: r.bottom + 2,
+                left: Math.max(8, Math.min(r.left, window.innerWidth - 264)),
+              });
+            };
+            return (
+              <div key={menuName} className="relative">
+                <button
+                  type="button"
+                  onClick={(e) => (isMenuOpen ? setOpenMenu(null) : openFromBtn(e.currentTarget))}
+                  onMouseEnter={(e) => {
+                    if (openMenu && !isMenuOpen) openFromBtn(e.currentTarget);
+                  }}
+                  className={`px-2.5 py-0.5 rounded text-xs font-medium transition-colors whitespace-nowrap ${
+                    isMenuOpen
+                      ? 'bg-sky-500/20 text-sky-400'
+                      : 'text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]'
+                  }`}
+                >
+                  {menuName}
+                </button>
+                {isMenuOpen && openMenu && (
+                  <div
+                    className="fixed z-50 w-64 py-1 rounded-lg bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] shadow-2xl max-h-[75vh] overflow-y-auto"
+                    style={{ top: openMenu.top, left: openMenu.left }}
+                  >
+                    {items.map((item) => (
+                      <React.Fragment key={item.label}>
+                        <button
+                          type="button"
+                          disabled={item.disabled}
+                          onClick={() => {
+                            setOpenMenu(null);
+                            item.action();
+                          }}
+                          className="w-full px-3 py-1.5 text-left text-xs flex items-center justify-between text-[var(--vm-text-primary)] hover:bg-sky-500/15 disabled:opacity-35"
+                        >
+                          <span className="flex items-center gap-2 truncate">
+                            <span className="w-3.5 flex items-center justify-center shrink-0">
+                              {item.checked && <Check className="w-3 h-3 text-sky-400" />}
+                            </span>
+                            <span className="truncate">{item.label}</span>
                           </span>
-                          <span className="truncate">{item.label}</span>
-                        </span>
-                        {item.shortcut && (
-                          <span className="text-[10px] font-mono-tabular text-[var(--vm-text-muted)] ml-3 shrink-0">
-                            {item.shortcut}
-                          </span>
-                        )}
-                      </button>
-                      {item.divider && <div className="my-1 border-t border-[var(--vm-border-subtle)]" />}
-                    </React.Fragment>
-                  ))}
-                </div>
-              )}
-            </div>
-          ))}
+                          {item.shortcut && (
+                            <span className="text-[10px] font-mono-tabular text-[var(--vm-text-muted)] ml-3 shrink-0">
+                              {item.shortcut}
+                            </span>
+                          )}
+                        </button>
+                        {item.divider && <div className="my-1 border-t border-[var(--vm-border-subtle)]" />}
+                      </React.Fragment>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">

@@ -6,6 +6,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   close: () => ipcRenderer.send('vm:close'),
   saveVmpFile: (defaultName, content) => ipcRenderer.invoke('vm:save-vmp', defaultName, content),
   onOpenFile: (callback) => {
-    ipcRenderer.on('vm:open-file', (_event, content, fileName) => callback(content, fileName));
+    const handler = (_event, content, fileName) => callback(content, fileName);
+    ipcRenderer.on('vm:open-file', handler);
+    return () => ipcRenderer.removeListener('vm:open-file', handler);
   },
 });

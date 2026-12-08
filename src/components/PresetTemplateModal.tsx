@@ -30,6 +30,7 @@ export const PresetTemplateModal: React.FC<PresetTemplateModalProps> = ({
   const [tab, setTab] = useState<'templates' | 'documents' | 'projects'>(initialTab);
   const [templateCat, setTemplateCat] = useState('All');
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
+  const [projectError, setProjectError] = useState<string | null>(null);
 
   // Custom Document Size state
   const [customName, setCustomName] = useState('Custom Artwork');
@@ -45,8 +46,13 @@ export const PresetTemplateModal: React.FC<PresetTemplateModalProps> = ({
   }, [initialTab]);
 
   const refreshProjects = async () => {
-    const list = await listProjectsFromStore();
-    setProjects(list);
+    try {
+      setProjectError(null);
+      const list = await listProjectsFromStore();
+      setProjects(list);
+    } catch (err) {
+      setProjectError(err instanceof Error ? err.message : 'Unable to load saved projects.');
+    }
   };
 
   useEffect(() => {
@@ -342,9 +348,14 @@ export const PresetTemplateModal: React.FC<PresetTemplateModalProps> = ({
 
           {tab === 'projects' && (
             <div className="space-y-3">
+              {projectError && (
+                <div className="p-2.5 rounded-lg bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs">
+                  {projectError}
+                </div>
+              )}
               {projects.length === 0 ? (
                 <div className="py-12 text-center text-xs text-[var(--vm-text-muted)]">
-                  No locally saved projects yet. Click Save in the Title Bar to store projects in IndexedDB.
+                  No locally saved projects yet. Click Save in the Title Bar to store projects locally.
                 </div>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -365,10 +376,17 @@ export const PresetTemplateModal: React.FC<PresetTemplateModalProps> = ({
                         <button
                           type="button"
                           onClick={async () => {
-                            const loaded = await loadProjectFromStore(p.id);
-                            if (loaded) {
-                              onCreateDocument(loaded, `Open ${loaded.name}`);
-                              onClose();
+                            try {
+                              setProjectError(null);
+                              const loaded = await loadProjectFromStore(p.id);
+                              if (loaded) {
+                                onCreateDocument(loaded, `Open ${loaded.name}`);
+                                onClose();
+                              } else {
+                                setProjectError('Project could not be loaded.');
+                              }
+                            } catch (err) {
+                              setProjectError(err instanceof Error ? err.message : 'Failed to open project.');
                             }
                           }}
                           className="flex-1 py-1.5 rounded bg-sky-600 hover:bg-sky-500 text-white text-xs flex items-center justify-center gap-1"
@@ -379,12 +397,17 @@ export const PresetTemplateModal: React.FC<PresetTemplateModalProps> = ({
                           type="button"
                           title="Duplicate Project"
                           onClick={async () => {
-                            const loaded = await loadProjectFromStore(p.id);
-                            if (loaded) {
-                              loaded.id = nextId('doc');
-                              loaded.name = `${loaded.name} Copy`;
-                              await saveProjectToStore(loaded);
-                              refreshProjects();
+                            try {
+                              setProjectError(null);
+                              const loaded = await loadProjectFromStore(p.id);
+                              if (loaded) {
+                                loaded.id = nextId('doc');
+                                loaded.name = `${loaded.name} Copy`;
+                                await saveProjectToStore(loaded);
+                                await refreshProjects();
+                              }
+                            } catch (err) {
+                              setProjectError(err instanceof Error ? err.message : 'Failed to duplicate project.');
                             }
                           }}
                           className="p-1.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)]"
@@ -395,8 +418,13 @@ export const PresetTemplateModal: React.FC<PresetTemplateModalProps> = ({
                           type="button"
                           title="Delete Project"
                           onClick={async () => {
-                            await deleteProjectFromStore(p.id);
-                            refreshProjects();
+                            try {
+                              setProjectError(null);
+                              await deleteProjectFromStore(p.id);
+                              await refreshProjects();
+                            } catch (err) {
+                              setProjectError(err instanceof Error ? err.message : 'Failed to delete project.');
+                            }
                           }}
                           className="p-1.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] text-rose-400 hover:bg-rose-500/20"
                         >

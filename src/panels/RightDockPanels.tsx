@@ -70,6 +70,7 @@ interface RightDockPanelsProps {
   onDuplicateLayer: (id: string) => void;
   onAddArtboard: (w?: number, h?: number, name?: string) => void;
   onExpandToPaths: () => void;
+  onStatus?: (msg: string) => void;
 }
 
 const PANEL_META: Record<PanelId, { label: string; icon: React.ReactNode }> = {
@@ -175,7 +176,7 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
       case 'assets':
         return <AssetLibraryPanel {...props} onUpdateSelected={props.onUpdateSelected} />;
       case 'export':
-        return <ExportPanel doc={props.doc} selectedIds={props.selectedIds} />;
+        return <ExportPanel doc={props.doc} selectedIds={props.selectedIds} onStatus={props.onStatus} />;
       case 'doc-info':
         return <DocumentInfoPanel doc={props.doc} activeArtboard={props.activeArtboard} />;
       case 'ai-assistant':

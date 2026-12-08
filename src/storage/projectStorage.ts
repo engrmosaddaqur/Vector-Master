@@ -5,6 +5,7 @@ const DB_VERSION = 1;
 const STORE_PROJECTS = 'projects';
 const AUTOSAVE_KEY = 'vm_autosave_recovery_v1';
 const PREFS_KEY = 'vm_preferences_v1';
+const LS_PROJ_PREFIX = 'vm_proj_';
 
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -19,76 +20,141 @@ function openDb(): Promise<IDBDatabase> {
         db.createObjectStore(STORE_PROJECTS, { keyPath: 'id' });
       }
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onversionchange = () => db.close();
+      resolve(db);
+    };
+    req.onerror = () => reject(req.error ?? new Error('IndexedDB open failed'));
   });
+}
+
+function readLocalStorageProjects(): VectorDocument[] {
+  const docs: VectorDocument[] = [];
+  if (typeof localStorage === 'undefined') return docs;
+  for (let i = 0; i < localStorage.length; i++) {
+    const key = localStorage.key(i);
+    if (!key || !key.startsWith(LS_PROJ_PREFIX)) continue;
+    try {
+      const raw = localStorage.getItem(key);
+      if (!raw) continue;
+      const parsed = JSON.parse(raw) as VectorDocument;
+      if (parsed && parsed.id && Array.isArray(parsed.artboards) && parsed.objects) {
+        docs.push(parsed);
+      }
+    } catch {
+      // Skip malformed stored entry
+    }
+  }
+  return docs;
+}
+
+function toProjectSummary(d: VectorDocument): ProjectSummary {
+  return {
+    id: d.id,
+    name: d.name,
+    updatedAt: d.updatedAt || '',
+    width: d.artboards?.[0]?.width ?? 1080,
+    height: d.artboards?.[0]?.height ?? 1080,
+    objectCount: d.objects ? Object.keys(d.objects).length : 0,
+  };
 }
 
 export async function saveProjectToStore(doc: VectorDocument): Promise<void> {
   const updated: VectorDocument = { ...doc, updatedAt: new Date().toISOString() };
   try {
     const db = await openDb();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE_PROJECTS, 'readwrite');
-      tx.objectStore(STORE_PROJECTS).put(updated);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(STORE_PROJECTS, 'readwrite');
+        tx.objectStore(STORE_PROJECTS).put(updated);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error ?? new Error('IndexedDB write failed'));
+      });
+    } finally {
+      db.close();
+    }
   } catch {
-    localStorage.setItem(`vm_proj_${updated.id}`, JSON.stringify(updated));
+    localStorage.setItem(`${LS_PROJ_PREFIX}${updated.id}`, JSON.stringify(updated));
   }
 }
 
 export async function loadProjectFromStore(id: string): Promise<VectorDocument | null> {
   try {
     const db = await openDb();
-    return await new Promise<VectorDocument | null>((resolve, reject) => {
-      const tx = db.transaction(STORE_PROJECTS, 'readonly');
-      const req = tx.objectStore(STORE_PROJECTS).get(id);
-      req.onsuccess = () => resolve((req.result as VectorDocument) ?? null);
-      req.onerror = () => reject(req.error);
-    });
+    try {
+      const fromIdb = await new Promise<VectorDocument | null>((resolve, reject) => {
+        const tx = db.transaction(STORE_PROJECTS, 'readonly');
+        const req = tx.objectStore(STORE_PROJECTS).get(id);
+        req.onsuccess = () => resolve((req.result as VectorDocument) ?? null);
+        req.onerror = () => reject(req.error ?? new Error('IndexedDB read failed'));
+      });
+      if (fromIdb) return fromIdb;
+    } finally {
+      db.close();
+    }
   } catch {
-    const raw = localStorage.getItem(`vm_proj_${id}`);
+    // Fall back to localStorage below
+  }
+
+  try {
+    const raw = localStorage.getItem(`${LS_PROJ_PREFIX}${id}`);
     return raw ? (JSON.parse(raw) as VectorDocument) : null;
+  } catch {
+    return null;
   }
 }
 
 export async function listProjectsFromStore(): Promise<ProjectSummary[]> {
+  const map = new Map<string, VectorDocument>();
+  for (const lsDoc of readLocalStorageProjects()) {
+    map.set(lsDoc.id, lsDoc);
+  }
+
   try {
     const db = await openDb();
-    const docs = await new Promise<VectorDocument[]>((resolve, reject) => {
-      const tx = db.transaction(STORE_PROJECTS, 'readonly');
-      const req = tx.objectStore(STORE_PROJECTS).getAll();
-      req.onsuccess = () => resolve((req.result as VectorDocument[]) ?? []);
-      req.onerror = () => reject(req.error);
-    });
-    return docs
-      .map((d) => ({
-        id: d.id,
-        name: d.name,
-        updatedAt: d.updatedAt,
-        width: d.artboards[0]?.width ?? 1080,
-        height: d.artboards[0]?.height ?? 1080,
-        objectCount: Object.keys(d.objects).length,
-      }))
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    try {
+      const docs = await new Promise<VectorDocument[]>((resolve, reject) => {
+        const tx = db.transaction(STORE_PROJECTS, 'readonly');
+        const req = tx.objectStore(STORE_PROJECTS).getAll();
+        req.onsuccess = () => resolve((req.result as VectorDocument[]) ?? []);
+        req.onerror = () => reject(req.error ?? new Error('IndexedDB list failed'));
+      });
+      for (const d of docs) {
+        if (d && d.id) map.set(d.id, d);
+      }
+    } finally {
+      db.close();
+    }
   } catch {
-    return [];
+    // Return any projects stored in localStorage fallback
   }
+
+  return Array.from(map.values())
+    .map(toProjectSummary)
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
 export async function deleteProjectFromStore(id: string): Promise<void> {
   try {
-    const db = await openDb();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE_PROJECTS, 'readwrite');
-      tx.objectStore(STORE_PROJECTS).delete(id);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
+    localStorage.removeItem(`${LS_PROJ_PREFIX}${id}`);
   } catch {
-    localStorage.removeItem(`vm_proj_${id}`);
+    // Ignore
+  }
+  try {
+    const db = await openDb();
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(STORE_PROJECTS, 'readwrite');
+        tx.objectStore(STORE_PROJECTS).delete(id);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error ?? new Error('IndexedDB delete failed'));
+      });
+    } finally {
+      db.close();
+    }
+  } catch {
+    // Already removed from localStorage
   }
 }
 
@@ -105,7 +171,15 @@ export function loadAutosaveRecovery(): VectorDocument | null {
     const raw = localStorage.getItem(AUTOSAVE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as VectorDocument;
-    if (parsed && Array.isArray(parsed.artboards) && Array.isArray(parsed.layers)) {
+    if (
+      parsed &&
+      Array.isArray(parsed.artboards) &&
+      parsed.artboards.length > 0 &&
+      Array.isArray(parsed.layers) &&
+      parsed.layers.length > 0 &&
+      parsed.objects &&
+      typeof parsed.objects === 'object'
+    ) {
       return parsed;
     }
     return null;
@@ -115,7 +189,11 @@ export function loadAutosaveRecovery(): VectorDocument | null {
 }
 
 export function clearAutosaveRecovery(): void {
-  localStorage.removeItem(AUTOSAVE_KEY);
+  try {
+    localStorage.removeItem(AUTOSAVE_KEY);
+  } catch {
+    // Ignore
+  }
 }
 
 export const DEFAULT_PREFERENCES: EditorPreferences = {

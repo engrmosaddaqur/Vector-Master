@@ -14,6 +14,7 @@ import {
   AnchorPoint,
   Artboard,
   GradientDef,
+  PathData,
   Point2D,
   ToolId,
   VectorDocument,
@@ -64,7 +65,8 @@ type DragMode =
       handle: string;
       startWorld: Point2D;
       origBox: { x: number; y: number; width: number; height: number };
-      origObjects: Record<string, { x: number; y: number; width: number; height: number; fontSize?: number }>;
+      rootIds: string[];
+      origObjects: Record<string, VectorObject>;
     }
   | { kind: 'rotate'; center: Point2D; startAngle: number; origRotations: Record<string, number> }
   | { kind: 'marquee'; startWorld: Point2D; currWorld: Point2D }
@@ -232,29 +234,65 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     }
   };
 
-  // Find topmost selectable object at world point
+  // Find topmost selectable object at world point (handles rotation and Group Selection tool)
   const hitTestWorld = useCallback(
     (pt: Point2D): VectorObject | null => {
+      const pointInRotatedBox = (px: number, py: number, ox: number, oy: number, w: number, h: number, rotDeg: number, pad: number) => {
+        let tx = px;
+        let ty = py;
+        if (rotDeg) {
+          const cx = ox + w / 2;
+          const cy = oy + h / 2;
+          const rad = (-rotDeg * Math.PI) / 180;
+          const cos = Math.cos(rad);
+          const sin = Math.sin(rad);
+          const dx = px - cx;
+          const dy = py - cy;
+          tx = cx + dx * cos - dy * sin;
+          ty = cy + dx * sin + dy * cos;
+        }
+        return tx >= ox - pad && tx <= ox + w + pad && ty >= oy - pad && ty <= oy + h + pad;
+      };
+
+      const testGroupChild = (grp: VectorObject, offsetX: number, offsetY: number): VectorObject | null => {
+        if (!grp.childrenIds) return null;
+        for (let ci = grp.childrenIds.length - 1; ci >= 0; ci--) {
+          const child = doc.objects[grp.childrenIds[ci]];
+          if (!child || !child.visible || child.locked) continue;
+          const wx = offsetX + child.x;
+          const wy = offsetY + child.y;
+          if (child.type === 'group' && child.childrenIds) {
+            const deepHit = testGroupChild(child, wx, wy);
+            if (deepHit) return deepHit;
+          } else {
+            const pad = Math.max(6, child.stroke.width / 2);
+            if (pointInRotatedBox(pt.x, pt.y, wx, wy, child.width, child.height, child.rotation || 0, pad)) {
+              return child;
+            }
+          }
+        }
+        return null;
+      };
+
       for (let li = doc.layers.length - 1; li >= 0; li--) {
         const layer = doc.layers[li];
         if (!layer.visible || layer.locked) continue;
         for (let oi = layer.objectIds.length - 1; oi >= 0; oi--) {
           const obj = doc.objects[layer.objectIds[oi]];
           if (!obj || !obj.visible || obj.locked || obj.parentId) continue;
+          if (activeTool === 'group-select' && obj.type === 'group' && obj.childrenIds) {
+            const childHit = testGroupChild(obj, obj.x, obj.y);
+            if (childHit) return childHit;
+          }
           const pad = Math.max(6, obj.stroke.width / 2);
-          if (
-            pt.x >= obj.x - pad &&
-            pt.x <= obj.x + obj.width + pad &&
-            pt.y >= obj.y - pad &&
-            pt.y <= obj.y + obj.height + pad
-          ) {
+          if (pointInRotatedBox(pt.x, pt.y, obj.x, obj.y, obj.width, obj.height, obj.rotation || 0, pad)) {
             return obj;
           }
         }
       }
       return null;
     },
-    [doc.layers, doc.objects]
+    [activeTool, doc.layers, doc.objects]
   );
 
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -751,9 +789,9 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     }
 
     if (drag.kind === 'resize') {
-      const { handle, startWorld, origBox, origObjects } = drag;
-      let dx = world.x - startWorld.x;
-      let dy = world.y - startWorld.y;
+      const { handle, startWorld, origBox, rootIds, origObjects } = drag;
+      const dx = world.x - startWorld.x;
+      const dy = world.y - startWorld.y;
 
       let nx = origBox.x;
       let ny = origBox.y;
@@ -779,33 +817,61 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       const sx = nw / Math.max(1, origBox.width);
       const sy = nh / Math.max(1, origBox.height);
 
-      onMutateSilent((draft) => {
-        for (const [id, orig] of Object.entries(origObjects)) {
-          const obj = draft.objects[id];
-          if (!obj || obj.locked) continue;
+      const scalePath = (pd: PathData, scalePtX: number, scalePtY: number): PathData => ({
+        ...pd,
+        points: pd.points.map((p) => ({
+          ...p,
+          x: p.x * scalePtX,
+          y: p.y * scalePtY,
+          inHandle: p.inHandle ? { dx: p.inHandle.dx * scalePtX, dy: p.inHandle.dy * scalePtY } : undefined,
+          outHandle: p.outHandle ? { dx: p.outHandle.dx * scalePtX, dy: p.outHandle.dy * scalePtY } : undefined,
+        })),
+      });
+
+      const scaleObjectRecursive = (
+        draft: VectorDocument,
+        id: string,
+        isRoot: boolean
+      ) => {
+        const orig = origObjects[id];
+        const obj = draft.objects[id];
+        if (!orig || !obj || obj.locked) return;
+
+        if (isRoot) {
           const relX = orig.x - origBox.x;
           const relY = orig.y - origBox.y;
           obj.x = Math.round(nx + relX * sx);
           obj.y = Math.round(ny + relY * sy);
-          obj.width = Math.max(4, Math.round(orig.width * sx));
-          obj.height = Math.max(4, Math.round(orig.height * sy));
-          if (obj.type === 'text' && orig.fontSize) {
-            obj.fontSize = Math.max(8, Math.round(orig.fontSize * ((sx + sy) / 2)));
+        } else {
+          obj.x = Math.round(orig.x * sx);
+          obj.y = Math.round(orig.y * sy);
+        }
+
+        obj.width = Math.max(4, Math.round(orig.width * sx));
+        obj.height = Math.max(4, Math.round(orig.height * sy));
+        if (obj.type === 'text' && orig.fontSize) {
+          obj.fontSize = Math.max(8, Math.round(orig.fontSize * ((sx + sy) / 2)));
+        }
+
+        const scalePtX = obj.width / Math.max(1, orig.width);
+        const scalePtY = obj.height / Math.max(1, orig.height);
+        if (orig.pathData) {
+          obj.pathData = scalePath(orig.pathData, scalePtX, scalePtY);
+        }
+        if (orig.compoundPaths?.length) {
+          obj.compoundPaths = orig.compoundPaths.map((cp) => scalePath(cp, scalePtX, scalePtY));
+        }
+
+        if (obj.type === 'group' && obj.childrenIds) {
+          for (const cid of obj.childrenIds) {
+            scaleObjectRecursive(draft, cid, false);
           }
-          if (obj.pathData) {
-            // Scale local anchor points proportionally
-            const curW = Math.max(1, orig.width);
-            const curH = Math.max(1, orig.height);
-            const scalePtX = obj.width / curW;
-            const scalePtY = obj.height / curH;
-            obj.pathData.points = obj.pathData.points.map((p) => ({
-              ...p,
-              x: p.x * scalePtX,
-              y: p.y * scalePtY,
-              inHandle: p.inHandle ? { dx: p.inHandle.dx * scalePtX, dy: p.inHandle.dy * scalePtY } : undefined,
-              outHandle: p.outHandle ? { dx: p.outHandle.dx * scalePtX, dy: p.outHandle.dy * scalePtY } : undefined,
-            }));
-          }
+        }
+      };
+
+      onMutateSilent((draft) => {
+        for (const rootId of rootIds) {
+          scaleObjectRecursive(draft, rootId, true);
         }
       });
       return;
@@ -1211,12 +1277,29 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         }}
       >
         {obj.type === 'group' && obj.childrenIds && (
-          <g clipPath={obj.isClippingMask ? `url(#clip_${obj.id})` : undefined}>
-            {obj.childrenIds
-              .map((cid) => doc.objects[cid])
-              .filter(Boolean)
-              .map((child) => renderVectorObject(child))}
-          </g>
+          obj.isClippingMask && obj.childrenIds.length >= 2 ? (
+            <>
+              <g clipPath={`url(#clip_${obj.id})`}>
+                {obj.childrenIds
+                  .slice(0, -1)
+                  .map((cid) => doc.objects[cid])
+                  .filter(Boolean)
+                  .map((child) => renderVectorObject(child))}
+              </g>
+              {(() => {
+                const maskObj = doc.objects[obj.childrenIds[obj.childrenIds.length - 1]];
+                if (!maskObj || !maskObj.visible || maskObj.stroke.type === 'none' || maskObj.stroke.width <= 0) return null;
+                return renderVectorObject({ ...maskObj, fill: { type: 'none', color: '#000000' } });
+              })()}
+            </>
+          ) : (
+            <g>
+              {obj.childrenIds
+                .map((cid) => doc.objects[cid])
+                .filter(Boolean)
+                .map((child) => renderVectorObject(child))}
+            </g>
+          )
         )}
 
         {obj.type === 'rect' && (
@@ -1292,16 +1375,43 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         {obj.extraStrokes?.map((es) => (
           <path
             key={es.id}
-            d={pathDataToSvgD(shapeToPathData(obj))}
+            d={
+              obj.isCompoundPath && obj.compoundPaths?.length
+                ? obj.compoundPaths.map(pathDataToSvgD).join(' ')
+                : pathDataToSvgD(shapeToPathData(obj))
+            }
             fill="none"
             stroke={es.stroke.color}
             strokeWidth={es.stroke.width}
+            strokeLinecap={es.stroke.lineCap}
+            strokeLinejoin={es.stroke.lineJoin}
+            strokeDasharray={es.stroke.dashArray.length ? es.stroke.dashArray.join(' ') : undefined}
             opacity={es.opacity}
           />
         ))}
       </g>
     );
   };
+
+  // Keep latest pointer handlers reachable from window-level listeners while dragging outside canvas bounds
+  const moveHandlerRef = useRef<(e: PointerEvent) => void>(() => {});
+  const upHandlerRef = useRef<(e: PointerEvent) => void>(() => {});
+  moveHandlerRef.current = (e: PointerEvent) => handlePointerMove(e as unknown as React.PointerEvent<HTMLDivElement>);
+  upHandlerRef.current = (e: PointerEvent) => handlePointerUp(e as unknown as React.PointerEvent<HTMLDivElement>);
+
+  useEffect(() => {
+    if (drag.kind === 'none') return;
+    const onWinMove = (e: PointerEvent) => moveHandlerRef.current(e);
+    const onWinUp = (e: PointerEvent) => upHandlerRef.current(e);
+    window.addEventListener('pointermove', onWinMove);
+    window.addEventListener('pointerup', onWinUp);
+    window.addEventListener('pointercancel', onWinUp);
+    return () => {
+      window.removeEventListener('pointermove', onWinMove);
+      window.removeEventListener('pointerup', onWinUp);
+      window.removeEventListener('pointercancel', onWinUp);
+    };
+  }, [drag.kind]);
 
   // Compute SVG stage transform
   const rulerOffset = view.showRulers && !isTouchLayout ? 24 : 0;
@@ -1312,8 +1422,21 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       className="relative flex-1 h-full overflow-hidden bg-[var(--vm-bg-canvas-void)] select-none touch-none"
       onWheel={handleWheel}
       onPointerDown={handleCanvasPointerDown}
-      onPointerMove={handlePointerMove}
-      onPointerUp={handlePointerUp}
+      onPointerMove={(e) => {
+        if (drag.kind === 'none') handlePointerMove(e);
+      }}
+      onPointerUp={(e) => {
+        if (drag.kind === 'none') handlePointerUp(e);
+      }}
+      onPointerCancel={() => {
+        activeTouchesRef.current.clear();
+        pinchStartRef.current = null;
+        if (longPressTimerRef.current) {
+          clearTimeout(longPressTimerRef.current);
+          longPressTimerRef.current = null;
+        }
+        setDrag({ kind: 'none' });
+      }}
       onContextMenu={(e) => {
         e.preventDefault();
         setContextMenu({ x: e.clientX, y: e.clientY });
@@ -1472,6 +1595,39 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                       />
                     )}
                   </filter>
+                );
+              })}
+
+              {/* Clipping Mask Definitions */}
+              {Object.values(doc.objects).map((grp) => {
+                if (grp.type !== 'group' || !grp.isClippingMask || !grp.childrenIds || grp.childrenIds.length < 2) return null;
+                const maskObj = doc.objects[grp.childrenIds[grp.childrenIds.length - 1]];
+                if (!maskObj) return null;
+                const mcx = maskObj.width / 2;
+                const mcy = maskObj.height / 2;
+                const mTrans = [`translate(${maskObj.x}, ${maskObj.y})`];
+                if (maskObj.rotation) mTrans.push(`rotate(${maskObj.rotation}, ${mcx}, ${mcy})`);
+                if (maskObj.scaleX !== 1 || maskObj.scaleY !== 1) {
+                  mTrans.push(`translate(${mcx}, ${mcy}) scale(${maskObj.scaleX}, ${maskObj.scaleY}) translate(${-mcx}, ${-mcy})`);
+                }
+                const mAttr = mTrans.join(' ');
+                return (
+                  <clipPath key={`clip_${grp.id}`} id={`clip_${grp.id}`}>
+                    {maskObj.type === 'rect' ? (
+                      <rect x={0} y={0} width={maskObj.width} height={maskObj.height} rx={maskObj.rx ?? 0} ry={maskObj.ry ?? 0} transform={mAttr} />
+                    ) : maskObj.type === 'ellipse' ? (
+                      <ellipse cx={mcx} cy={mcy} rx={mcx} ry={mcy} transform={mAttr} />
+                    ) : (
+                      <path
+                        d={
+                          maskObj.isCompoundPath && maskObj.compoundPaths?.length
+                            ? maskObj.compoundPaths.map(pathDataToSvgD).join(' ')
+                            : pathDataToSvgD(shapeToPathData(maskObj))
+                        }
+                        transform={mAttr}
+                      />
+                    )}
+                  </clipPath>
                 );
               })}
             </defs>
@@ -1793,15 +1949,23 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                       onPointerDown={(e) => {
                         e.stopPropagation();
                         const w = clientToWorld(e.clientX, e.clientY);
-                        const origObjects: Record<string, { x: number; y: number; width: number; height: number; fontSize?: number }> = {};
-                        selectedObjects.forEach((o) => {
-                          origObjects[o.id] = { x: o.x, y: o.y, width: o.width, height: o.height, fontSize: o.fontSize };
-                        });
+                        const origObjects: Record<string, VectorObject> = {};
+                        const captureRecursive = (item: VectorObject) => {
+                          origObjects[item.id] = structuredClone(item);
+                          if (item.type === 'group' && item.childrenIds) {
+                            for (const cid of item.childrenIds) {
+                              const child = doc.objects[cid];
+                              if (child) captureRecursive(child);
+                            }
+                          }
+                        };
+                        selectedObjects.forEach((o) => captureRecursive(o));
                         setDrag({
                           kind: 'resize',
                           handle: h.id,
                           startWorld: w,
                           origBox: { ...selectionBounds },
+                          rootIds: selectedObjects.map((o) => o.id),
                           origObjects,
                         });
                       }}
@@ -1816,7 +1980,9 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
               activeTool === 'delete-anchor' ||
               activeTool === 'convert-anchor' ||
               activeTool === 'add-anchor') &&
-              selectedObjects.map((obj) => {
+              selectedObjects
+                .filter((obj) => obj.type !== 'group' && obj.type !== 'image')
+                .map((obj) => {
                 const pd = obj.pathData ?? shapeToPathData(obj);
                 const r = (isTouchLayout ? 8 : 4.5) / view.zoom;
                 return (

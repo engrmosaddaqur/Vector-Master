@@ -1,6 +1,9 @@
 import React, { useState } from 'react';
 import {
+  Copy,
   Download,
+  FolderUp,
+  Group,
   Layers,
   LayoutTemplate,
   Palette,
@@ -9,7 +12,9 @@ import {
   Save,
   Sliders,
   Sparkles,
+  Trash2,
   Undo2,
+  Ungroup,
   X,
 } from 'lucide-react';
 import { PanelId, ToolId, VectorDocument, VectorObject, ViewSettings } from '../engine/types';
@@ -25,8 +30,12 @@ interface MobileWorkspaceProps {
   onUndo: () => void;
   onRedo: () => void;
   onSave: () => void;
+  onImportFile: () => void;
+  onDuplicate: () => void;
+  onDeleteSelected: () => void;
+  onGroup: () => void;
+  onUngroup: () => void;
   onOpenTemplates: () => void;
-  onOpenExport: () => void;
   view: ViewSettings;
   onZoomFit: () => void;
   renderPanelContent: (pid: PanelId) => React.ReactNode;
@@ -43,8 +52,12 @@ export const MobileWorkspace: React.FC<MobileWorkspaceProps> = ({
   onUndo,
   onRedo,
   onSave,
+  onImportFile,
+  onDuplicate,
+  onDeleteSelected,
+  onGroup,
+  onUngroup,
   onOpenTemplates,
-  onOpenExport,
   view,
   onZoomFit,
   renderPanelContent,
@@ -72,10 +85,12 @@ export const MobileWorkspace: React.FC<MobileWorkspaceProps> = ({
     ].includes(t.id)
   );
 
+  const hasGroupSelected = selectedObjects.some((o) => o.type === 'group');
+
   return (
     <div className="h-screen w-screen flex flex-col bg-[var(--vm-bg-app)] text-[var(--vm-text-primary)] overflow-hidden">
       {/* Compact Touch Top Bar (52px) */}
-      <header className="h-[52px] shrink-0 px-3 bg-[var(--vm-bg-panel)] border-b border-[var(--vm-border)] flex items-center justify-between gap-2 z-30">
+      <header className="h-[52px] shrink-0 px-2.5 bg-[var(--vm-bg-panel)] border-b border-[var(--vm-border)] flex items-center justify-between gap-1.5 z-30">
         <div className="flex items-center gap-2 min-w-0">
           <div className="w-7 h-7 rounded-lg bg-sky-500/15 border border-sky-500/30 flex items-center justify-center shrink-0">
             <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none">
@@ -86,13 +101,13 @@ export const MobileWorkspace: React.FC<MobileWorkspaceProps> = ({
           <span className="font-display font-bold text-sm truncate">{doc.name}</span>
         </div>
 
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex items-center gap-0.5 shrink-0">
           <button
             type="button"
             onClick={onUndo}
             disabled={!canUndo}
             aria-label="Undo"
-            className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg disabled:opacity-30"
+            className="min-w-[40px] min-h-[44px] flex items-center justify-center rounded-lg disabled:opacity-30"
           >
             <Undo2 className="w-4 h-4" />
           </button>
@@ -101,15 +116,23 @@ export const MobileWorkspace: React.FC<MobileWorkspaceProps> = ({
             onClick={onRedo}
             disabled={!canRedo}
             aria-label="Redo"
-            className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg disabled:opacity-30"
+            className="min-w-[40px] min-h-[44px] flex items-center justify-center rounded-lg disabled:opacity-30"
           >
             <Redo2 className="w-4 h-4" />
           </button>
           <button
             type="button"
+            onClick={onImportFile}
+            aria-label="Import File"
+            className="min-w-[40px] min-h-[44px] flex items-center justify-center rounded-lg text-[var(--vm-text-secondary)]"
+          >
+            <FolderUp className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
             onClick={onSave}
             aria-label="Save"
-            className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg text-sky-400"
+            className="min-w-[40px] min-h-[44px] flex items-center justify-center rounded-lg text-sky-400"
           >
             <Save className="w-4 h-4" />
           </button>
@@ -117,7 +140,7 @@ export const MobileWorkspace: React.FC<MobileWorkspaceProps> = ({
             type="button"
             onClick={() => setSheet('export')}
             aria-label="Export"
-            className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg text-emerald-400"
+            className="min-w-[40px] min-h-[44px] flex items-center justify-center rounded-lg text-emerald-400"
           >
             <Download className="w-4 h-4" />
           </button>
@@ -136,6 +159,48 @@ export const MobileWorkspace: React.FC<MobileWorkspaceProps> = ({
         >
           {Math.round(view.zoom * 100)}% · Fit
         </button>
+
+        {/* Quick Touch Selection Action Bar */}
+        {selectedObjects.length > 0 && (
+          <div className="absolute bottom-3 left-3 z-20 flex items-center gap-1 p-1 rounded-xl bg-[var(--vm-bg-panel)]/95 backdrop-blur border border-[var(--vm-border)] shadow-lg">
+            <button
+              type="button"
+              onClick={onDuplicate}
+              aria-label="Duplicate"
+              className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg hover:bg-[var(--vm-bg-elevated)]"
+            >
+              <Copy className="w-4 h-4" />
+            </button>
+            {selectedObjects.length >= 2 && (
+              <button
+                type="button"
+                onClick={onGroup}
+                aria-label="Group"
+                className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg hover:bg-[var(--vm-bg-elevated)]"
+              >
+                <Group className="w-4 h-4" />
+              </button>
+            )}
+            {hasGroupSelected && (
+              <button
+                type="button"
+                onClick={onUngroup}
+                aria-label="Ungroup"
+                className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg hover:bg-[var(--vm-bg-elevated)]"
+              >
+                <Ungroup className="w-4 h-4" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onDeleteSelected}
+              aria-label="Delete"
+              className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-rose-400 hover:bg-rose-500/20"
+            >
+              <Trash2 className="w-4 h-4" />
+            </button>
+          </div>
+        )}
 
         {/* Floating AI Quick Button */}
         <button

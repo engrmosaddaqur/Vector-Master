@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   Brush,
@@ -40,6 +40,7 @@ import {
   Waves,
   ChevronRight,
 } from 'lucide-react';
+import { normalizeHex } from '../engine/colorEngine';
 import { ToolId, WorkspaceMode } from '../engine/types';
 import { TOOL_GROUPS, ToolDef } from '../tools/toolDefinitions';
 
@@ -112,8 +113,26 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
   onChangeFill,
   onChangeStroke,
 }) => {
-  const [openFlyoutGroup, setOpenFlyoutGroup] = useState<string | null>(null);
+  const [openFlyout, setOpenFlyout] = useState<{ groupId: string; top: number } | null>(null);
   const [groupPrimaryTool, setGroupPrimaryTool] = useState<Record<string, ToolId>>({});
+  const sidebarRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    const onMouseDown = (e: MouseEvent) => {
+      if (sidebarRef.current && !sidebarRef.current.contains(e.target as Node)) {
+        setOpenFlyout(null);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenFlyout(null);
+    };
+    window.addEventListener('mousedown', onMouseDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onMouseDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, []);
 
   const visibleGroups = TOOL_GROUPS.map((group) => {
     const filtered = group.tools.filter((t) => {
@@ -131,31 +150,49 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
     return tools.find((t) => t.id === savedId) ?? tools[0];
   };
 
+  const safeFill = normalizeHex(fillColor || '#38BDF8');
+  const safeStroke = normalizeHex(strokeColor || '#0F172A');
+
+  const computeFlyoutTop = (btnEl: HTMLElement, toolCount: number) => {
+    const rect = btnEl.getBoundingClientRect();
+    const estHeight = toolCount * 32 + 44;
+    return Math.max(8, Math.min(rect.top, window.innerHeight - estHeight - 12));
+  };
+
   return (
-    <aside className="relative z-30 w-12 shrink-0 h-full bg-[var(--vm-bg-panel)] border-r border-[var(--vm-border)] flex flex-col items-center py-2 justify-between select-none">
+    <aside
+      ref={sidebarRef}
+      className="relative z-30 w-12 shrink-0 h-full bg-[var(--vm-bg-panel)] border-r border-[var(--vm-border)] flex flex-col items-center py-2 justify-between select-none"
+    >
       <div className="flex flex-col items-center gap-1 w-full px-1.5 overflow-y-auto">
         {visibleGroups.map((group) => {
           const primary = getPrimaryTool(group.id, group.tools);
           const isGroupActive = group.tools.some((t) => t.id === activeTool);
           const hasFlyout = group.tools.length > 1;
-          const isFlyoutOpen = openFlyoutGroup === group.id;
+          const isFlyoutOpen = openFlyout?.groupId === group.id;
 
           return (
             <div key={group.id} className="relative w-full flex justify-center">
               <button
                 type="button"
                 title={`${primary.name}${primary.shortcut ? ` (${primary.shortcut})` : ''} — ${primary.description}`}
-                onClick={() => {
+                onClick={(e) => {
                   onSelectTool(primary.id);
                   if (hasFlyout && isGroupActive) {
-                    setOpenFlyoutGroup(isFlyoutOpen ? null : group.id);
+                    setOpenFlyout(
+                      isFlyoutOpen ? null : { groupId: group.id, top: computeFlyoutTop(e.currentTarget, group.tools.length) }
+                    );
                   } else {
-                    setOpenFlyoutGroup(null);
+                    setOpenFlyout(null);
                   }
                 }}
                 onContextMenu={(e) => {
                   e.preventDefault();
-                  if (hasFlyout) setOpenFlyoutGroup(isFlyoutOpen ? null : group.id);
+                  if (hasFlyout) {
+                    setOpenFlyout(
+                      isFlyoutOpen ? null : { groupId: group.id, top: computeFlyoutTop(e.currentTarget, group.tools.length) }
+                    );
+                  }
                 }}
                 className={`relative w-9 h-9 rounded-md flex items-center justify-center transition-colors ${
                   isGroupActive
@@ -170,10 +207,10 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
               </button>
 
               {/* Expandable Flyout Tool Menu */}
-              {isFlyoutOpen && (
+              {isFlyoutOpen && openFlyout && (
                 <div
                   className="fixed left-13 z-50 w-60 p-1.5 rounded-lg bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] shadow-2xl"
-                  style={{ marginTop: '-2px' }}
+                  style={{ top: openFlyout.top }}
                 >
                   <div className="px-2 py-1 text-[10px] font-semibold text-[var(--vm-text-muted)] uppercase tracking-wider border-b border-[var(--vm-border-subtle)] mb-1">
                     {group.label}
@@ -185,7 +222,7 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
                       onClick={() => {
                         setGroupPrimaryTool((prev) => ({ ...prev, [group.id]: tool.id }));
                         onSelectTool(tool.id);
-                        setOpenFlyoutGroup(null);
+                        setOpenFlyout(null);
                       }}
                       className={`w-full px-2 py-1.5 rounded flex items-center justify-between text-xs transition-colors ${
                         activeTool === tool.id
@@ -217,20 +254,20 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
           <label title="Default Stroke Color" className="absolute bottom-0 right-0 w-5 h-5 rounded border-2 border-[var(--vm-bg-panel)] cursor-pointer overflow-hidden shadow">
             <input
               type="color"
-              value={strokeColor}
+              value={safeStroke}
               onChange={(e) => onChangeStroke(e.target.value)}
               className="opacity-0 w-full h-full cursor-pointer"
             />
-            <span className="block w-full h-full border-2 border-white/40" style={{ backgroundColor: strokeColor }} />
+            <span className="block w-full h-full border-2 border-white/40" style={{ backgroundColor: safeStroke }} />
           </label>
           <label title="Default Fill Color" className="absolute top-0 left-0 w-6 h-6 rounded border-2 border-[var(--vm-bg-panel)] cursor-pointer overflow-hidden shadow">
             <input
               type="color"
-              value={fillColor}
+              value={safeFill}
               onChange={(e) => onChangeFill(e.target.value)}
               className="opacity-0 w-full h-full cursor-pointer"
             />
-            <span className="block w-full h-full" style={{ backgroundColor: fillColor }} />
+            <span className="block w-full h-full" style={{ backgroundColor: safeFill }} />
           </label>
         </div>
         <button

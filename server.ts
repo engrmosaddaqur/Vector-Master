@@ -28,6 +28,12 @@ function getGeminiClient(): GoogleGenAI | null {
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: '2mb' }));
+  app.use((err: unknown, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (err instanceof SyntaxError && 'body' in err) {
+      return res.status(400).json({ error: 'Invalid JSON request body.' });
+    }
+    return next(err);
+  });
 
   app.get('/api/health', (_req, res) => {
     const aiConfigured = Boolean(getGeminiClient());
@@ -133,10 +139,12 @@ async function startServer() {
       if (!prompt || typeof prompt !== 'string') {
         return res.status(400).json({ error: 'A vector description prompt is required.' });
       }
+      const safeW = Number.isFinite(Number(artboardWidth)) ? Math.max(100, Math.min(10000, Math.round(Number(artboardWidth)))) : 800;
+      const safeH = Number.isFinite(Number(artboardHeight)) ? Math.max(100, Math.min(10000, Math.round(Number(artboardHeight)))) : 600;
 
       const response = await ai.models.generateContent({
         model: 'gemini-4-hydrogen',
-        contents: `Generate a clean, multi-layered geometric vector graphic inside a ${artboardWidth}x${artboardHeight} canvas for: "${prompt.slice(0, 600)}"`,
+        contents: `Generate a clean, multi-layered geometric vector graphic inside a ${safeW}x${safeH} canvas for: "${prompt.slice(0, 600)}"`,
         config: {
           systemInstruction:
             'You are a precision vector illustration generator. Output clean geometric shapes and SVG path strings (`M`, `L`, `C`, `Q`, `Z`) with balanced colors, crisp hierarchy, and coordinates centered within the target artboard dimensions.',
@@ -184,6 +192,10 @@ async function startServer() {
       const message = err instanceof Error ? err.message : 'Vector generation failed.';
       return res.status(500).json({ error: message });
     }
+  });
+
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
   });
 
   if (!isProd) {

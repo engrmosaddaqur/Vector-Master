@@ -14,6 +14,7 @@ import {
 } from '../engine/documentFactory';
 import {
   addAnchorAtSegment,
+  computePathBoundingBox,
   deleteAnchorAt,
   nextId,
   normalizePathToOrigin,
@@ -28,9 +29,7 @@ import {
   GradientDef,
   HistoryEntry,
   Layer,
-  PaintStyle,
   PanelId,
-  StrokeStyle,
   ToolId,
   VectorDocument,
   VectorObject,
@@ -54,8 +53,75 @@ export interface ToolOptions {
   defaultStroke: string;
 }
 
+interface ClipboardTree {
+  roots: string[];
+  objects: Record<string, VectorObject>;
+}
+
+function cloneSubtreeForPaste(
+  tree: ClipboardTree,
+  offset: number
+): { rootIds: string[]; items: VectorObject[] } {
+  const idMap = new Map<string, string>();
+  const allClones: Record<string, VectorObject> = {};
+
+  for (const oldId of Object.keys(tree.objects)) {
+    const src = tree.objects[oldId];
+    const cloned = structuredClone(src);
+    const newId = nextId(src.type === 'group' ? 'grp' : 'obj');
+    idMap.set(oldId, newId);
+    cloned.id = newId;
+    allClones[oldId] = cloned;
+  }
+
+  for (const oldId of Object.keys(allClones)) {
+    const cloned = allClones[oldId];
+    const isRoot = tree.roots.includes(oldId);
+    if (isRoot) {
+      cloned.name = `${cloned.name} Copy`;
+      cloned.x += offset;
+      cloned.y += offset;
+      cloned.parentId = null;
+    } else if (cloned.parentId) {
+      cloned.parentId = idMap.get(cloned.parentId) ?? null;
+    }
+    if (cloned.childrenIds?.length) {
+      cloned.childrenIds = cloned.childrenIds.map((cid) => idMap.get(cid) ?? cid);
+    }
+  }
+
+  return {
+    rootIds: tree.roots.map((rid) => idMap.get(rid)!).filter(Boolean),
+    items: Object.values(allClones),
+  };
+}
+
+function collectObjectTreeFromDoc(
+  selected: VectorObject[],
+  allObjects: Record<string, VectorObject>
+): ClipboardTree {
+  const captured: Record<string, VectorObject> = {};
+  const visit = (obj: VectorObject) => {
+    if (captured[obj.id]) return;
+    captured[obj.id] = structuredClone(obj);
+    if (obj.childrenIds?.length) {
+      for (const cid of obj.childrenIds) {
+        const child = allObjects[cid];
+        if (child) visit(child);
+      }
+    }
+  };
+  for (const root of selected) {
+    visit(root);
+  }
+  return {
+    roots: selected.map((o) => o.id),
+    objects: captured,
+  };
+}
+
 export function useVectorEditor() {
-  const [doc, setDoc] = useState<VectorDocument>(() => {
+  const [initialDoc] = useState<VectorDocument>(() => {
     const recovered = loadAutosaveRecovery();
     if (recovered) return recovered;
     return createNewDocument({
@@ -67,13 +133,25 @@ export function useVectorEditor() {
     });
   });
 
-  const [history, setHistory] = useState<HistoryEntry[]>([]);
-  const [historyIndex, setHistoryIndex] = useState<number>(-1);
+  const [doc, setDoc] = useState<VectorDocument>(initialDoc);
+  const [history, setHistory] = useState<HistoryEntry[]>(() => [
+    {
+      id: nextId('hist'),
+      label: 'Initial Document',
+      timestamp: Date.now(),
+      snapshot: structuredClone(initialDoc),
+    },
+  ]);
+  const [historyIndex, setHistoryIndex] = useState<number>(0);
+
+  const docRef = useRef<VectorDocument>(doc);
+  const historyRef = useRef<HistoryEntry[]>(history);
+  const historyIndexRef = useRef<number>(historyIndex);
 
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [selectedAnchor, setSelectedAnchor] = useState<{ objId: string; pointIndex: number } | null>(null);
   const [selectedAnchors, setSelectedAnchors] = useState<Array<{ objId: string; pointIndex: number }>>([]);
-  const [clipboard, setClipboard] = useState<VectorObject[]>([]);
+  const [clipboard, setClipboard] = useState<ClipboardTree | null>(null);
 
   const [activeTool, setActiveTool] = useState<ToolId>('select');
   const [toolOptions, setToolOptions] = useState<ToolOptions>({
@@ -114,23 +192,6 @@ export function useVectorEditor() {
   const [activeRightPanel, setActiveRightPanel] = useState<PanelId>('properties');
   const [statusMessage, setStatusMessage] = useState<string>('Ready');
 
-  // Seed initial history entry once
-  const initializedRef = useRef(false);
-  useEffect(() => {
-    if (!initializedRef.current) {
-      initializedRef.current = true;
-      setHistory([
-        {
-          id: nextId('hist'),
-          label: 'Initial Document',
-          timestamp: Date.now(),
-          snapshot: structuredClone(doc),
-        },
-      ]);
-      setHistoryIndex(0);
-    }
-  }, [doc]);
-
   // Apply theme class on documentElement
   useEffect(() => {
     const root = document.documentElement;
@@ -146,102 +207,119 @@ export function useVectorEditor() {
   useEffect(() => {
     const ms = Math.max(5, preferences.autoSaveIntervalSec) * 1000;
     const timer = window.setInterval(() => {
-      saveAutosaveRecovery(doc);
+      saveAutosaveRecovery(docRef.current);
     }, ms);
     return () => window.clearInterval(timer);
-  }, [doc, preferences.autoSaveIntervalSec]);
+  }, [preferences.autoSaveIntervalSec]);
 
-  const commitDoc = useCallback(
-    (updater: (draft: VectorDocument) => void, label = 'Edit') => {
-      setDoc((prev) => {
-        const draft = structuredClone(prev);
-        updater(draft);
-        draft.updatedAt = new Date().toISOString();
+  const commitDoc = useCallback((updater: (draft: VectorDocument) => void, label = 'Edit') => {
+    const draft = structuredClone(docRef.current);
+    updater(draft);
+    draft.updatedAt = new Date().toISOString();
 
-        setHistory((prevHist) => {
-          const truncated = prevHist.slice(0, historyIndex + 1);
-          const nextEntry: HistoryEntry = {
-            id: nextId('hist'),
-            label,
-            timestamp: Date.now(),
-            snapshot: structuredClone(draft),
-          };
-          const combined = [...truncated, nextEntry].slice(-60);
-          setHistoryIndex(combined.length - 1);
-          return combined;
-        });
+    const truncated = historyRef.current.slice(0, historyIndexRef.current + 1);
+    const nextEntry: HistoryEntry = {
+      id: nextId('hist'),
+      label,
+      timestamp: Date.now(),
+      snapshot: structuredClone(draft),
+    };
+    const combined = [...truncated, nextEntry].slice(-60);
+    const nextIdx = combined.length - 1;
 
-        saveAutosaveRecovery(draft);
-        return draft;
-      });
-    },
-    [historyIndex]
-  );
+    docRef.current = draft;
+    historyRef.current = combined;
+    historyIndexRef.current = nextIdx;
+
+    setDoc(draft);
+    setHistory(combined);
+    setHistoryIndex(nextIdx);
+    saveAutosaveRecovery(draft);
+  }, []);
 
   // Live preview mutation without pushing history (for smooth dragging; commit on pointerUp)
   const mutateDocSilent = useCallback((updater: (draft: VectorDocument) => void) => {
-    setDoc((prev) => {
-      const draft = structuredClone(prev);
-      updater(draft);
-      return draft;
-    });
+    const draft = structuredClone(docRef.current);
+    updater(draft);
+    docRef.current = draft;
+    setDoc(draft);
   }, []);
 
-  const pushCurrentSnapshotToHistory = useCallback(
-    (label: string) => {
-      setHistory((prevHist) => {
-        const truncated = prevHist.slice(0, historyIndex + 1);
-        const nextEntry: HistoryEntry = {
-          id: nextId('hist'),
-          label,
-          timestamp: Date.now(),
-          snapshot: structuredClone(doc),
-        };
-        const combined = [...truncated, nextEntry].slice(-60);
-        setHistoryIndex(combined.length - 1);
-        return combined;
-      });
-      saveAutosaveRecovery(doc);
-    },
-    [doc, historyIndex]
-  );
+  const pushCurrentSnapshotToHistory = useCallback((label: string) => {
+    const current = structuredClone(docRef.current);
+    current.updatedAt = new Date().toISOString();
+    docRef.current = current;
+
+    const truncated = historyRef.current.slice(0, historyIndexRef.current + 1);
+    const nextEntry: HistoryEntry = {
+      id: nextId('hist'),
+      label,
+      timestamp: Date.now(),
+      snapshot: structuredClone(current),
+    };
+    const combined = [...truncated, nextEntry].slice(-60);
+    const nextIdx = combined.length - 1;
+
+    historyRef.current = combined;
+    historyIndexRef.current = nextIdx;
+
+    setDoc(current);
+    setHistory(combined);
+    setHistoryIndex(nextIdx);
+    saveAutosaveRecovery(current);
+  }, []);
 
   const undo = useCallback(() => {
-    if (historyIndex <= 0) return;
-    const targetIdx = historyIndex - 1;
-    const target = history[targetIdx];
+    const curIdx = historyIndexRef.current;
+    if (curIdx <= 0) return;
+    const targetIdx = curIdx - 1;
+    const target = historyRef.current[targetIdx];
     if (target) {
-      setDoc(structuredClone(target.snapshot));
+      const snap = structuredClone(target.snapshot);
+      const undoneLabel = historyRef.current[curIdx]?.label ?? '';
+      docRef.current = snap;
+      historyIndexRef.current = targetIdx;
+      setDoc(snap);
       setHistoryIndex(targetIdx);
       setSelectedIds([]);
       setSelectedAnchor(null);
-      setStatusMessage(`Undid: ${history[historyIndex]?.label ?? ''}`);
+      setSelectedAnchors([]);
+      saveAutosaveRecovery(snap);
+      setStatusMessage(`Undid: ${undoneLabel}`);
     }
-  }, [history, historyIndex]);
+  }, []);
 
   const redo = useCallback(() => {
-    if (historyIndex >= history.length - 1) return;
-    const targetIdx = historyIndex + 1;
-    const target = history[targetIdx];
+    const curIdx = historyIndexRef.current;
+    if (curIdx >= historyRef.current.length - 1) return;
+    const targetIdx = curIdx + 1;
+    const target = historyRef.current[targetIdx];
     if (target) {
-      setDoc(structuredClone(target.snapshot));
+      const snap = structuredClone(target.snapshot);
+      docRef.current = snap;
+      historyIndexRef.current = targetIdx;
+      setDoc(snap);
       setHistoryIndex(targetIdx);
       setSelectedIds([]);
       setSelectedAnchor(null);
+      setSelectedAnchors([]);
+      saveAutosaveRecovery(snap);
       setStatusMessage(`Redid: ${target.label}`);
     }
-  }, [history, historyIndex]);
+  }, []);
 
-  const jumpToHistory = useCallback(
-    (idx: number) => {
-      if (idx < 0 || idx >= history.length) return;
-      setDoc(structuredClone(history[idx].snapshot));
-      setHistoryIndex(idx);
-      setSelectedIds([]);
-      setSelectedAnchor(null);
-    },
-    [history]
-  );
+  const jumpToHistory = useCallback((idx: number) => {
+    if (idx < 0 || idx >= historyRef.current.length) return;
+    const snap = structuredClone(historyRef.current[idx].snapshot);
+    docRef.current = snap;
+    historyIndexRef.current = idx;
+    setDoc(snap);
+    setHistoryIndex(idx);
+    setSelectedIds([]);
+    setSelectedAnchor(null);
+    setSelectedAnchors([]);
+    saveAutosaveRecovery(snap);
+  }, []);
 
   const activeArtboard = useMemo(
     () => doc.artboards.find((a) => a.id === doc.activeArtboardId) ?? doc.artboards[0],
@@ -254,20 +332,26 @@ export function useVectorEditor() {
   );
 
   const replaceDocument = useCallback((newDoc: VectorDocument, label = 'Open Document') => {
-    setDoc(newDoc);
-    setSelectedIds([]);
-    setSelectedAnchor(null);
-    setHistory([
+    const snap = structuredClone(newDoc);
+    const initHist: HistoryEntry[] = [
       {
         id: nextId('hist'),
         label,
         timestamp: Date.now(),
-        snapshot: structuredClone(newDoc),
+        snapshot: structuredClone(snap),
       },
-    ]);
+    ];
+    docRef.current = snap;
+    historyRef.current = initHist;
+    historyIndexRef.current = 0;
+    setDoc(snap);
+    setSelectedIds([]);
+    setSelectedAnchor(null);
+    setSelectedAnchors([]);
+    setHistory(initHist);
     setHistoryIndex(0);
-    saveAutosaveRecovery(newDoc);
-    setStatusMessage(`Opened "${newDoc.name}"`);
+    saveAutosaveRecovery(snap);
+    setStatusMessage(`Opened "${snap.name}"`);
   }, []);
 
   const addObjects = useCallback(
@@ -278,11 +362,14 @@ export function useVectorEditor() {
         for (const item of items) {
           item.layerId = layer.id;
           draft.objects[item.id] = item;
-          layer.objectIds.push(item.id);
+          if (!item.parentId && !layer.objectIds.includes(item.id)) {
+            layer.objectIds.push(item.id);
+          }
         }
       }, label);
       if (selectNew) {
-        setSelectedIds(items.map((i) => i.id));
+        const roots = items.filter((i) => !i.parentId).map((i) => i.id);
+        setSelectedIds(roots.length > 0 ? roots : items.map((i) => i.id));
       }
     },
     [commitDoc]
@@ -306,15 +393,24 @@ export function useVectorEditor() {
   const deleteSelected = useCallback(() => {
     if (selectedIds.length === 0) return;
     commitDoc((draft) => {
-      const toRemove = new Set<string>(selectedIds);
-      for (const id of selectedIds) {
-        const obj = draft.objects[id];
-        if (obj?.childrenIds) {
-          obj.childrenIds.forEach((cid) => toRemove.add(cid));
+      const toRemove = new Set<string>();
+      const collect = (id: string) => {
+        if (toRemove.has(id)) return;
+        toRemove.add(id);
+        const o = draft.objects[id];
+        if (o?.childrenIds) {
+          o.childrenIds.forEach(collect);
         }
-      }
+      };
+      selectedIds.forEach(collect);
+
       for (const id of toRemove) {
         delete draft.objects[id];
+      }
+      for (const obj of Object.values(draft.objects)) {
+        if (obj.childrenIds) {
+          obj.childrenIds = obj.childrenIds.filter((cid) => !toRemove.has(cid));
+        }
       }
       for (const layer of draft.layers) {
         layer.objectIds = layer.objectIds.filter((oid) => !toRemove.has(oid));
@@ -322,92 +418,81 @@ export function useVectorEditor() {
     }, 'Delete Selection');
     setSelectedIds([]);
     setSelectedAnchor(null);
+    setSelectedAnchors([]);
   }, [commitDoc, selectedIds]);
 
   const copySelected = useCallback(() => {
     if (selectedObjects.length === 0) return;
-    setClipboard(structuredClone(selectedObjects));
+    setClipboard(collectObjectTreeFromDoc(selectedObjects, docRef.current.objects));
     setStatusMessage(`Copied ${selectedObjects.length} object(s)`);
   }, [selectedObjects]);
 
   const cutSelected = useCallback(() => {
     if (selectedObjects.length === 0) return;
-    setClipboard(structuredClone(selectedObjects));
+    setClipboard(collectObjectTreeFromDoc(selectedObjects, docRef.current.objects));
     deleteSelected();
     setStatusMessage(`Cut ${selectedObjects.length} object(s)`);
   }, [selectedObjects, deleteSelected]);
 
   const pasteClipboard = useCallback(
     (inPlace = false) => {
-      if (clipboard.length === 0) return;
+      if (!clipboard || clipboard.roots.length === 0) return;
       const offset = inPlace ? 0 : 24;
-      const clones = clipboard.map((item) => {
-        const c = structuredClone(item);
-        c.id = nextId('obj');
-        c.name = `${c.name} Copy`;
-        c.x += offset;
-        c.y += offset;
-        c.parentId = null;
-        return c;
-      });
-      addObjects(clones, true, inPlace ? 'Paste in Place' : 'Paste');
+      const { rootIds, items } = cloneSubtreeForPaste(clipboard, offset);
+      addObjects(items, false, inPlace ? 'Paste in Place' : 'Paste');
+      setSelectedIds(rootIds);
     },
     [clipboard, addObjects]
   );
 
   const duplicateSelected = useCallback(() => {
     if (selectedObjects.length === 0) return;
-    const clones = selectedObjects.map((item) => {
-      const c = structuredClone(item);
-      c.id = nextId('obj');
-      c.name = `${c.name} Copy`;
-      c.x += 24;
-      c.y += 24;
-      c.parentId = null;
-      return c;
-    });
-    addObjects(clones, true, 'Duplicate');
+    const tree = collectObjectTreeFromDoc(selectedObjects, docRef.current.objects);
+    const { rootIds, items } = cloneSubtreeForPaste(tree, 24);
+    addObjects(items, false, 'Duplicate');
+    setSelectedIds(rootIds);
   }, [selectedObjects, addObjects]);
 
   const selectAll = useCallback(() => {
     const ids: string[] = [];
-    for (const l of doc.layers) {
+    for (const l of docRef.current.layers) {
       if (!l.visible || l.locked) continue;
       for (const oid of l.objectIds) {
-        const o = doc.objects[oid];
+        const o = docRef.current.objects[oid];
         if (o && o.visible && !o.locked && !o.parentId) {
           ids.push(oid);
         }
       }
     }
     setSelectedIds(ids);
-  }, [doc]);
+  }, []);
 
   const deselectAll = useCallback(() => {
     setSelectedIds([]);
     setSelectedAnchor(null);
+    setSelectedAnchors([]);
   }, []);
 
   const selectInverse = useCallback(() => {
     const current = new Set(selectedIds);
     const ids: string[] = [];
-    for (const l of doc.layers) {
+    for (const l of docRef.current.layers) {
       if (!l.visible || l.locked) continue;
       for (const oid of l.objectIds) {
-        const o = doc.objects[oid];
+        const o = docRef.current.objects[oid];
         if (o && o.visible && !o.locked && !o.parentId && !current.has(oid)) {
           ids.push(oid);
         }
       }
     }
     setSelectedIds(ids);
-  }, [doc, selectedIds]);
+  }, [selectedIds]);
 
   const selectByCriteria = useCallback(
     (mode: 'fill' | 'stroke' | 'appearance' | 'type', targetType?: string) => {
       const ref = selectedObjects[0];
       const ids: string[] = [];
-      for (const o of Object.values(doc.objects)) {
+      for (const o of Object.values(docRef.current.objects)) {
         if (!o.visible || o.locked || o.parentId) continue;
         if (mode === 'type' && targetType && o.type === targetType) ids.push(o.id);
         if (!ref) continue;
@@ -424,16 +509,18 @@ export function useVectorEditor() {
       }
       setSelectedIds(ids);
     },
-    [doc.objects, selectedObjects]
+    [selectedObjects]
   );
 
   const groupSelected = useCallback(() => {
-    if (selectedIds.length < 2) return;
-    const objs = selectedIds.map((id) => doc.objects[id]).filter(Boolean);
-    const bounds = getSelectionBounds(objs);
+    const curObjs = docRef.current.objects;
+    const topObjs = selectedIds.map((id) => curObjs[id]).filter((o): o is VectorObject => Boolean(o && !o.parentId));
+    if (topObjs.length < 2) return;
+    const bounds = getSelectionBounds(topObjs);
     if (!bounds) return;
 
     const groupId = nextId('grp');
+    const orderedIds = topObjs.map((o) => o.id);
     commitDoc((draft) => {
       const layer = draft.layers.find((l) => l.id === draft.activeLayerId) ?? draft.layers[0];
       const groupObj = createVectorObject('group', layer.id, {
@@ -445,19 +532,25 @@ export function useVectorEditor() {
         height: bounds.height,
         fill: createDefaultFill({ type: 'none' }),
         stroke: createDefaultStroke({ type: 'none', width: 0 }),
-        childrenIds: [...selectedIds],
+        childrenIds: orderedIds,
       });
-      for (const cid of selectedIds) {
-        if (draft.objects[cid]) {
-          draft.objects[cid].parentId = groupId;
+      for (const cid of orderedIds) {
+        const child = draft.objects[cid];
+        if (child) {
+          child.parentId = groupId;
+          child.x -= bounds.x;
+          child.y -= bounds.y;
+          child.layerId = layer.id;
         }
-        layer.objectIds = layer.objectIds.filter((oid) => oid !== cid);
+        for (const l of draft.layers) {
+          l.objectIds = l.objectIds.filter((oid) => oid !== cid);
+        }
       }
       draft.objects[groupId] = groupObj;
       layer.objectIds.push(groupId);
     }, 'Group Objects');
     setSelectedIds([groupId]);
-  }, [commitDoc, doc.objects, selectedIds]);
+  }, [commitDoc, selectedIds]);
 
   const ungroupSelected = useCallback(() => {
     const groups = selectedObjects.filter((o) => o.type === 'group' && o.childrenIds?.length);
@@ -470,13 +563,45 @@ export function useVectorEditor() {
         const layer = draft.layers.find((l) => l.id === g.layerId) ?? draft.layers[0];
         const idx = layer.objectIds.indexOf(g.id);
         const childList = [...g.childrenIds];
+        const gcx = g.width / 2;
+        const gcy = g.height / 2;
+        const rad = ((g.rotation || 0) * Math.PI) / 180;
+        const cos = Math.cos(rad);
+        const sin = Math.sin(rad);
+        const sx = g.scaleX ?? 1;
+        const sy = g.scaleY ?? 1;
+
         for (const cid of childList) {
-          if (draft.objects[cid]) {
-            draft.objects[cid].parentId = null;
+          const child = draft.objects[cid];
+          if (child) {
+            if (g.rotation || sx !== 1 || sy !== 1) {
+              const ccx = child.x + child.width / 2 - gcx;
+              const ccy = child.y + child.height / 2 - gcy;
+              const scx = ccx * sx;
+              const scy = ccy * sy;
+              const rx = scx * cos - scy * sin + gcx;
+              const ry = scx * sin + scy * cos + gcy;
+              child.width = Math.max(2, Math.abs(child.width * sx));
+              child.height = Math.max(2, Math.abs(child.height * sy));
+              child.x = g.x + rx - child.width / 2;
+              child.y = g.y + ry - child.height / 2;
+              child.rotation = (child.rotation || 0) + (g.rotation || 0);
+            } else {
+              child.x += g.x;
+              child.y += g.y;
+            }
+            child.parentId = g.parentId ?? null;
+            child.layerId = layer.id;
             releasedIds.push(cid);
           }
         }
-        layer.objectIds.splice(Math.max(0, idx), 1, ...childList);
+
+        if (g.parentId && draft.objects[g.parentId]?.childrenIds) {
+          const parentGrp = draft.objects[g.parentId];
+          parentGrp.childrenIds = parentGrp.childrenIds!.flatMap((id) => (id === g.id ? childList : [id]));
+        } else {
+          layer.objectIds.splice(Math.max(0, idx), 1, ...childList);
+        }
         delete draft.objects[g.id];
       }
     }, 'Ungroup Objects');
@@ -508,10 +633,9 @@ export function useVectorEditor() {
   const expandSelectedToPaths = useCallback(async () => {
     if (selectedIds.length === 0) return;
 
-    // Pre-compute OpenType glyph outlines for any selected text objects
     const textOutlineResults = new Map<string, Awaited<ReturnType<typeof convertTextObjectToGlyphOutlines>>>();
     for (const id of selectedIds) {
-      const obj = doc.objects[id];
+      const obj = docRef.current.objects[id];
       if (obj && obj.type === 'text') {
         try {
           const res = await convertTextObjectToGlyphOutlines(obj);
@@ -556,7 +680,7 @@ export function useVectorEditor() {
       }
     }, 'Expand to Paths');
     setStatusMessage('Expanded selection to editable Bezier vector paths');
-  }, [commitDoc, doc.objects, selectedIds]);
+  }, [commitDoc, selectedIds]);
 
   const applyPathfinder = useCallback(
     (op: PathfinderOp) => {
@@ -576,7 +700,9 @@ export function useVectorEditor() {
         for (const id of removeSet) {
           delete draft.objects[id];
         }
-        layer.objectIds = layer.objectIds.filter((oid) => !removeSet.has(oid));
+        for (const l of draft.layers) {
+          l.objectIds = l.objectIds.filter((oid) => !removeSet.has(oid));
+        }
 
         for (const piece of pieces) {
           const obj = createVectorObject('path', layer.id, {
@@ -648,19 +774,22 @@ export function useVectorEditor() {
   const applyColorPaletteToSelection = useCallback(
     (colors: string[]) => {
       if (colors.length === 0) return;
-      const targets = selectedObjects.length > 0 ? selectedObjects : Object.values(doc.objects);
+      const targets =
+        selectedObjects.length > 0
+          ? selectedObjects
+          : Object.values(docRef.current.objects).filter((o) => o.type !== 'group');
       if (targets.length === 0) return;
       commitDoc((draft) => {
         targets.forEach((t, idx) => {
           const obj = draft.objects[t.id];
-          if (obj && !obj.locked) {
+          if (obj && !obj.locked && obj.type !== 'group') {
             obj.fill = { type: 'solid', color: colors[idx % colors.length] };
           }
         });
       }, 'Apply Color Palette');
       setStatusMessage('Applied color palette');
     },
-    [commitDoc, doc.objects, selectedObjects]
+    [commitDoc, selectedObjects]
   );
 
   const applyGradientPreset = useCallback(
@@ -725,19 +854,49 @@ export function useVectorEditor() {
   }, [commitDoc]);
 
   const createClippingMask = useCallback(() => {
-    if (selectedIds.length < 2) {
-      setStatusMessage('Select 2+ objects (top shape acts as mask).');
+    const curObjs = docRef.current.objects;
+    const topObjs = selectedIds.map((id) => curObjs[id]).filter((o): o is VectorObject => Boolean(o && !o.parentId));
+    if (topObjs.length < 2) {
+      setStatusMessage('Select 2+ objects (topmost shape acts as mask).');
       return;
     }
-    groupSelected();
+    const bounds = getSelectionBounds(topObjs);
+    if (!bounds) return;
+
+    const groupId = nextId('grp');
+    const orderedIds = topObjs.map((o) => o.id);
     commitDoc((draft) => {
-      const grpId = Object.keys(draft.objects).find((k) => draft.objects[k].type === 'group' && draft.objects[k].childrenIds?.includes(selectedIds[0]));
-      if (grpId && draft.objects[grpId]) {
-        draft.objects[grpId].isClippingMask = true;
-        draft.objects[grpId].name = 'Clipping Group';
+      const layer = draft.layers.find((l) => l.id === draft.activeLayerId) ?? draft.layers[0];
+      const groupObj = createVectorObject('group', layer.id, {
+        id: groupId,
+        name: 'Clipping Group',
+        x: bounds.x,
+        y: bounds.y,
+        width: bounds.width,
+        height: bounds.height,
+        isClippingMask: true,
+        fill: createDefaultFill({ type: 'none' }),
+        stroke: createDefaultStroke({ type: 'none', width: 0 }),
+        childrenIds: orderedIds,
+      });
+      for (const cid of orderedIds) {
+        const child = draft.objects[cid];
+        if (child) {
+          child.parentId = groupId;
+          child.x -= bounds.x;
+          child.y -= bounds.y;
+          child.layerId = layer.id;
+        }
+        for (const l of draft.layers) {
+          l.objectIds = l.objectIds.filter((oid) => oid !== cid);
+        }
       }
+      draft.objects[groupId] = groupObj;
+      layer.objectIds.push(groupId);
     }, 'Make Clipping Mask');
-  }, [commitDoc, groupSelected, selectedIds]);
+    setSelectedIds([groupId]);
+    setStatusMessage('Created clipping mask group');
+  }, [commitDoc, selectedIds]);
 
   const makeCompoundPath = useCallback(() => {
     if (selectedObjects.length < 2) {
@@ -776,7 +935,9 @@ export function useVectorEditor() {
       });
       const removeSet = new Set(selectedIds);
       for (const rid of removeSet) delete draft.objects[rid];
-      layer.objectIds = layer.objectIds.filter((oid) => !removeSet.has(oid));
+      for (const l of draft.layers) {
+        l.objectIds = l.objectIds.filter((oid) => !removeSet.has(oid));
+      }
       draft.objects[compoundId] = cmp;
       layer.objectIds.push(compoundId);
     }, 'Make Compound Path');
@@ -804,13 +965,16 @@ export function useVectorEditor() {
 
   const deleteLayer = useCallback(
     (layerId: string) => {
-      if (doc.layers.length <= 1) return;
+      if (docRef.current.layers.length <= 1) return;
       commitDoc((draft) => {
         const target = draft.layers.find((l) => l.id === layerId);
         if (target) {
-          for (const oid of target.objectIds) {
+          const removeRec = (oid: string) => {
+            const obj = draft.objects[oid];
+            if (obj?.childrenIds) obj.childrenIds.forEach(removeRec);
             delete draft.objects[oid];
-          }
+          };
+          target.objectIds.forEach(removeRec);
         }
         draft.layers = draft.layers.filter((l) => l.id !== layerId);
         if (draft.activeLayerId === layerId) {
@@ -818,7 +982,7 @@ export function useVectorEditor() {
         }
       }, 'Delete Layer');
     },
-    [commitDoc, doc.layers.length]
+    [commitDoc]
   );
 
   const duplicateLayer = useCallback(
@@ -827,21 +991,18 @@ export function useVectorEditor() {
         const src = draft.layers.find((l) => l.id === layerId);
         if (!src) return;
         const newLid = nextId('lyr');
-        const newObjectIds: string[] = [];
-        for (const oid of src.objectIds) {
-          const o = draft.objects[oid];
-          if (!o) continue;
-          const clone = structuredClone(o);
-          clone.id = nextId('obj');
-          clone.layerId = newLid;
-          draft.objects[clone.id] = clone;
-          newObjectIds.push(clone.id);
+        const roots = src.objectIds.map((oid) => draft.objects[oid]).filter(Boolean);
+        const tree = collectObjectTreeFromDoc(roots, draft.objects);
+        const { rootIds, items } = cloneSubtreeForPaste(tree, 0);
+        for (const item of items) {
+          item.layerId = newLid;
+          draft.objects[item.id] = item;
         }
         const cloneLayer: Layer = {
           ...structuredClone(src),
           id: newLid,
           name: `${src.name} Copy`,
-          objectIds: newObjectIds,
+          objectIds: rootIds,
         };
         const idx = draft.layers.findIndex((l) => l.id === layerId);
         draft.layers.splice(idx, 0, cloneLayer);
@@ -856,7 +1017,39 @@ export function useVectorEditor() {
     (action: 'add' | 'delete' | 'convert' | 'smooth' | 'split', objId: string, pointOrSegIndex: number) => {
       commitDoc((draft) => {
         const obj = draft.objects[objId];
-        if (!obj || obj.locked) return;
+        if (!obj || obj.locked || obj.type === 'group') return;
+
+        if (obj.isCompoundPath && obj.compoundPaths?.length) {
+          if (action === 'smooth') {
+            obj.compoundPaths = obj.compoundPaths.map((sub) => ({
+              ...sub,
+              points: smoothPathPoints(sub.points, 2),
+            }));
+          } else {
+            let sub0 = structuredClone(obj.compoundPaths[0]);
+            if (action === 'add') sub0 = addAnchorAtSegment(sub0, pointOrSegIndex, 0.5);
+            else if (action === 'delete') sub0 = deleteAnchorAt(sub0, pointOrSegIndex);
+            else if (action === 'convert') {
+              sub0 = {
+                ...sub0,
+                points: sub0.points.map((pt, i) => (i === pointOrSegIndex ? toggleAnchorPointType(pt) : pt)),
+              };
+            }
+            obj.compoundPaths[0] = sub0;
+          }
+          const bbox = computePathBoundingBox(obj.compoundPaths.flatMap((sp) => sp.points));
+          obj.compoundPaths = obj.compoundPaths.map((sp) => ({
+            ...sp,
+            points: sp.points.map((pt) => ({ ...pt, x: pt.x - bbox.x, y: pt.y - bbox.y })),
+          }));
+          obj.pathData = obj.compoundPaths[0];
+          obj.x += bbox.x;
+          obj.y += bbox.y;
+          obj.width = bbox.width;
+          obj.height = bbox.height;
+          return;
+        }
+
         let pd = obj.pathData ?? shapeToPathData(obj);
         if (action === 'add') {
           pd = addAnchorAtSegment(pd, pointOrSegIndex, 0.5);
@@ -925,9 +1118,13 @@ export function useVectorEditor() {
   );
 
   const saveCurrentProject = useCallback(async () => {
-    await saveProjectToStore(doc);
-    setStatusMessage(`Saved "${doc.name}" locally`);
-  }, [doc]);
+    try {
+      await saveProjectToStore(docRef.current);
+      setStatusMessage(`Saved "${docRef.current.name}" locally`);
+    } catch {
+      setStatusMessage('Unable to save project locally.');
+    }
+  }, []);
 
   const togglePanel = useCallback((panelId: PanelId) => {
     setOpenPanels((prev) =>
@@ -964,76 +1161,141 @@ export function useVectorEditor() {
     setView((v) => ({ ...v, zoom: Math.max(0.1, Math.min(16, Number(z.toFixed(2)))) }));
   }, [selectedObjects, zoomToFit]);
 
-  return {
-    doc,
-    setDoc,
-    commitDoc,
-    mutateDocSilent,
-    pushCurrentSnapshotToHistory,
-    replaceDocument,
-    history,
-    historyIndex,
-    undo,
-    redo,
-    jumpToHistory,
-    selectedIds,
-    setSelectedIds,
-    selectedObjects,
-    selectedAnchor,
-    setSelectedAnchor,
-    selectedAnchors,
-    setSelectedAnchors,
-    activeTool,
-    setActiveTool,
-    toolOptions,
-    setToolOptions,
-    preferences,
-    setPreferences,
-    view,
-    setView,
-    openPanels,
-    setOpenPanels,
-    activeRightPanel,
-    setActiveRightPanel,
-    togglePanel,
-    resetWorkspace,
-    statusMessage,
-    setStatusMessage,
-    activeArtboard,
-    addObjects,
-    updateSelectedObjects,
-    deleteSelected,
-    copySelected,
-    cutSelected,
-    pasteClipboard,
-    duplicateSelected,
-    selectAll,
-    deselectAll,
-    selectInverse,
-    selectByCriteria,
-    groupSelected,
-    ungroupSelected,
-    arrangeSelected,
-    expandSelectedToPaths,
-    applyPathfinder,
-    alignSelected,
-    distributeSelected,
-    applyColorPaletteToSelection,
-    applyGradientPreset,
-    lockSelected,
-    unlockAll,
-    hideSelected,
-    showAll,
-    createClippingMask,
-    makeCompoundPath,
-    addLayer,
-    deleteLayer,
-    duplicateLayer,
-    modifyAnchor,
-    addArtboard,
-    saveCurrentProject,
-    zoomToFit,
-    zoomToSelection,
-    resetPreferences: () => setPreferences(DEFAULT_PREFERENCES),
-  };
+  const resetPreferences = useCallback(() => setPreferences(DEFAULT_PREFERENCES), []);
+
+  return useMemo(
+    () => ({
+      doc,
+      setDoc,
+      commitDoc,
+      mutateDocSilent,
+      pushCurrentSnapshotToHistory,
+      replaceDocument,
+      history,
+      historyIndex,
+      undo,
+      redo,
+      jumpToHistory,
+      selectedIds,
+      setSelectedIds,
+      selectedObjects,
+      selectedAnchor,
+      setSelectedAnchor,
+      selectedAnchors,
+      setSelectedAnchors,
+      activeTool,
+      setActiveTool,
+      toolOptions,
+      setToolOptions,
+      preferences,
+      setPreferences,
+      view,
+      setView,
+      openPanels,
+      setOpenPanels,
+      activeRightPanel,
+      setActiveRightPanel,
+      togglePanel,
+      resetWorkspace,
+      statusMessage,
+      setStatusMessage,
+      activeArtboard,
+      addObjects,
+      updateSelectedObjects,
+      deleteSelected,
+      copySelected,
+      cutSelected,
+      pasteClipboard,
+      duplicateSelected,
+      selectAll,
+      deselectAll,
+      selectInverse,
+      selectByCriteria,
+      groupSelected,
+      ungroupSelected,
+      arrangeSelected,
+      expandSelectedToPaths,
+      applyPathfinder,
+      alignSelected,
+      distributeSelected,
+      applyColorPaletteToSelection,
+      applyGradientPreset,
+      lockSelected,
+      unlockAll,
+      hideSelected,
+      showAll,
+      createClippingMask,
+      makeCompoundPath,
+      addLayer,
+      deleteLayer,
+      duplicateLayer,
+      modifyAnchor,
+      addArtboard,
+      saveCurrentProject,
+      zoomToFit,
+      zoomToSelection,
+      resetPreferences,
+    }),
+    [
+      doc,
+      commitDoc,
+      mutateDocSilent,
+      pushCurrentSnapshotToHistory,
+      replaceDocument,
+      history,
+      historyIndex,
+      undo,
+      redo,
+      jumpToHistory,
+      selectedIds,
+      selectedObjects,
+      selectedAnchor,
+      selectedAnchors,
+      activeTool,
+      toolOptions,
+      preferences,
+      view,
+      openPanels,
+      activeRightPanel,
+      togglePanel,
+      resetWorkspace,
+      statusMessage,
+      activeArtboard,
+      addObjects,
+      updateSelectedObjects,
+      deleteSelected,
+      copySelected,
+      cutSelected,
+      pasteClipboard,
+      duplicateSelected,
+      selectAll,
+      deselectAll,
+      selectInverse,
+      selectByCriteria,
+      groupSelected,
+      ungroupSelected,
+      arrangeSelected,
+      expandSelectedToPaths,
+      applyPathfinder,
+      alignSelected,
+      distributeSelected,
+      applyColorPaletteToSelection,
+      applyGradientPreset,
+      lockSelected,
+      unlockAll,
+      hideSelected,
+      showAll,
+      createClippingMask,
+      makeCompoundPath,
+      addLayer,
+      deleteLayer,
+      duplicateLayer,
+      modifyAnchor,
+      addArtboard,
+      saveCurrentProject,
+      zoomToFit,
+      zoomToSelection,
+      resetPreferences,
+    ]
+  );
 }

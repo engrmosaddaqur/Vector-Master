@@ -5,10 +5,15 @@ import { AnchorPoint, GradientDef, GradientStop, VectorDocument, VectorObject } 
 
 export function sanitizeSvgMarkup(rawSvg: string): string {
   return rawSvg
-    .replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, '')
-    .replace(/<foreignObject[\s\S]*?>[\s\S]*?<\/foreignObject>/gi, '')
+    .replace(/<script\b[\s\S]*?>[\s\S]*?<\/script>/gi, '')
+    .replace(/<foreignObject\b[\s\S]*?>[\s\S]*?<\/foreignObject>/gi, '')
+    .replace(/<iframe\b[\s\S]*?>[\s\S]*?<\/iframe>/gi, '')
+    .replace(/<(?:object|embed|meta)\b[^>]*?(?:\/>|>[\s\S]*?<\/(?:object|embed|meta)>)/gi, '')
     .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/javascript:/gi, '');
+    .replace(/(?:href|xlink:href|src)\s*=\s*(?:"\s*(?:javascript|vbscript|data:text\/html)[^"]*"|'\s*(?:javascript|vbscript|data:text\/html)[^']*')/gi, '')
+    .replace(/javascript:/gi, '')
+    .replace(/vbscript:/gi, '')
+    .replace(/expression\s*\(/gi, '');
 }
 
 function parseInlineStyle(styleStr: string | null): Record<string, string> {
@@ -226,9 +231,13 @@ export function importSvgPackage(rawSvg: string, layerId: string): SvgImportPack
       }
       if (directChildren.length === 0) return null;
 
-      // Top-level <g> becomes a real group object; structural wrapper <svg> stays unwrapped if root
+      // Top-level <g> becomes a real group object with children stored relative to group origin
       if (tag === 'g') {
         const bounds = getSelectionBounds(directChildren) ?? { x: 0, y: 0, width: 100, height: 100 };
+        for (const child of directChildren) {
+          child.x = Math.round(child.x - bounds.x);
+          child.y = Math.round(child.y - bounds.y);
+        }
         const groupObj = createVectorObject('group', layerId, {
           id: groupId,
           name: node.getAttribute('id') || 'SVG Group',
@@ -424,6 +433,33 @@ export function importSvgToObjects(rawSvg: string, layerId: string): VectorObjec
   return importSvgPackage(rawSvg, layerId).objects;
 }
 
+function parsePdfRgbArgs(args: unknown[]): string {
+  if (typeof args[0] === 'string') {
+    return parseCssColorToHex(args[0]);
+  }
+  let r = 0;
+  let g = 0;
+  let b = 0;
+  if (args[0] && (Array.isArray(args[0]) || ArrayBuffer.isView(args[0]))) {
+    const arr = Array.from(args[0] as ArrayLike<number>);
+    r = Number(arr[0] ?? 0);
+    g = Number(arr[1] ?? 0);
+    b = Number(arr[2] ?? 0);
+  } else if (args.length >= 3) {
+    r = Number(args[0] ?? 0);
+    g = Number(args[1] ?? 0);
+    b = Number(args[2] ?? 0);
+  }
+  // PDF operators often emit normalized 0..1 floats when not using Uint8ClampedArray
+  const isNormalized = (r > 0 && r < 1) || (g > 0 && g < 1) || (b > 0 && b < 1);
+  if (isNormalized) {
+    r *= 255;
+    g *= 255;
+    b *= 255;
+  }
+  return rgbToHex({ r: Math.round(r), g: Math.round(g), b: Math.round(b) });
+}
+
 /**
  * Extract real vector paths (lines, rectangles, cubic Beziers, fill & stroke)
  * from a PDF ArrayBuffer using pdfjs-dist operator lists.
@@ -443,8 +479,16 @@ export async function importPdfToObjects(arrayBuffer: ArrayBuffer, layerId: stri
     // Allow fallback when bundled or running in headless env
   }
 
-  const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(arrayBuffer) });
-  const pdf = await loadingTask.promise;
+  let pdf;
+  try {
+    const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(arrayBuffer) });
+    pdf = await loadingTask.promise;
+  } catch {
+    const fallbackTask = pdfjsLib.getDocument({ data: new Uint8Array(arrayBuffer), disableWorker: true } as Parameters<
+      typeof pdfjsLib.getDocument
+    >[0]);
+    pdf = await fallbackTask.promise;
+  }
   const results: VectorObject[] = [];
   const maxPages = Math.min(pdf.numPages, 5);
   let yPageOffset = 0;
@@ -578,15 +622,17 @@ export async function importPdfToObjects(arrayBuffer: ArrayBuffer, layerId: stri
         ctm = mulMat(ctm, [args[0], args[1], args[2], args[3], args[4], args[5]]);
       } else if (fn === OPS.setLineWidth) {
         lineWidth = Number(args[0]) || 1;
-      } else if (fn === OPS.setFillRGBColor && args.length >= 3) {
-        fillHex = rgbToHex({ r: args[0], g: args[1], b: args[2] });
-      } else if (fn === OPS.setStrokeRGBColor && args.length >= 3) {
-        strokeHex = rgbToHex({ r: args[0], g: args[1], b: args[2] });
+      } else if (fn === OPS.setFillRGBColor && args.length >= 1) {
+        fillHex = parsePdfRgbArgs(args);
+      } else if (fn === OPS.setStrokeRGBColor && args.length >= 1) {
+        strokeHex = parsePdfRgbArgs(args);
       } else if (fn === OPS.setFillGray && args.length >= 1) {
-        const v = Math.round(Number(args[0]) * 255);
+        const gVal = Number(args[0]);
+        const v = Math.round((gVal <= 1 ? gVal * 255 : gVal));
         fillHex = rgbToHex({ r: v, g: v, b: v });
       } else if (fn === OPS.setStrokeGray && args.length >= 1) {
-        const v = Math.round(Number(args[0]) * 255);
+        const gVal = Number(args[0]);
+        const v = Math.round((gVal <= 1 ? gVal * 255 : gVal));
         strokeHex = rgbToHex({ r: v, g: v, b: v });
       } else if (fn === OPS.constructPath && Array.isArray(args[1])) {
         const paintOp = args[0] as number;

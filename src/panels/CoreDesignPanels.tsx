@@ -25,6 +25,7 @@ import {
   hexToRgb,
   hslToHex,
   normalizeHex,
+  parseCssColorToHex,
   rgbToHex,
 } from '../engine/colorEngine';
 import { AlignMode, DistributeMode } from '../engine/documentFactory';
@@ -122,7 +123,7 @@ export const PropertiesPanel: React.FC<SharedPanelProps> = ({
           <div className="flex items-center gap-1.5">
             <input
               type="color"
-              value={obj.fill.color || '#38BDF8'}
+              value={normalizeHex(obj.fill.color || '#38BDF8')}
               onChange={(e) => onUpdateSelected({ fill: { type: 'solid', color: e.target.value } }, 'Fill Color')}
               className="w-7 h-6 rounded border border-[var(--vm-border)] bg-transparent cursor-pointer"
             />
@@ -140,7 +141,7 @@ export const PropertiesPanel: React.FC<SharedPanelProps> = ({
           <div className="flex items-center gap-1.5">
             <input
               type="color"
-              value={obj.stroke.color || '#0F172A'}
+              value={normalizeHex(obj.stroke.color || '#0F172A')}
               onChange={(e) =>
                 onUpdateSelected(
                   (o) => ({ stroke: { ...o.stroke, type: 'solid', color: e.target.value, width: Math.max(1, o.stroke.width) } }),
@@ -438,7 +439,7 @@ export const ColorPanel: React.FC<SharedPanelProps> = ({ selectedObjects, onUpda
       <div className="flex items-center gap-2">
         <input
           type="color"
-          value={activeHex}
+          value={normalizeHex(activeHex)}
           onChange={(e) => applyHex(e.target.value)}
           className="w-10 h-8 rounded border border-[var(--vm-border)] bg-transparent cursor-pointer"
         />
@@ -526,8 +527,10 @@ export const ColorPanel: React.FC<SharedPanelProps> = ({ selectedObjects, onUpda
 };
 
 export const SwatchesPanel: React.FC<SharedPanelProps> = ({ doc, selectedObjects, onCommitDoc, onUpdateSelected }) => {
+  const [importError, setImportError] = useState<string | null>(null);
+
   const handleSaveCurrent = () => {
-    const color = selectedObjects[0]?.fill.color ?? '#38BDF8';
+    const color = normalizeHex(selectedObjects[0]?.fill.color ?? '#38BDF8');
     onCommitDoc((d) => {
       d.swatches.push({ id: nextId('sw'), name: color, color, custom: true });
     }, 'Save Swatch');
@@ -545,6 +548,11 @@ export const SwatchesPanel: React.FC<SharedPanelProps> = ({ doc, selectedObjects
 
   return (
     <div className="p-3 space-y-3 text-xs">
+      {importError && (
+        <div className="p-2 rounded bg-rose-500/15 border border-rose-500/30 text-rose-300 text-[11px]">
+          {importError}
+        </div>
+      )}
       <div className="flex items-center justify-between gap-1">
         <button
           type="button"
@@ -562,19 +570,36 @@ export const SwatchesPanel: React.FC<SharedPanelProps> = ({ doc, selectedObjects
               className="hidden"
               onChange={async (e) => {
                 const file = e.target.files?.[0];
+                e.target.value = '';
                 if (!file) return;
                 try {
+                  setImportError(null);
                   const arr = JSON.parse(await file.text());
-                  if (Array.isArray(arr)) {
-                    onCommitDoc((d) => {
-                      arr.forEach((c) => {
-                        if (typeof c === 'string') d.swatches.push({ id: nextId('sw'), name: c, color: c, custom: true });
-                        else if (c?.color) d.swatches.push({ id: nextId('sw'), name: c.name || c.color, color: c.color, custom: true });
-                      });
-                    }, 'Import Swatches');
+                  if (!Array.isArray(arr)) {
+                    setImportError('Palette JSON must be an array of hex colors or swatch objects.');
+                    return;
                   }
+                  const imported: Array<{ name: string; color: string }> = [];
+                  arr.forEach((c) => {
+                    if (typeof c === 'string') {
+                      const hex = parseCssColorToHex(c);
+                      imported.push({ name: hex, color: hex });
+                    } else if (c && typeof c === 'object' && typeof c.color === 'string') {
+                      const hex = parseCssColorToHex(c.color);
+                      imported.push({ name: typeof c.name === 'string' && c.name ? c.name : hex, color: hex });
+                    }
+                  });
+                  if (imported.length === 0) {
+                    setImportError('No valid colors found in palette JSON.');
+                    return;
+                  }
+                  onCommitDoc((d) => {
+                    imported.forEach((sw) => {
+                      d.swatches.push({ id: nextId('sw'), name: sw.name, color: sw.color, custom: true });
+                    });
+                  }, 'Import Swatches');
                 } catch {
-                  // Ignore invalid file
+                  setImportError('Invalid JSON palette file.');
                 }
               }}
             />
@@ -900,7 +925,7 @@ export const GradientPanel: React.FC<SharedPanelProps> = ({ doc, selectedObjects
               <div key={st.id} className="flex items-center gap-2">
                 <input
                   type="color"
-                  value={st.color}
+                  value={normalizeHex(st.color)}
                   onChange={(e) => {
                     const c = e.target.value;
                     onCommitDoc((d) => {

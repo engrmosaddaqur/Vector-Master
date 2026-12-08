@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Download, Plus, Trash2 } from 'lucide-react';
 import { createDefaultFill, createDefaultStroke, createVectorObject } from '../engine/documentFactory';
 import { nextId, normalizePathToOrigin, svgDToPathData } from '../engine/pathEngine';
@@ -643,7 +643,12 @@ export const AssetLibraryPanel: React.FC<AdvancedPanelProps> = ({
   );
 };
 
-export const ExportPanel: React.FC<{ doc: VectorDocument; selectedIds: string[] }> = ({ doc, selectedIds }) => {
+export const ExportPanel: React.FC<{
+  doc: VectorDocument;
+  selectedIds: string[];
+  onStatus?: (msg: string) => void;
+}> = ({ doc, selectedIds, onStatus }) => {
+  const toSlug = (name: string) => name.toLowerCase().replace(/\s+/g, '-') || 'vector-master-design';
   const [opts, setOpts] = useState<ExportOptions>({
     format: 'svg',
     scope: 'artboard',
@@ -651,14 +656,25 @@ export const ExportPanel: React.FC<{ doc: VectorDocument; selectedIds: string[] 
     transparentBg: false,
     backgroundColor: '#FFFFFF',
     quality: 0.92,
-    filename: doc.name.toLowerCase().replace(/\s+/g, '-'),
+    filename: toSlug(doc.name),
   });
   const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setOpts((prev) => ({ ...prev, filename: toSlug(doc.name) }));
+  }, [doc.id, doc.name]);
 
   const runExport = async () => {
     setExporting(true);
+    setExportError(null);
     try {
       await exportDocument(doc, selectedIds, opts);
+      onStatus?.(`Exported ${opts.filename || doc.name}.${opts.format}`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Export failed.';
+      setExportError(msg);
+      onStatus?.(msg);
     } finally {
       setExporting(false);
     }
@@ -666,6 +682,11 @@ export const ExportPanel: React.FC<{ doc: VectorDocument; selectedIds: string[] 
 
   return (
     <div className="p-3 space-y-3 text-xs">
+      {exportError && (
+        <div className="p-2 rounded bg-rose-500/15 border border-rose-500/30 text-rose-300 text-[11px]">
+          {exportError}
+        </div>
+      )}
       <label className="block space-y-1">
         <span className="text-[11px] text-[var(--vm-text-muted)]">File Name</span>
         <input

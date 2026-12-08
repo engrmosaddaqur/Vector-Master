@@ -8,6 +8,7 @@ import {
   hexToRgb,
   hslToHex,
   normalizeHex,
+  parseCssColorToHex,
   rgbToHex,
 } from '../src/engine/colorEngine';
 import {
@@ -132,6 +133,9 @@ test('Document creation and .vmp schema validation', () => {
 
 test('Color engine conversions (HEX <-> RGB <-> HSL <-> CMYK)', () => {
   assert.equal(normalizeHex('#0ea5e9'), '#0EA5E9');
+  assert.equal(normalizeHex('#abc'), '#AABBCC');
+  assert.equal(parseCssColorToHex('rgb(56, 189, 248)'), '#38BDF8');
+  assert.equal(parseCssColorToHex('not-a-color'), '#38BDF8');
   const rgb = hexToRgb('#38BDF8');
   assert.equal(rgbToHex(rgb), '#38BDF8');
   const hsl = hexToHsl('#FF0000');
@@ -269,9 +273,15 @@ test('SVG <g> Group Preservation, <defs> Gradients & Inline CSS Parsing', () => 
   const grp = pkg.objects.find((o) => o.type === 'group');
   assert.ok(grp, 'Expected real group object from <g>');
   assert.equal(grp!.childrenIds?.length, 2);
+  assert.equal(grp!.x, 20);
+  assert.equal(grp!.y, 30);
   const rect = pkg.objects.find((o) => o.type === 'rect');
-  assert.equal(rect?.x, 20);
-  assert.equal(rect?.y, 30);
+  assert.equal(rect?.parentId, grp!.id);
+  // Child coordinates are relative to parent group origin
+  assert.equal(rect?.x, 0);
+  assert.equal(rect?.y, 0);
+  assert.equal((grp?.x ?? 0) + (rect?.x ?? 0), 20);
+  assert.equal((grp?.y ?? 0) + (rect?.y ?? 0), 30);
   assert.equal(rect?.fill.type, 'gradient');
   assert.equal(rect?.stroke.width, 2);
 });
@@ -304,18 +314,54 @@ test('Ready-made Templates build valid editable documents', () => {
   }
 });
 
-test('SVG Sanitizer, SVG Export, DXF Round-Trip, and Generated Native Icons', () => {
-  const dirty = '<svg><script>alert(1)</script><rect x="10" y="10" width="50" height="50" onclick="evil()"/></svg>';
+test('SVG Sanitizer, SVG Filters/ClipPath Export, Grouped DXF Round-Trip, and Native Icons', () => {
+  const dirty =
+    '<svg><script>alert(1)</script><iframe src="https://bad.test"></iframe><a xlink:href="vbscript:msgbox(1)"><rect x="10" y="10" width="50" height="50" onclick="evil()"/></a></svg>';
   const clean = sanitizeSvgMarkup(dirty);
   assert.equal(clean.includes('<script'), false);
+  assert.equal(clean.includes('<iframe'), false);
+  assert.equal(clean.includes('vbscript:'), false);
   assert.equal(clean.includes('onclick'), false);
 
-  const doc = createNewDocument({ name: 'Export Test', width: 500, height: 400, starterContent: true });
+  const doc = createNewDocument({ name: 'Export Test', width: 500, height: 400, starterContent: false });
+  const layerId = doc.layers[0].id;
+  const childShape = createVectorObject('rect', layerId, {
+    x: 10,
+    y: 15,
+    width: 80,
+    height: 60,
+    effects: { dropShadow: { enabled: true, dx: 2, dy: 4, blur: 6, color: '#000000', opacity: 0.4 } },
+  });
+  const maskShape = createVectorObject('ellipse', layerId, {
+    x: 0,
+    y: 0,
+    width: 100,
+    height: 100,
+  });
+  const clipGrp = createVectorObject('group', layerId, {
+    x: 120,
+    y: 80,
+    width: 100,
+    height: 100,
+    isClippingMask: true,
+    childrenIds: [childShape.id, maskShape.id],
+  });
+  childShape.parentId = clipGrp.id;
+  maskShape.parentId = clipGrp.id;
+  doc.objects[childShape.id] = childShape;
+  doc.objects[maskShape.id] = maskShape;
+  doc.objects[clipGrp.id] = clipGrp;
+  doc.layers[0].objectIds.push(clipGrp.id);
+
   const svgOut = serializeArtboardToSvg(doc, doc.artboards[0]);
   assert.ok(svgOut.includes('<svg') && svgOut.includes('viewBox="0 0 500 400"'));
+  assert.ok(svgOut.includes(`id="fx_${childShape.id}"`), 'SVG export must include <filter> definitions');
+  assert.ok(svgOut.includes(`id="clip_${clipGrp.id}"`), 'SVG export must include <clipPath> definitions');
 
   const dxfOut = serializeDocumentToDxf(doc);
   assert.ok(dxfOut.includes('ENTITIES'));
+  // Child rect at local (10,15) inside group at (120,80) must serialize at world x=130, y=-95
+  assert.ok(dxfOut.includes('130.00'), 'DXF export must flatten grouped child world X offset');
 
   const sampleDxf = '0\nLINE\n10\n0\n20\n0\n11\n100\n21\n50\n0\nENDSEC';
   const imported = importDxfToObjects(sampleDxf, 'l1');

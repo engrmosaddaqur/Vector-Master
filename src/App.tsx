@@ -30,7 +30,7 @@ declare global {
       maximize?: () => void;
       close?: () => void;
       saveVmpFile?: (defaultName: string, content: string) => Promise<boolean>;
-      onOpenFile?: (cb: (content: string, fileName: string) => void) => void;
+      onOpenFile?: (cb: (content: string, fileName: string) => void) => (() => void) | void;
     };
   }
 }
@@ -54,16 +54,20 @@ export default function App() {
   }, []);
 
   // Listen for Windows Explorer .vmp file open via Electron IPC if present
+  const { replaceDocument, setStatusMessage } = editor;
   useEffect(() => {
-    window.electronAPI?.onOpenFile?.((content, fileName) => {
+    const unsubscribe = window.electronAPI?.onOpenFile?.((content, fileName) => {
       try {
         const parsed = validateVmpProject(content);
-        editor.replaceDocument(parsed, `Open ${fileName}`);
+        replaceDocument(parsed, `Open ${fileName}`);
       } catch (err) {
-        editor.setStatusMessage(err instanceof Error ? err.message : 'Failed to open .vmp file.');
+        setStatusMessage(err instanceof Error ? err.message : 'Failed to open .vmp file.');
       }
     });
-  }, [editor]);
+    return () => {
+      if (typeof unsubscribe === 'function') unsubscribe();
+    };
+  }, [replaceDocument, setStatusMessage]);
 
   // Global Keyboard Shortcuts
   useEffect(() => {
@@ -163,10 +167,42 @@ export default function App() {
         editor.setView((v) => ({ ...v, zoom: 1 }));
         return;
       }
-      if ((e.key === 'Delete' || e.key === 'Backspace') && editor.selectedIds.length > 0) {
+      if (mod && (key === '=' || key === '+')) {
         e.preventDefault();
-        editor.deleteSelected();
+        editor.setView((v) => ({ ...v, zoom: Math.min(64, Number((v.zoom * 1.25).toFixed(2))) }));
         return;
+      }
+      if (mod && key === '-') {
+        e.preventDefault();
+        editor.setView((v) => ({ ...v, zoom: Math.max(0.01, Number((v.zoom * 0.8).toFixed(2))) }));
+        return;
+      }
+      if (mod && key === 'p') {
+        e.preventDefault();
+        window.print();
+        return;
+      }
+      if (mod && e.shiftKey && e.key === ']') {
+        e.preventDefault();
+        editor.arrangeSelected('front');
+        return;
+      }
+      if (mod && e.shiftKey && e.key === '[') {
+        e.preventDefault();
+        editor.arrangeSelected('back');
+        return;
+      }
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (editor.activeTool === 'direct-select' && editor.selectedAnchor) {
+          e.preventDefault();
+          editor.modifyAnchor('delete', editor.selectedAnchor.objId, editor.selectedAnchor.pointIndex);
+          return;
+        }
+        if (editor.selectedIds.length > 0) {
+          e.preventDefault();
+          editor.deleteSelected();
+          return;
+        }
       }
 
       // Arrow key nudging
@@ -179,33 +215,52 @@ export default function App() {
         return;
       }
 
-      // Single-letter tool shortcuts
+      // Shift+Letter & Single-letter tool shortcuts
       if (!mod && !e.altKey) {
-        const map: Record<string, ToolId> = {
-          v: 'select',
-          a: 'direct-select',
-          y: 'magic-wand',
-          q: 'lasso',
-          p: 'pen',
-          m: 'rect',
-          l: 'ellipse',
-          t: 'text',
-          n: 'pencil',
-          b: 'paintbrush',
-          i: 'eyedropper',
-          g: 'gradient',
-          u: 'mesh',
-          w: 'blend',
-          r: 'rotate',
-          o: 'reflect',
-          s: 'scale',
-          e: 'free-transform',
-          c: 'scissors',
-          h: 'hand',
-          z: 'zoom',
-        };
-        if (map[key]) {
-          editor.setActiveTool(map[key]);
+        if (e.shiftKey) {
+          const shiftMap: Record<string, ToolId> = {
+            a: 'group-select',
+            c: 'convert-anchor',
+            b: 'blob-brush',
+            e: 'eraser',
+            m: 'shape-builder',
+            w: 'width',
+            s: 'symbol',
+            o: 'artboard',
+          };
+          if (shiftMap[key]) {
+            editor.setActiveTool(shiftMap[key]);
+            return;
+          }
+        } else {
+          const map: Record<string, ToolId> = {
+            v: 'select',
+            a: 'direct-select',
+            y: 'magic-wand',
+            q: 'lasso',
+            p: 'pen',
+            m: 'rect',
+            l: 'ellipse',
+            t: 'text',
+            n: 'pencil',
+            b: 'paintbrush',
+            i: 'eyedropper',
+            g: 'gradient',
+            u: 'mesh',
+            w: 'blend',
+            r: 'rotate',
+            o: 'reflect',
+            s: 'scale',
+            e: 'free-transform',
+            c: 'scissors',
+            j: 'graph',
+            '\\': 'line',
+            h: 'hand',
+            z: 'zoom',
+          };
+          if (map[key]) {
+            editor.setActiveTool(map[key]);
+          }
         }
       }
     };
@@ -635,7 +690,7 @@ export default function App() {
         />
       );
     }
-    if (pid === 'export') return <ExportPanel doc={editor.doc} selectedIds={editor.selectedIds} />;
+    if (pid === 'export') return <ExportPanel doc={editor.doc} selectedIds={editor.selectedIds} onStatus={editor.setStatusMessage} />;
     if (pid === 'ai-assistant') {
       return (
         <AiAssistantPanel
@@ -672,8 +727,12 @@ export default function App() {
           onUndo={editor.undo}
           onRedo={editor.redo}
           onSave={editor.saveCurrentProject}
+          onImportFile={() => importFileInputRef.current?.click()}
+          onDuplicate={editor.duplicateSelected}
+          onDeleteSelected={editor.deleteSelected}
+          onGroup={editor.groupSelected}
+          onUngroup={editor.ungroupSelected}
           onOpenTemplates={() => setPresetModal({ open: true, tab: 'templates' })}
-          onOpenExport={() => editor.togglePanel('export')}
           view={editor.view}
           onZoomFit={editor.zoomToFit}
           renderPanelContent={renderMobilePanel}
@@ -812,6 +871,7 @@ export default function App() {
                 onDuplicateLayer={editor.duplicateLayer}
                 onAddArtboard={editor.addArtboard}
                 onExpandToPaths={editor.expandSelectedToPaths}
+                onStatus={editor.setStatusMessage}
               />
             )}
           </div>

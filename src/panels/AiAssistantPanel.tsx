@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Send, Sparkles, Wand2 } from 'lucide-react';
+import { parseCssColorToHex } from '../engine/colorEngine';
 import { createDefaultFill, createDefaultStroke, createVectorObject } from '../engine/documentFactory';
 import { normalizePathToOrigin, svgDToPathData } from '../engine/pathEngine';
 import { Artboard, ToolId, VectorDocument, VectorObject } from '../engine/types';
@@ -43,6 +44,20 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
     setLoading(true);
     setError(null);
 
+    const safeParseJson = async (res: Response) => {
+      const rawText = await res.text();
+      try {
+        return JSON.parse(rawText);
+      } catch {
+        throw new Error(res.ok ? 'Invalid response format from AI server.' : `Server error (${res.status}).`);
+      }
+    };
+
+    const clampNum = (v: unknown, min: number, max: number, fallback: number) => {
+      const n = Number(v);
+      return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
+    };
+
     try {
       if (activeMode === 'vector') {
         const res = await fetch('/api/ai/generate-vector', {
@@ -54,7 +69,7 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
             artboardHeight: activeArtboard.height,
           }),
         });
-        const data = await res.json();
+        const data = await safeParseJson(res);
         if (!res.ok) throw new Error(data.error || 'Vector generation failed.');
 
         const layer = doc.layers.find((l) => l.id === doc.activeLayerId) ?? doc.layers[0];
@@ -62,51 +77,58 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
         const created: VectorObject[] = [];
 
         for (const s of shapes) {
+          if (!s || typeof s !== 'object') continue;
+          const opacity = clampNum(s.opacity, 0.05, 1, 1);
+          const strokeWidth = clampNum(s.strokeWidth, 0, 64, 2);
+          const fillHex = s.fill && s.fill !== 'none' ? parseCssColorToHex(String(s.fill)) : null;
+          const strokeHex = s.stroke && s.stroke !== 'none' ? parseCssColorToHex(String(s.stroke)) : null;
+
           if (s.type === 'path' && s.d) {
             const pd = svgDToPathData(String(s.d));
             if (pd.points.length >= 2) {
               const norm = normalizePathToOrigin(pd);
               created.push(
                 createVectorObject('path', layer.id, {
-                  name: s.name || 'AI Path',
-                  x: Math.round(activeArtboard.x + (s.x ?? norm.offsetX)),
-                  y: Math.round(activeArtboard.y + (s.y ?? norm.offsetY)),
+                  name: typeof s.name === 'string' && s.name ? s.name : 'AI Path',
+                  x: Math.round(activeArtboard.x + clampNum(s.x, -2000, 10000, norm.offsetX)),
+                  y: Math.round(activeArtboard.y + clampNum(s.y, -2000, 10000, norm.offsetY)),
                   width: norm.width,
                   height: norm.height,
                   pathData: norm.normalized,
-                  fill: s.fill && s.fill !== 'none' ? createDefaultFill({ color: s.fill }) : createDefaultFill({ type: 'none' }),
-                  stroke: s.stroke && s.stroke !== 'none' ? createDefaultStroke({ color: s.stroke, width: s.strokeWidth ?? 2 }) : createDefaultStroke({ type: 'none', width: 0 }),
-                  opacity: s.opacity ?? 1,
+                  fill: fillHex ? createDefaultFill({ color: fillHex }) : createDefaultFill({ type: 'none' }),
+                  stroke: strokeHex ? createDefaultStroke({ color: strokeHex, width: strokeWidth }) : createDefaultStroke({ type: 'none', width: 0 }),
+                  opacity,
                 })
               );
             }
           } else if (s.type === 'text' && s.text) {
             created.push(
               createVectorObject('text', layer.id, {
-                name: s.name || 'AI Text',
-                x: Math.round(activeArtboard.x + (s.x ?? 100)),
-                y: Math.round(activeArtboard.y + (s.y ?? 100)),
-                width: Math.max(80, s.width ?? 280),
-                height: Math.max(30, s.height ?? 50),
+                name: typeof s.name === 'string' && s.name ? s.name : 'AI Text',
+                x: Math.round(activeArtboard.x + clampNum(s.x, -2000, 10000, 100)),
+                y: Math.round(activeArtboard.y + clampNum(s.y, -2000, 10000, 100)),
+                width: clampNum(s.width, 40, 4000, 280),
+                height: clampNum(s.height, 24, 2000, 50),
                 text: String(s.text),
-                fontSize: s.fontSize ?? 28,
-                fill: createDefaultFill({ color: s.fill || '#0F172A' }),
+                fontSize: clampNum(s.fontSize, 8, 240, 28),
+                fill: createDefaultFill({ color: fillHex ?? '#0F172A' }),
+                opacity,
               })
             );
           } else {
             const t = s.type === 'ellipse' ? 'ellipse' : s.type === 'polygon' ? 'polygon' : 'rect';
             created.push(
               createVectorObject(t, layer.id, {
-                name: s.name || 'AI Shape',
-                x: Math.round(activeArtboard.x + (s.x ?? 100)),
-                y: Math.round(activeArtboard.y + (s.y ?? 100)),
-                width: Math.max(10, s.width ?? 120),
-                height: Math.max(10, s.height ?? 120),
-                rx: s.rx ?? 0,
-                ry: s.rx ?? 0,
-                fill: s.fill && s.fill !== 'none' ? createDefaultFill({ color: s.fill }) : createDefaultFill({ color: '#38BDF8' }),
-                stroke: s.stroke && s.stroke !== 'none' ? createDefaultStroke({ color: s.stroke, width: s.strokeWidth ?? 0 }) : createDefaultStroke({ type: 'none', width: 0 }),
-                opacity: s.opacity ?? 1,
+                name: typeof s.name === 'string' && s.name ? s.name : 'AI Shape',
+                x: Math.round(activeArtboard.x + clampNum(s.x, -2000, 10000, 100)),
+                y: Math.round(activeArtboard.y + clampNum(s.y, -2000, 10000, 100)),
+                width: clampNum(s.width, 8, 4000, 120),
+                height: clampNum(s.height, 8, 4000, 120),
+                rx: clampNum(s.rx, 0, 500, 0),
+                ry: clampNum(s.rx, 0, 500, 0),
+                fill: createDefaultFill({ color: fillHex ?? '#38BDF8' }),
+                stroke: strokeHex ? createDefaultStroke({ color: strokeHex, width: clampNum(s.strokeWidth, 0, 64, 0) }) : createDefaultStroke({ type: 'none', width: 0 }),
+                opacity,
               })
             );
           }
@@ -137,7 +159,7 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
             },
           }),
         });
-        const data = await res.json();
+        const data = await safeParseJson(res);
         if (!res.ok) throw new Error(data.error || 'AI Assistant request failed.');
         setResult(data);
       }
@@ -242,26 +264,31 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
               ))}
             </ul>
           )}
-          {result.palettes && result.palettes.length > 0 && (
+          {Array.isArray(result.palettes) && result.palettes.length > 0 && (
             <div className="space-y-1.5">
-              {result.palettes.map((p, idx) => (
-                <button
-                  key={idx}
-                  type="button"
-                  onClick={() => onApplyPalette(p.colors)}
-                  className="w-full p-2 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500 text-left space-y-1"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="font-medium">{p.name}</span>
-                    <span className="text-[10px] text-sky-400">Apply Palette</span>
-                  </div>
-                  <div className="grid grid-cols-5 h-3.5 rounded overflow-hidden">
-                    {p.colors.map((c) => (
-                      <div key={c} style={{ backgroundColor: c }} />
-                    ))}
-                  </div>
-                </button>
-              ))}
+              {result.palettes
+                .filter((p) => p && Array.isArray(p.colors) && p.colors.length > 0)
+                .map((p, idx) => {
+                  const safeColors = p.colors.map((c) => parseCssColorToHex(String(c)));
+                  return (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => onApplyPalette(safeColors)}
+                      className="w-full p-2 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500 text-left space-y-1"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="font-medium">{p.name || `Palette ${idx + 1}`}</span>
+                        <span className="text-[10px] text-sky-400">Apply Palette</span>
+                      </div>
+                      <div className="grid grid-cols-5 h-3.5 rounded overflow-hidden">
+                        {safeColors.map((c, ci) => (
+                          <div key={`${c}_${ci}`} style={{ backgroundColor: c }} />
+                        ))}
+                      </div>
+                    </button>
+                  );
+                })}
             </div>
           )}
           {result.fonts && result.fonts.length > 0 && (

@@ -36,6 +36,46 @@ function renderGradientDef(g: GradientDef): string {
   return `<linearGradient id="${g.id}" x1="${x1.toFixed(1)}%" y1="${y1.toFixed(1)}%" x2="${x2.toFixed(1)}%" y2="${y2.toFixed(1)}%">${stops}</linearGradient>`;
 }
 
+function renderFilterDef(obj: VectorObject): string {
+  if (!obj.effects.dropShadow?.enabled && !obj.effects.blur?.enabled) return '';
+  const blur = obj.effects.blur?.enabled
+    ? `<feGaussianBlur stdDeviation="${obj.effects.blur.radius}" />`
+    : '';
+  const shadow = obj.effects.dropShadow?.enabled
+    ? `<feDropShadow dx="${obj.effects.dropShadow.dx}" dy="${obj.effects.dropShadow.dy}" stdDeviation="${obj.effects.dropShadow.blur}" flood-color="${obj.effects.dropShadow.color}" flood-opacity="${obj.effects.dropShadow.opacity}" />`
+    : '';
+  return `<filter id="fx_${obj.id}" x="-30%" y="-30%" width="160%" height="160%">${blur}${shadow}</filter>`;
+}
+
+function renderClipPathShape(mask: VectorObject): string {
+  const cx = mask.width / 2;
+  const cy = mask.height / 2;
+  const transforms: string[] = [`translate(${mask.x}, ${mask.y})`];
+  if (mask.rotation) transforms.push(`rotate(${mask.rotation}, ${cx}, ${cy})`);
+  if (mask.scaleX !== 1 || mask.scaleY !== 1) {
+    transforms.push(`translate(${cx}, ${cy}) scale(${mask.scaleX}, ${mask.scaleY}) translate(${-cx}, ${-cy})`);
+  }
+  const tAttr = `transform="${transforms.join(' ')}"`;
+  if (mask.type === 'rect') {
+    return `<rect x="0" y="0" width="${mask.width}" height="${mask.height}" rx="${mask.rx ?? 0}" ry="${mask.ry ?? 0}" ${tAttr} />`;
+  }
+  if (mask.type === 'ellipse') {
+    return `<ellipse cx="${cx}" cy="${cy}" rx="${cx}" ry="${cy}" ${tAttr} />`;
+  }
+  const d =
+    mask.isCompoundPath && mask.compoundPaths?.length
+      ? mask.compoundPaths.map(pathDataToSvgD).join(' ')
+      : pathDataToSvgD(shapeToPathData(mask));
+  return `<path d="${d}" ${tAttr} />`;
+}
+
+function renderClipPathDef(grp: VectorObject, doc: VectorDocument): string {
+  if (grp.type !== 'group' || !grp.isClippingMask || !grp.childrenIds || grp.childrenIds.length < 2) return '';
+  const maskObj = doc.objects[grp.childrenIds[grp.childrenIds.length - 1]];
+  if (!maskObj) return '';
+  return `<clipPath id="clip_${grp.id}">${renderClipPathShape(maskObj)}</clipPath>`;
+}
+
 function renderObjectToSvg(obj: VectorObject, doc: VectorDocument): string {
   if (!obj.visible) return '';
   const cx = obj.width / 2;
@@ -45,6 +85,8 @@ function renderObjectToSvg(obj: VectorObject, doc: VectorDocument): string {
   if (obj.scaleX !== 1 || obj.scaleY !== 1) {
     transforms.push(`translate(${cx}, ${cy}) scale(${obj.scaleX}, ${obj.scaleY}) translate(${-cx}, ${-cy})`);
   }
+  if (obj.skewX) transforms.push(`skewX(${obj.skewX})`);
+  if (obj.skewY) transforms.push(`skewY(${obj.skewY})`);
 
   const fillVal =
     obj.fill.type === 'none'
@@ -60,16 +102,40 @@ function renderObjectToSvg(obj: VectorObject, doc: VectorDocument): string {
         ? `url(#${obj.stroke.gradientId})`
         : obj.stroke.color;
 
+  const markerAttrs = [
+    obj.stroke.startArrow && obj.stroke.startArrow !== 'none' ? `marker-start="url(#mk_${obj.stroke.startArrow})"` : '',
+    obj.stroke.endArrow && obj.stroke.endArrow !== 'none' ? `marker-end="url(#mk_${obj.stroke.endArrow})"` : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
   const strokeAttrs =
     strokeVal === 'none'
       ? 'stroke="none"'
       : `stroke="${strokeVal}" stroke-width="${obj.stroke.width}" stroke-linecap="${obj.stroke.lineCap}" stroke-linejoin="${obj.stroke.lineJoin}"${
           obj.stroke.dashArray.length ? ` stroke-dasharray="${obj.stroke.dashArray.join(' ')}"` : ''
-        }`;
+        }${markerAttrs ? ` ${markerAttrs}` : ''}`;
 
-  const common = `opacity="${obj.opacity}" transform="${transforms.join(' ')}"`;
+  const filterAttr = obj.effects.dropShadow?.enabled || obj.effects.blur?.enabled ? ` filter="url(#fx_${obj.id})"` : '';
+  const blendStyle = obj.blendMode && obj.blendMode !== 'normal' ? ` style="mix-blend-mode: ${obj.blendMode}"` : '';
+  const common = `opacity="${obj.opacity}" transform="${transforms.join(' ')}"${filterAttr}${blendStyle}`;
 
   if (obj.type === 'group' && obj.childrenIds) {
+    if (obj.isClippingMask && obj.childrenIds.length >= 2) {
+      const clippedInner = obj.childrenIds
+        .slice(0, -1)
+        .map((cid) => doc.objects[cid])
+        .filter(Boolean)
+        .map((child) => renderObjectToSvg(child, doc))
+        .join('\n');
+      const maskObj = doc.objects[obj.childrenIds[obj.childrenIds.length - 1]];
+      let maskOutline = '';
+      if (maskObj && maskObj.visible && maskObj.stroke.type !== 'none' && maskObj.stroke.width > 0) {
+        const outlineObj: VectorObject = { ...maskObj, fill: { type: 'none', color: '#000000' } };
+        maskOutline = renderObjectToSvg(outlineObj, doc);
+      }
+      return `<g ${common}><g clip-path="url(#clip_${obj.id})">${clippedInner}</g>${maskOutline}</g>`;
+    }
     const inner = obj.childrenIds
       .map((cid) => doc.objects[cid])
       .filter(Boolean)
@@ -78,41 +144,57 @@ function renderObjectToSvg(obj: VectorObject, doc: VectorDocument): string {
     return `<g ${common}>${inner}</g>`;
   }
 
+  let baseSvg = '';
+  const hasExtraStrokes = Boolean(obj.extraStrokes && obj.extraStrokes.length > 0);
+  const shapeAttrs = hasExtraStrokes ? '' : ` ${common}`;
+
   if (obj.type === 'rect') {
-    return `<rect x="0" y="0" width="${obj.width}" height="${obj.height}" rx="${obj.rx ?? 0}" ry="${obj.ry ?? 0}" fill="${fillVal}" ${strokeAttrs} ${common} />`;
-  }
-
-  if (obj.type === 'ellipse') {
-    return `<ellipse cx="${cx}" cy="${cy}" rx="${cx}" ry="${cy}" fill="${fillVal}" ${strokeAttrs} ${common} />`;
-  }
-
-  if (obj.type === 'polygon' || obj.type === 'star' || obj.type === 'path' || obj.type === 'line') {
+    baseSvg = `<rect x="0" y="0" width="${obj.width}" height="${obj.height}" rx="${obj.rx ?? 0}" ry="${obj.ry ?? 0}" fill="${fillVal}" ${strokeAttrs}${shapeAttrs} />`;
+  } else if (obj.type === 'ellipse') {
+    baseSvg = `<ellipse cx="${cx}" cy="${cy}" rx="${cx}" ry="${cy}" fill="${fillVal}" ${strokeAttrs}${shapeAttrs} />`;
+  } else if (obj.type === 'polygon' || obj.type === 'star' || obj.type === 'path' || obj.type === 'line') {
     const d =
       obj.isCompoundPath && obj.compoundPaths?.length
         ? obj.compoundPaths.map(pathDataToSvgD).join(' ')
         : pathDataToSvgD(shapeToPathData(obj));
     const fillRuleAttr = obj.isCompoundPath ? 'fill-rule="evenodd"' : '';
-    return `<path d="${d}" ${fillRuleAttr} fill="${fillVal}" ${strokeAttrs} ${common} />`;
-  }
-
-  if (obj.type === 'image' && obj.src) {
-    return `<image href="${obj.src}" x="0" y="0" width="${obj.width}" height="${obj.height}" preserveAspectRatio="none" ${common} />`;
-  }
-
-  if (obj.type === 'text') {
+    baseSvg = `<path d="${d}" ${fillRuleAttr} fill="${fillVal}" ${strokeAttrs}${shapeAttrs} />`;
+  } else if (obj.type === 'image' && obj.src) {
+    baseSvg = `<image href="${obj.src}" x="0" y="0" width="${obj.width}" height="${obj.height}" preserveAspectRatio="none"${shapeAttrs} />`;
+  } else if (obj.type === 'text') {
     const fs = obj.fontSize ?? 24;
-    const lines = (obj.text ?? '').split('\n');
-    const align = obj.textAlign ?? 'left';
-    const anchor = align === 'center' ? 'middle' : align === 'right' ? 'end' : 'start';
-    const textX = align === 'center' ? obj.width / 2 : align === 'right' ? obj.width : 0;
-    const lh = fs * (obj.lineHeight ?? 1.3);
-    const tspans = lines
-      .map((line, idx) => `<tspan x="${textX}" dy="${idx === 0 ? fs : lh}">${escapeXml(line || ' ')}</tspan>`)
-      .join('');
-    return `<text y="0" fill="${fillVal}" ${strokeAttrs} font-family="${escapeXml(obj.fontFamily ?? 'Plus Jakarta Sans')}" font-size="${fs}" font-weight="${obj.fontWeight ?? 400}" font-style="${obj.fontStyle ?? 'normal'}" text-anchor="${anchor}" letter-spacing="${obj.letterSpacing ?? 0}" ${common}>${tspans}</text>`;
+    if (obj.textOnPathData) {
+      const tpId = `exp_tpath_${obj.id}`;
+      baseSvg = `<g${shapeAttrs}><path id="${tpId}" d="${pathDataToSvgD(obj.textOnPathData)}" fill="none" stroke="none" /><text fill="${fillVal}" font-family="${escapeXml(obj.fontFamily ?? 'Plus Jakarta Sans')}" font-size="${fs}" font-weight="${obj.fontWeight ?? 600}"><textPath href="#${tpId}" startOffset="5%">${escapeXml(obj.text ?? '')}</textPath></text></g>`;
+    } else {
+      const lines = (obj.text ?? '').split('\n');
+      const align = obj.textAlign ?? 'left';
+      const anchor = align === 'center' ? 'middle' : align === 'right' ? 'end' : 'start';
+      const textX = align === 'center' ? obj.width / 2 : align === 'right' ? obj.width : 0;
+      const lh = fs * (obj.lineHeight ?? 1.3);
+      const tspans = lines
+        .map((line, idx) => `<tspan x="${textX}" dy="${idx === 0 ? fs : lh}">${escapeXml(line || ' ')}</tspan>`)
+        .join('');
+      const deco = obj.textDecoration && obj.textDecoration !== 'none' ? ` text-decoration="${obj.textDecoration}"` : '';
+      const vertStyle = obj.verticalText ? ' style="writing-mode: vertical-rl;"' : '';
+      baseSvg = `<text y="0" fill="${fillVal}" ${strokeAttrs} font-family="${escapeXml(obj.fontFamily ?? 'Plus Jakarta Sans')}" font-size="${fs}" font-weight="${obj.fontWeight ?? 400}" font-style="${obj.fontStyle ?? 'normal'}"${deco} text-anchor="${anchor}" letter-spacing="${obj.letterSpacing ?? 0}"${vertStyle}${shapeAttrs}>${tspans}</text>`;
+    }
   }
 
-  return '';
+  if (!baseSvg) return '';
+  if (!hasExtraStrokes) return baseSvg;
+
+  const extraD =
+    obj.isCompoundPath && obj.compoundPaths?.length
+      ? obj.compoundPaths.map(pathDataToSvgD).join(' ')
+      : pathDataToSvgD(shapeToPathData(obj));
+  const extras = (obj.extraStrokes ?? [])
+    .map(
+      (es) =>
+        `<path d="${extraD}" fill="none" stroke="${es.stroke.color}" stroke-width="${es.stroke.width}" stroke-linecap="${es.stroke.lineCap}" stroke-linejoin="${es.stroke.lineJoin}" opacity="${es.opacity}" />`
+    )
+    .join('\n');
+  return `<g ${common}>${baseSvg}\n${extras}</g>`;
 }
 
 export function serializeArtboardToSvg(
@@ -122,7 +204,15 @@ export function serializeArtboardToSvg(
   onlySelection = false,
   overrideBg?: string | null
 ): string {
-  const defs = Object.values(doc.gradients).map(renderGradientDef).join('\n');
+  const gradientDefs = Object.values(doc.gradients).map(renderGradientDef);
+  const filterDefs = Object.values(doc.objects).map(renderFilterDef).filter(Boolean);
+  const clipDefs = Object.values(doc.objects).map((o) => renderClipPathDef(o, doc)).filter(Boolean);
+  const markerDefs = [
+    '<marker id="mk_arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="context-stroke" /></marker>',
+    '<marker id="mk_circle" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="5" markerHeight="5"><circle cx="5" cy="5" r="4" fill="context-stroke" /></marker>',
+    '<marker id="mk_diamond" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 5 0 L 10 5 L 5 10 L 0 5 z" fill="context-stroke" /></marker>',
+  ];
+  const defs = [...gradientDefs, ...markerDefs, ...filterDefs, ...clipDefs].join('\n    ');
   const bg =
     overrideBg === 'transparent'
       ? ''
@@ -157,19 +247,19 @@ export function serializeArtboardToSvg(
 
 export function serializeDocumentToDxf(doc: VectorDocument): string {
   const entities: string[] = [];
-  for (const layer of doc.layers) {
-    if (!layer.visible) continue;
-    for (const oid of layer.objectIds) {
-      const obj = doc.objects[oid];
-      if (!obj || !obj.visible) continue;
-      if (obj.type === 'text') {
-        entities.push(`0\nTEXT\n8\n${layer.name}\n10\n${obj.x.toFixed(2)}\n20\n${(-obj.y).toFixed(2)}\n40\n${obj.fontSize ?? 24}\n1\n${(obj.text ?? '').replace(/\n/g, ' ')}`);
-        continue;
-      }
-      const pd = shapeToPathData(obj);
+  const layerMap = new Map(doc.layers.map((l) => [l.id, l.name]));
+  const flatItems = collectVisibleObjects(doc, [], false);
+  for (const obj of flatItems) {
+    const layerName = layerMap.get(obj.layerId) || 'Layer 1';
+    if (obj.type === 'text') {
+      entities.push(`0\nTEXT\n8\n${layerName}\n10\n${obj.x.toFixed(2)}\n20\n${(-obj.y).toFixed(2)}\n40\n${obj.fontSize ?? 24}\n1\n${(obj.text ?? '').replace(/\n/g, ' ')}`);
+      continue;
+    }
+    const subpaths = obj.isCompoundPath && obj.compoundPaths?.length ? obj.compoundPaths : [shapeToPathData(obj)];
+    for (const pd of subpaths) {
       const pts = samplePathToPolyline(pd, 12);
       if (pts.length >= 2) {
-        entities.push(`0\nLWPOLYLINE\n8\n${layer.name}\n90\n${pts.length}\n70\n${pd.closed ? 1 : 0}`);
+        entities.push(`0\nLWPOLYLINE\n8\n${layerName}\n90\n${pts.length}\n70\n${pd.closed ? 1 : 0}`);
         for (const p of pts) {
           entities.push(`10\n${(obj.x + p.x).toFixed(2)}\n20\n${(-(obj.y + p.y)).toFixed(2)}`);
         }
@@ -234,16 +324,20 @@ function collectVisibleObjects(
   onlySelection: boolean
 ): VectorObject[] {
   const flat: VectorObject[] = [];
-  const pushObj = (obj: VectorObject) => {
+  const pushObj = (obj: VectorObject, offsetX: number, offsetY: number) => {
     if (!obj.visible) return;
     if (obj.type === 'group' && obj.childrenIds) {
       for (const cid of obj.childrenIds) {
         const child = doc.objects[cid];
-        if (child) pushObj(child);
+        if (child) pushObj(child, offsetX + obj.x, offsetY + obj.y);
       }
       return;
     }
-    flat.push(obj);
+    flat.push({
+      ...obj,
+      x: obj.x + offsetX,
+      y: obj.y + offsetY,
+    });
   };
 
   for (const layer of doc.layers) {
@@ -252,7 +346,7 @@ function collectVisibleObjects(
       const obj = doc.objects[oid];
       if (!obj || obj.parentId) continue;
       if (onlySelection && !selectedIds.includes(oid)) continue;
-      pushObj(obj);
+      pushObj(obj, 0, 0);
     }
   }
   return flat;

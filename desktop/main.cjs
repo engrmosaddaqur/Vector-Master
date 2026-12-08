@@ -13,12 +13,17 @@ function createWindow(initialFilePath) {
     frame: false,
     backgroundColor: '#121417',
     title: 'VECTOR MASTER',
+    icon: path.join(__dirname, 'icon.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       nodeIntegration: false,
       contextIsolation: true,
       sandbox: true,
     },
+  });
+
+  mainWindow.on('closed', () => {
+    mainWindow = null;
   });
 
   const devUrl = process.env.VITE_DEV_SERVER_URL;
@@ -32,7 +37,7 @@ function createWindow(initialFilePath) {
     if (initialFilePath && fs.existsSync(initialFilePath)) {
       try {
         const content = fs.readFileSync(initialFilePath, 'utf-8');
-        mainWindow.webContents.send('vm:open-file', content, path.basename(initialFilePath));
+        mainWindow?.webContents.send('vm:open-file', content, path.basename(initialFilePath));
       } catch (err) {
         console.error('Failed to open .vmp file:', err);
       }
@@ -49,15 +54,20 @@ ipcMain.on('vm:maximize', () => {
 ipcMain.on('vm:close', () => mainWindow?.close());
 
 ipcMain.handle('vm:save-vmp', async (_event, defaultName, content) => {
-  if (!mainWindow) return false;
+  if (!mainWindow || typeof content !== 'string') return false;
   const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
     title: 'Save VECTOR MASTER Project',
-    defaultPath: defaultName || 'design.vmp',
+    defaultPath: typeof defaultName === 'string' && defaultName ? defaultName : 'design.vmp',
     filters: [{ name: 'VECTOR MASTER Project', extensions: ['vmp'] }],
   });
   if (canceled || !filePath) return false;
-  fs.writeFileSync(filePath, content, 'utf-8');
-  return true;
+  try {
+    fs.writeFileSync(filePath, content, 'utf-8');
+    return true;
+  } catch (err) {
+    console.error('Failed to write .vmp file:', err);
+    return false;
+  }
 });
 
 app.whenReady().then(() => {
