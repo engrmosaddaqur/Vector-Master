@@ -13,6 +13,7 @@ import {
 import {
   AnchorPoint,
   Artboard,
+  GradientDef,
   Point2D,
   ToolId,
   VectorDocument,
@@ -28,6 +29,8 @@ interface VectorCanvasProps {
   setSelectedIds: (ids: string[]) => void;
   selectedAnchor: { objId: string; pointIndex: number } | null;
   setSelectedAnchor: (anchor: { objId: string; pointIndex: number } | null) => void;
+  selectedAnchors: Array<{ objId: string; pointIndex: number }>;
+  setSelectedAnchors: (anchors: Array<{ objId: string; pointIndex: number }>) => void;
   activeTool: ToolId;
   setActiveTool: (tool: ToolId) => void;
   toolOptions: ToolOptions;
@@ -47,7 +50,7 @@ interface VectorCanvasProps {
   onGroup: () => void;
   onUngroup: () => void;
   onArrange: (dir: 'front' | 'forward' | 'backward' | 'back') => void;
-  onExpandToPaths: () => void;
+  onExpandToPaths: () => void | Promise<void>;
   onSetStatus: (msg: string) => void;
   isTouchLayout: boolean;
 }
@@ -65,10 +68,20 @@ type DragMode =
     }
   | { kind: 'rotate'; center: Point2D; startAngle: number; origRotations: Record<string, number> }
   | { kind: 'marquee'; startWorld: Point2D; currWorld: Point2D }
+  | { kind: 'anchor-marquee'; startWorld: Point2D; currWorld: Point2D }
   | { kind: 'lasso'; points: Point2D[] }
   | { kind: 'draw-shape'; tool: ToolId; startWorld: Point2D; currWorld: Point2D }
   | { kind: 'freehand'; tool: ToolId; points: Point2D[] }
-  | { kind: 'anchor-drag'; objId: string; pointIndex: number; part: 'point' | 'in' | 'out'; origObj: VectorObject }
+  | { kind: 'pen-handle'; index: number; startWorld: Point2D }
+  | {
+      kind: 'anchor-drag';
+      objId: string;
+      pointIndex: number;
+      part: 'point' | 'in' | 'out';
+      startWorld: Point2D;
+      origObjects: Record<string, VectorObject>;
+    }
+  | { kind: 'gradient-gizmo'; gradientId: string; objId: string; handle: 'start' | 'end' | 'center' | 'radius'; origGradient: GradientDef }
   | { kind: 'transform-tool'; tool: ToolId; startWorld: Point2D; origObjects: Record<string, VectorObject> }
   | { kind: 'knife'; startWorld: Point2D; currWorld: Point2D };
 
@@ -79,6 +92,8 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
   setSelectedIds,
   selectedAnchor,
   setSelectedAnchor,
+  selectedAnchors,
+  setSelectedAnchors,
   activeTool,
   setActiveTool,
   toolOptions,
@@ -107,6 +122,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
   const [spacePressed, setSpacePressed] = useState(false);
   const [penPoints, setPenPoints] = useState<AnchorPoint[]>([]);
   const [cursorWorld, setCursorWorld] = useState<Point2D>({ x: 0, y: 0 });
+  const [cursorScreen, setCursorScreen] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [smartGuides, setSmartGuides] = useState<{ xLines: number[]; yLines: number[] }>({ xLines: [], yLines: [] });
   const [editingTextId, setEditingTextId] = useState<string | null>(null);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
@@ -336,9 +352,8 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       return;
     }
 
-    // Pen & Curvature tools
+    // Pen & Curvature tools (click places corner, click-and-drag pulls symmetric Bezier handles)
     if (activeTool === 'pen' || activeTool === 'curvature') {
-      // Close if clicking near first point
       if (penPoints.length >= 3) {
         const first = penPoints[0];
         if (Math.hypot(world.x - first.x, world.y - first.y) < 12 / view.zoom) {
@@ -354,7 +369,9 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         inHandle: activeTool === 'curvature' && penPoints.length > 0 ? { dx: -24, dy: -16 } : undefined,
         outHandle: activeTool === 'curvature' ? { dx: 24, dy: 16 } : undefined,
       };
+      const nextIndex = penPoints.length;
       setPenPoints((prev) => [...prev, newPt]);
+      setDrag({ kind: 'pen-handle', index: nextIndex, startWorld: snapped });
       return;
     }
 
@@ -563,7 +580,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       }
     }
 
-    // Selection / Direct Selection / Group Selection / Free Transform
+    // Direct Selection empty drag rubber-band selects anchors if objects are selected
     if (hit) {
       let nextSelection: string[];
       if (e.shiftKey) {
@@ -584,11 +601,20 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         setDrag({ kind: 'move', startWorld: world, origPositions });
       }
     } else {
-      if (!e.shiftKey) {
-        setSelectedIds([]);
-        setSelectedAnchor(null);
+      if (activeTool === 'direct-select' && selectedObjects.length > 0) {
+        if (!e.shiftKey) {
+          setSelectedAnchor(null);
+          setSelectedAnchors([]);
+        }
+        setDrag({ kind: 'anchor-marquee', startWorld: world, currWorld: world });
+      } else {
+        if (!e.shiftKey) {
+          setSelectedIds([]);
+          setSelectedAnchor(null);
+          setSelectedAnchors([]);
+        }
+        setDrag({ kind: 'marquee', startWorld: world, currWorld: world });
       }
-      setDrag({ kind: 'marquee', startWorld: world, currWorld: world });
     }
   };
 
@@ -618,10 +644,66 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       }
     }
 
+    const rect = containerRef.current?.getBoundingClientRect();
+    if (rect) {
+      setCursorScreen({ x: e.clientX - rect.left, y: e.clientY - rect.top });
+    }
+
     const world = clientToWorld(e.clientX, e.clientY);
     setCursorWorld(world);
 
     if (drag.kind === 'none') return;
+
+    if (drag.kind === 'pen-handle') {
+      const dx = world.x - drag.startWorld.x;
+      const dy = world.y - drag.startWorld.y;
+      if (Math.hypot(dx, dy) > 3 / view.zoom) {
+        setPenPoints((prev) =>
+          prev.map((pt, idx) =>
+            idx === drag.index
+              ? {
+                  ...pt,
+                  pointType: 'symmetric',
+                  outHandle: { dx, dy },
+                  inHandle: { dx: -dx, dy: -dy },
+                }
+              : pt
+          )
+        );
+      }
+      return;
+    }
+
+    if (drag.kind === 'gradient-gizmo') {
+      const obj = doc.objects[drag.objId];
+      if (!obj) return;
+      onMutateSilent((draft) => {
+        const g = draft.gradients[drag.gradientId];
+        if (!g) return;
+        const cx = obj.x + obj.width / 2;
+        const cy = obj.y + obj.height / 2;
+        if (g.type === 'linear') {
+          if (drag.handle === 'end') {
+            const ang = (Math.atan2(world.y - cy, world.x - cx) * 180) / Math.PI;
+            g.angle = Math.round((ang + 360) % 360);
+          } else if (drag.handle === 'start') {
+            const ang = (Math.atan2(cy - world.y, cx - world.x) * 180) / Math.PI;
+            g.angle = Math.round((ang + 360) % 360);
+          }
+        } else {
+          if (drag.handle === 'center') {
+            g.cx = Math.max(0.05, Math.min(0.95, Number(((world.x - obj.x) / Math.max(1, obj.width)).toFixed(2))));
+            g.cy = Math.max(0.05, Math.min(0.95, Number(((world.y - obj.y) / Math.max(1, obj.height)).toFixed(2))));
+          } else if (drag.handle === 'radius') {
+            const gcx = obj.x + (g.cx ?? 0.5) * obj.width;
+            const gcy = obj.y + (g.cy ?? 0.5) * obj.height;
+            const dist = Math.hypot(world.x - gcx, world.y - gcy);
+            g.r = Math.max(0.1, Math.min(1.5, Number((dist / Math.max(1, Math.max(obj.width, obj.height))).toFixed(2))));
+          }
+        }
+      });
+      return;
+    }
 
     if (drag.kind === 'pan') {
       setView((v) => ({
@@ -745,18 +827,45 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     }
 
     if (drag.kind === 'anchor-drag') {
+      const dx = world.x - drag.startWorld.x;
+      const dy = world.y - drag.startWorld.y;
+
       onMutateSilent((draft) => {
+        if (drag.part === 'point') {
+          const targets =
+            selectedAnchors.length > 0 &&
+            selectedAnchors.some((a) => a.objId === drag.objId && a.pointIndex === drag.pointIndex)
+              ? selectedAnchors
+              : [{ objId: drag.objId, pointIndex: drag.pointIndex }];
+
+          // Reset affected objects from origObjects before applying collective delta
+          const touchedObjIds = new Set(targets.map((t) => t.objId));
+          for (const oid of touchedObjIds) {
+            const orig = drag.origObjects[oid];
+            const obj = draft.objects[oid];
+            if (!orig || !obj) continue;
+            const pd = orig.pathData ? structuredClone(orig.pathData) : shapeToPathData(orig);
+            for (const target of targets) {
+              if (target.objId === oid && pd.points[target.pointIndex]) {
+                pd.points[target.pointIndex].x += dx;
+                pd.points[target.pointIndex].y += dy;
+              }
+            }
+            obj.type = 'path';
+            obj.pathData = pd;
+          }
+          return;
+        }
+
+        const orig = drag.origObjects[drag.objId];
         const obj = draft.objects[drag.objId];
-        if (!obj) return;
-        const pd = obj.pathData ? structuredClone(obj.pathData) : shapeToPathData(obj);
+        if (!orig || !obj) return;
+        const pd = orig.pathData ? structuredClone(orig.pathData) : shapeToPathData(orig);
         const pt = pd.points[drag.pointIndex];
         if (!pt) return;
-        const localX = world.x - obj.x;
-        const localY = world.y - obj.y;
-        if (drag.part === 'point') {
-          pt.x = localX;
-          pt.y = localY;
-        } else if (drag.part === 'in') {
+        const localX = world.x - orig.x;
+        const localY = world.y - orig.y;
+        if (drag.part === 'in') {
           pt.inHandle = { dx: localX - pt.x, dy: localY - pt.y };
           if (pt.pointType === 'symmetric') {
             pt.outHandle = { dx: -(localX - pt.x), dy: -(localY - pt.y) };
@@ -795,7 +904,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       return;
     }
 
-    if (drag.kind === 'marquee' || drag.kind === 'draw-shape' || drag.kind === 'knife') {
+    if (drag.kind === 'marquee' || drag.kind === 'anchor-marquee' || drag.kind === 'draw-shape' || drag.kind === 'knife') {
       setDrag({ ...drag, currWorld: { x: snapCoord(world.x), y: snapCoord(world.y) } });
       return;
     }
@@ -828,18 +937,48 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       onPushSnapshot('Rotate Objects');
     } else if (drag.kind === 'transform-tool') {
       onPushSnapshot(`Transform (${drag.tool})`);
+    } else if (drag.kind === 'gradient-gizmo') {
+      onPushSnapshot('Adjust Gradient Gizmo');
+    } else if (drag.kind === 'pen-handle') {
+      setDrag({ kind: 'none' });
+      return;
     } else if (drag.kind === 'anchor-drag') {
       onCommitDoc((draft) => {
-        const obj = draft.objects[drag.objId];
-        if (obj && obj.pathData) {
-          const norm = normalizePathToOrigin(obj.pathData);
-          obj.x += norm.offsetX;
-          obj.y += norm.offsetY;
-          obj.width = norm.width;
-          obj.height = norm.height;
-          obj.pathData = norm.normalized;
+        for (const oid of Object.keys(drag.origObjects)) {
+          const obj = draft.objects[oid];
+          if (obj && obj.pathData) {
+            const norm = normalizePathToOrigin(obj.pathData);
+            obj.x += norm.offsetX;
+            obj.y += norm.offsetY;
+            obj.width = norm.width;
+            obj.height = norm.height;
+            obj.pathData = norm.normalized;
+          }
         }
-      }, 'Edit Anchor Point');
+      }, 'Edit Anchor Point(s)');
+    } else if (drag.kind === 'anchor-marquee') {
+      const minX = Math.min(drag.startWorld.x, drag.currWorld.x);
+      const minY = Math.min(drag.startWorld.y, drag.currWorld.y);
+      const maxX = Math.max(drag.startWorld.x, drag.currWorld.x);
+      const maxY = Math.max(drag.startWorld.y, drag.currWorld.y);
+      if (maxX - minX > 4 || maxY - minY > 4) {
+        const picked: Array<{ objId: string; pointIndex: number }> = [];
+        for (const obj of selectedObjects) {
+          const pd = obj.pathData ?? shapeToPathData(obj);
+          pd.points.forEach((pt, idx) => {
+            const wx = obj.x + pt.x;
+            const wy = obj.y + pt.y;
+            if (wx >= minX && wx <= maxX && wy >= minY && wy <= maxY) {
+              picked.push({ objId: obj.id, pointIndex: idx });
+            }
+          });
+        }
+        setSelectedAnchors(picked);
+        setSelectedAnchor(picked[0] ?? null);
+        onSetStatus(`Selected ${picked.length} anchor point(s)`);
+      } else if (!e.shiftKey) {
+        setSelectedIds([]);
+      }
     } else if (drag.kind === 'marquee') {
       const minX = Math.min(drag.startWorld.x, drag.currWorld.x);
       const minY = Math.min(drag.startWorld.y, drag.currWorld.y);
@@ -1459,7 +1598,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
               />
             ))}
 
-            {/* Pen Tool Live Preview */}
+            {/* Pen Tool Live Preview (with Bezier handle lines) */}
             {penPoints.length > 0 && (
               <g pointerEvents="none">
                 <path
@@ -1470,15 +1609,52 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                   strokeDasharray={`${5 / view.zoom} ${3 / view.zoom}`}
                 />
                 {penPoints.map((pt, idx) => (
-                  <circle
-                    key={pt.id}
-                    cx={pt.x}
-                    cy={pt.y}
-                    r={(idx === 0 ? 5.5 : 4) / view.zoom}
-                    fill={idx === 0 ? '#38BDF8' : '#FFFFFF'}
-                    stroke="#0F172A"
-                    strokeWidth={1.5 / view.zoom}
-                  />
+                  <g key={pt.id}>
+                    {pt.inHandle && (
+                      <>
+                        <line
+                          x1={pt.x}
+                          y1={pt.y}
+                          x2={pt.x + pt.inHandle.dx}
+                          y2={pt.y + pt.inHandle.dy}
+                          stroke="#38BDF8"
+                          strokeWidth={1.1 / view.zoom}
+                        />
+                        <circle
+                          cx={pt.x + pt.inHandle.dx}
+                          cy={pt.y + pt.inHandle.dy}
+                          r={3.5 / view.zoom}
+                          fill="#38BDF8"
+                        />
+                      </>
+                    )}
+                    {pt.outHandle && (
+                      <>
+                        <line
+                          x1={pt.x}
+                          y1={pt.y}
+                          x2={pt.x + pt.outHandle.dx}
+                          y2={pt.y + pt.outHandle.dy}
+                          stroke="#38BDF8"
+                          strokeWidth={1.1 / view.zoom}
+                        />
+                        <circle
+                          cx={pt.x + pt.outHandle.dx}
+                          cy={pt.y + pt.outHandle.dy}
+                          r={3.5 / view.zoom}
+                          fill="#38BDF8"
+                        />
+                      </>
+                    )}
+                    <circle
+                      cx={pt.x}
+                      cy={pt.y}
+                      r={(idx === 0 ? 5.5 : 4) / view.zoom}
+                      fill={idx === 0 ? '#38BDF8' : '#FFFFFF'}
+                      stroke="#0F172A"
+                      strokeWidth={1.5 / view.zoom}
+                    />
+                  </g>
                 ))}
               </g>
             )}
@@ -1508,14 +1684,14 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
               />
             )}
 
-            {drag.kind === 'marquee' && (
+            {(drag.kind === 'marquee' || drag.kind === 'anchor-marquee') && (
               <rect
                 x={Math.min(drag.startWorld.x, drag.currWorld.x)}
                 y={Math.min(drag.startWorld.y, drag.currWorld.y)}
                 width={Math.abs(drag.currWorld.x - drag.startWorld.x)}
                 height={Math.abs(drag.currWorld.y - drag.startWorld.y)}
-                fill="rgba(56, 189, 248, 0.12)"
-                stroke="#38BDF8"
+                fill={drag.kind === 'anchor-marquee' ? 'rgba(16, 185, 129, 0.12)' : 'rgba(56, 189, 248, 0.12)'}
+                stroke={drag.kind === 'anchor-marquee' ? '#10B981' : '#38BDF8'}
                 strokeWidth={1.2 / view.zoom}
                 pointerEvents="none"
               />
@@ -1656,7 +1832,17 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                     {pd.points.map((pt, idx) => {
                       const wx = obj.x + pt.x;
                       const wy = obj.y + pt.y;
-                      const isSel = selectedAnchor?.objId === obj.id && selectedAnchor?.pointIndex === idx;
+                      const isSel =
+                        (selectedAnchor?.objId === obj.id && selectedAnchor?.pointIndex === idx) ||
+                        selectedAnchors.some((a) => a.objId === obj.id && a.pointIndex === idx);
+                      const buildOrigMap = () => {
+                        const origMap: Record<string, VectorObject> = {};
+                        selectedObjects.forEach((so) => {
+                          origMap[so.id] = structuredClone(so);
+                        });
+                        origMap[obj.id] = structuredClone(obj);
+                        return origMap;
+                      };
                       return (
                         <g key={pt.id}>
                           {pt.inHandle && (
@@ -1679,7 +1865,14 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                                 style={{ cursor: 'pointer' }}
                                 onPointerDown={(e) => {
                                   e.stopPropagation();
-                                  setDrag({ kind: 'anchor-drag', objId: obj.id, pointIndex: idx, part: 'in', origObj: structuredClone(obj) });
+                                  setDrag({
+                                    kind: 'anchor-drag',
+                                    objId: obj.id,
+                                    pointIndex: idx,
+                                    part: 'in',
+                                    startWorld: clientToWorld(e.clientX, e.clientY),
+                                    origObjects: buildOrigMap(),
+                                  });
                                 }}
                               />
                             </>
@@ -1704,7 +1897,14 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                                 style={{ cursor: 'pointer' }}
                                 onPointerDown={(e) => {
                                   e.stopPropagation();
-                                  setDrag({ kind: 'anchor-drag', objId: obj.id, pointIndex: idx, part: 'out', origObj: structuredClone(obj) });
+                                  setDrag({
+                                    kind: 'anchor-drag',
+                                    objId: obj.id,
+                                    pointIndex: idx,
+                                    part: 'out',
+                                    startWorld: clientToWorld(e.clientX, e.clientY),
+                                    origObjects: buildOrigMap(),
+                                  });
                                 }}
                               />
                             </>
@@ -1720,7 +1920,21 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                             style={{ cursor: 'pointer' }}
                             onPointerDown={(e) => {
                               e.stopPropagation();
-                              setSelectedAnchor({ objId: obj.id, pointIndex: idx });
+                              const clicked = { objId: obj.id, pointIndex: idx };
+                              if (e.shiftKey) {
+                                const exists = selectedAnchors.some((a) => a.objId === obj.id && a.pointIndex === idx);
+                                const next = exists
+                                  ? selectedAnchors.filter((a) => !(a.objId === obj.id && a.pointIndex === idx))
+                                  : [...selectedAnchors, clicked];
+                                setSelectedAnchors(next);
+                                setSelectedAnchor(next[0] ?? null);
+                              } else {
+                                if (!selectedAnchors.some((a) => a.objId === obj.id && a.pointIndex === idx)) {
+                                  setSelectedAnchors([clicked]);
+                                }
+                                setSelectedAnchor(clicked);
+                              }
+
                               if (activeTool === 'delete-anchor') {
                                 onModifyAnchor('delete', obj.id, idx);
                                 return;
@@ -1729,7 +1943,14 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                                 onModifyAnchor('convert', obj.id, idx);
                                 return;
                               }
-                              setDrag({ kind: 'anchor-drag', objId: obj.id, pointIndex: idx, part: 'point', origObj: structuredClone(obj) });
+                              setDrag({
+                                kind: 'anchor-drag',
+                                objId: obj.id,
+                                pointIndex: idx,
+                                part: 'point',
+                                startWorld: clientToWorld(e.clientX, e.clientY),
+                                origObjects: buildOrigMap(),
+                              });
                             }}
                           />
                         </g>
@@ -1738,9 +1959,154 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                   </g>
                 );
               })}
+
+            {/* Interactive On-Canvas Gradient Gizmo */}
+            {(activeTool === 'gradient' || activeTool === 'mesh') &&
+              selectedObjects[0] &&
+              selectedObjects[0].fill.type === 'gradient' &&
+              selectedObjects[0].fill.gradientId &&
+              doc.gradients[selectedObjects[0].fill.gradientId] &&
+              (() => {
+                const obj = selectedObjects[0];
+                const grad = doc.gradients[obj.fill.gradientId!];
+                const handleR = (isTouchLayout ? 9 : 6) / view.zoom;
+                if (grad.type === 'radial') {
+                  const gcx = obj.x + (grad.cx ?? 0.5) * obj.width;
+                  const gcy = obj.y + (grad.cy ?? 0.5) * obj.height;
+                  const radPx = (grad.r ?? 0.65) * Math.max(obj.width, obj.height);
+                  return (
+                    <g>
+                      <circle
+                        cx={gcx}
+                        cy={gcy}
+                        r={radPx}
+                        fill="none"
+                        stroke="#F59E0B"
+                        strokeWidth={1.2 / view.zoom}
+                        strokeDasharray={`${5 / view.zoom} ${3 / view.zoom}`}
+                        pointerEvents="none"
+                      />
+                      <line x1={gcx} y1={gcy} x2={gcx + radPx} y2={gcy} stroke="#F59E0B" strokeWidth={1.5 / view.zoom} pointerEvents="none" />
+                      <circle
+                        cx={gcx}
+                        cy={gcy}
+                        r={handleR}
+                        fill="#FFFFFF"
+                        stroke="#F59E0B"
+                        strokeWidth={2 / view.zoom}
+                        style={{ cursor: 'move' }}
+                        onPointerDown={(e) => {
+                          e.stopPropagation();
+                          setDrag({
+                            kind: 'gradient-gizmo',
+                            gradientId: grad.id,
+                            objId: obj.id,
+                            handle: 'center',
+                            origGradient: structuredClone(grad),
+                          });
+                        }}
+                      />
+                      <circle
+                        cx={gcx + radPx}
+                        cy={gcy}
+                        r={handleR}
+                        fill="#F59E0B"
+                        stroke="#FFFFFF"
+                        strokeWidth={2 / view.zoom}
+                        style={{ cursor: 'ew-resize' }}
+                        onPointerDown={(e) => {
+                          e.stopPropagation();
+                          setDrag({
+                            kind: 'gradient-gizmo',
+                            gradientId: grad.id,
+                            objId: obj.id,
+                            handle: 'radius',
+                            origGradient: structuredClone(grad),
+                          });
+                        }}
+                      />
+                    </g>
+                  );
+                }
+
+                const rad = ((grad.angle ?? 0) * Math.PI) / 180;
+                const cx = obj.x + obj.width / 2;
+                const cy = obj.y + obj.height / 2;
+                const halfSpan = Math.max(obj.width, obj.height) * 0.45;
+                const x1 = cx - Math.cos(rad) * halfSpan;
+                const y1 = cy - Math.sin(rad) * halfSpan;
+                const x2 = cx + Math.cos(rad) * halfSpan;
+                const y2 = cy + Math.sin(rad) * halfSpan;
+                return (
+                  <g>
+                    <line x1={x1} y1={y1} x2={x2} y2={y2} stroke="#F59E0B" strokeWidth={2 / view.zoom} pointerEvents="none" />
+                    <circle
+                      cx={x1}
+                      cy={y1}
+                      r={handleR}
+                      fill="#FFFFFF"
+                      stroke="#F59E0B"
+                      strokeWidth={2 / view.zoom}
+                      style={{ cursor: 'grab' }}
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        setDrag({
+                          kind: 'gradient-gizmo',
+                          gradientId: grad.id,
+                          objId: obj.id,
+                          handle: 'start',
+                          origGradient: structuredClone(grad),
+                        });
+                      }}
+                    />
+                    <circle
+                      cx={x2}
+                      cy={y2}
+                      r={handleR}
+                      fill="#F59E0B"
+                      stroke="#FFFFFF"
+                      strokeWidth={2 / view.zoom}
+                      style={{ cursor: 'grab' }}
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        setDrag({
+                          kind: 'gradient-gizmo',
+                          gradientId: grad.id,
+                          objId: obj.id,
+                          handle: 'end',
+                          origGradient: structuredClone(grad),
+                        });
+                      }}
+                    />
+                  </g>
+                );
+              })()}
           </svg>
         </div>
       </div>
+
+      {/* Live Transform HUD near Cursor */}
+      {(drag.kind === 'resize' || drag.kind === 'rotate' || drag.kind === 'transform-tool' || drag.kind === 'draw-shape') && (
+        <div
+          className="absolute z-40 pointer-events-none px-2 py-1 rounded bg-slate-950/90 border border-sky-500/40 text-[11px] font-mono-tabular text-sky-300 shadow-lg whitespace-nowrap"
+          style={{
+            left: Math.max(8, cursorScreen.x + 16),
+            top: Math.max(8, cursorScreen.y + 18),
+          }}
+        >
+          {drag.kind === 'resize' && selectionBounds && `W: ${Math.round(selectionBounds.width)}  H: ${Math.round(selectionBounds.height)} px`}
+          {drag.kind === 'rotate' && selectedObjects[0] && `Angle: ${selectedObjects[0].rotation || 0}°`}
+          {drag.kind === 'transform-tool' &&
+            selectedObjects[0] &&
+            (drag.tool === 'rotate'
+              ? `Angle: ${selectedObjects[0].rotation || 0}°`
+              : drag.tool === 'scale'
+                ? `W: ${Math.round(selectedObjects[0].width)}  H: ${Math.round(selectedObjects[0].height)} px`
+                : `Skew: ${selectedObjects[0].skewX || 0}° / ${selectedObjects[0].skewY || 0}°`)}
+          {drag.kind === 'draw-shape' &&
+            `W: ${Math.round(Math.abs(drag.currWorld.x - drag.startWorld.x))}  H: ${Math.round(Math.abs(drag.currWorld.y - drag.startWorld.y))}`}
+        </div>
+      )}
 
       {/* Pen Tool Floating Finish Pill when drawing */}
       {penPoints.length > 0 && (

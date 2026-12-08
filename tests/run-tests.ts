@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   cmykToHex,
   hexToCmyk,
@@ -11,10 +13,13 @@ import {
 import {
   computeAlignedPositions,
   computeDistributedPositions,
+  createDefaultFill,
+  createDefaultStroke,
   createNewDocument,
   createVectorObject,
   getSelectionBounds,
 } from '../src/engine/documentFactory';
+import { convertTextObjectToGlyphOutlines } from '../src/engine/fontOutlineEngine';
 import {
   addAnchorAtSegment,
   deleteAnchorAt,
@@ -25,22 +30,91 @@ import {
   toggleAnchorPointType,
 } from '../src/engine/pathEngine';
 import { runPathfinderOperation } from '../src/engine/booleanOps';
-import { serializeArtboardToSvg, serializeDocumentToDxf } from '../src/export/exportEngine';
-import { importDxfToObjects, sanitizeSvgMarkup, validateVmpProject } from '../src/import/fileImporter';
+import {
+  buildNativePdfBytes,
+  canExportNativePdfVectors,
+  serializeArtboardToSvg,
+  serializeDocumentToDxf,
+} from '../src/export/exportEngine';
+import {
+  importDxfToObjects,
+  importSvgPackage,
+  sanitizeSvgMarkup,
+  validateVmpProject,
+} from '../src/import/fileImporter';
 import { DESIGN_TEMPLATES } from '../src/presets/templatesData';
 
 let passed = 0;
+const queue: Array<{ name: string; fn: () => void | Promise<void> }> = [];
 
-function test(name: string, fn: () => void) {
-  try {
-    fn();
-    passed += 1;
-    console.log(`PASS  ${name}`);
-  } catch (err) {
-    console.error(`FAIL  ${name}`);
-    console.error(err);
-    process.exitCode = 1;
+function test(name: string, fn: () => void | Promise<void>) {
+  queue.push({ name, fn });
+}
+
+// Lightweight XML DOMParser shim so SVG DOM import tests run cleanly in Node
+function installNodeSvgDomShim() {
+  if (typeof globalThis.DOMParser !== 'undefined') return;
+  class MiniEl {
+    tagName: string;
+    attrs: Record<string, string>;
+    children: MiniEl[] = [];
+    textContent = '';
+    constructor(tagName: string, attrs: Record<string, string> = {}) {
+      this.tagName = tagName;
+      this.attrs = attrs;
+    }
+    getAttribute(k: string): string | null {
+      return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null;
+    }
+    querySelector(sel: string): MiniEl | null {
+      return this.querySelectorAll(sel)[0] ?? null;
+    }
+    querySelectorAll(sel: string): MiniEl[] {
+      const tags = sel.split(',').map((s) => s.trim().toLowerCase());
+      const out: MiniEl[] = [];
+      const walk = (n: MiniEl) => {
+        if (tags.includes(n.tagName.toLowerCase())) out.push(n);
+        n.children.forEach(walk);
+      };
+      walk(this);
+      return out;
+    }
   }
+  (globalThis as unknown as { DOMParser: unknown }).DOMParser = class {
+    parseFromString(xml: string) {
+      const root = new MiniEl('document');
+      const stack: MiniEl[] = [root];
+      const tokenRe = /<(\/?)([a-zA-Z0-9:_-]+)([^>]*?)(\/?)>|([^<]+)/g;
+      let m: RegExpExecArray | null;
+      while ((m = tokenRe.exec(xml)) !== null) {
+        if (m[5]) {
+          const top = stack[stack.length - 1];
+          if (top) top.textContent += m[5];
+          continue;
+        }
+        const closing = m[1] === '/';
+        const tag = m[2];
+        const attrRaw = m[3] || '';
+        const selfClose = m[4] === '/';
+        if (closing) {
+          if (stack.length > 1) stack.pop();
+        } else {
+          const attrs: Record<string, string> = {};
+          const attrRe = /([a-zA-Z0-9:_-]+)\s*=\s*"([^"]*)"/g;
+          let am: RegExpExecArray | null;
+          while ((am = attrRe.exec(attrRaw)) !== null) {
+            attrs[am[1]] = am[2];
+          }
+          const el = new MiniEl(tag, attrs);
+          stack[stack.length - 1].children.push(el);
+          if (!selfClose) stack.push(el);
+        }
+      }
+      return {
+        querySelector: (sel: string) => root.querySelector(sel),
+      };
+    }
+  };
 }
 
 test('Document creation and .vmp schema validation', () => {
@@ -116,7 +190,7 @@ test('Alignment and Distribution geometry', () => {
   assert.ok(dist[b.id].x > dist[a.id].x && dist[c.id].x > dist[b.id].x);
 });
 
-test('Pathfinder Boolean Operations (Unite, Minus Front, Intersect, Exclude, Divide)', () => {
+test('Pathfinder Boolean Operations + Curve Fitting & Hollow Compound Holes', () => {
   const r1 = createVectorObject('rect', 'l1', { x: 100, y: 100, width: 120, height: 120 });
   const r2 = createVectorObject('rect', 'l1', { x: 160, y: 140, width: 120, height: 120 });
 
@@ -133,6 +207,93 @@ test('Pathfinder Boolean Operations (Unite, Minus Front, Intersect, Exclude, Div
 
   const divided = runPathfinderOperation([r1, r2], 'divide');
   assert.equal(divided.length, 3);
+
+  // Inner circle subtracted from outer rect must produce a hollow compound path with Bezier handles
+  const outer = createVectorObject('rect', 'l1', { x: 50, y: 50, width: 200, height: 200 });
+  const innerCircle = createVectorObject('ellipse', 'l1', { x: 110, y: 110, width: 80, height: 80 });
+  const donut = runPathfinderOperation([outer, innerCircle], 'minus-front');
+  assert.equal(donut.length, 1);
+  assert.equal(donut[0].isCompoundPath, true);
+  assert.equal(donut[0].compoundPaths?.length, 2);
+  const holeHasCurves = donut[0].compoundPaths![1].points.some((p) => Boolean(p.inHandle || p.outHandle));
+  assert.equal(holeHasCurves, true);
+});
+
+test('Real OpenType Glyph Outlining (English & Bangla)', async () => {
+  const engText = createVectorObject('text', 'l1', {
+    x: 40,
+    y: 40,
+    width: 300,
+    height: 60,
+    text: 'VECTOR',
+    fontFamily: 'Plus Jakarta Sans',
+    fontSize: 48,
+    fontWeight: 700,
+  });
+  const engOutlines = await convertTextObjectToGlyphOutlines(engText);
+  assert.ok(engOutlines.compoundPaths.length >= 6, 'Should produce contours for all letters including holes');
+  assert.ok(engOutlines.width > 50 && engOutlines.height > 20);
+
+  const bnText = createVectorObject('text', 'l1', {
+    x: 40,
+    y: 120,
+    width: 300,
+    height: 60,
+    text: 'বাংলা',
+    fontFamily: 'Noto Sans Bengali',
+    fontSize: 48,
+    fontWeight: 400,
+  });
+  const bnOutlines = await convertTextObjectToGlyphOutlines(bnText);
+  assert.ok(bnOutlines.compoundPaths.length >= 2, 'Should produce real Bangla glyph contours');
+  assert.ok(bnOutlines.compoundPaths.some((sp) => sp.points.some((p) => Boolean(p.outHandle || p.inHandle))));
+});
+
+test('SVG <g> Group Preservation, <defs> Gradients & Inline CSS Parsing', () => {
+  installNodeSvgDomShim();
+  const svg = `<svg viewBox="0 0 400 300">
+    <defs>
+      <linearGradient id="sky" x1="0" y1="0" x2="100" y2="100">
+        <stop offset="0%" stop-color="#38BDF8" />
+        <stop offset="100%" stop-color="#6366F1" />
+      </linearGradient>
+    </defs>
+    <g id="BadgeGroup" transform="translate(20, 30)">
+      <rect id="Bg" x="0" y="0" width="120" height="80" style="fill: url(#sky); stroke: #0F172A; stroke-width: 2" />
+      <circle cx="60" cy="40" r="20" fill="#FFFFFF" />
+    </g>
+  </svg>`;
+
+  const pkg = importSvgPackage(svg, 'lyr_1');
+  assert.ok(Object.keys(pkg.gradients).length === 1);
+  const grp = pkg.objects.find((o) => o.type === 'group');
+  assert.ok(grp, 'Expected real group object from <g>');
+  assert.equal(grp!.childrenIds?.length, 2);
+  const rect = pkg.objects.find((o) => o.type === 'rect');
+  assert.equal(rect?.x, 20);
+  assert.equal(rect?.y, 30);
+  assert.equal(rect?.fill.type, 'gradient');
+  assert.equal(rect?.stroke.width, 2);
+});
+
+test('Native Vector PDF Export & Compound SVG Serialization', () => {
+  const doc = createNewDocument({ name: 'Vector PDF', width: 600, height: 400, starterContent: false });
+  const rect = createVectorObject('rect', doc.layers[0].id, {
+    x: 40,
+    y: 40,
+    width: 180,
+    height: 120,
+    fill: createDefaultFill({ color: '#0EA5E9' }),
+    stroke: createDefaultStroke({ color: '#0F172A', width: 2 }),
+  });
+  doc.objects[rect.id] = rect;
+  doc.layers[0].objectIds.push(rect.id);
+
+  assert.equal(canExportNativePdfVectors(doc, [], false), true);
+  const pdfBytes = buildNativePdfBytes(doc, [], false);
+  const pdfHeader = Buffer.from(pdfBytes.slice(0, 8)).toString('ascii');
+  assert.ok(pdfHeader.startsWith('%PDF-'), 'Native PDF output should start with %PDF-');
+  assert.ok(pdfBytes.length > 500);
 });
 
 test('Ready-made Templates build valid editable documents', () => {
@@ -143,7 +304,7 @@ test('Ready-made Templates build valid editable documents', () => {
   }
 });
 
-test('SVG Sanitizer, SVG Export, and DXF Round-Trip', () => {
+test('SVG Sanitizer, SVG Export, DXF Round-Trip, and Generated Native Icons', () => {
   const dirty = '<svg><script>alert(1)</script><rect x="10" y="10" width="50" height="50" onclick="evil()"/></svg>';
   const clean = sanitizeSvgMarkup(dirty);
   assert.equal(clean.includes('<script'), false);
@@ -160,6 +321,25 @@ test('SVG Sanitizer, SVG Export, and DXF Round-Trip', () => {
   const imported = importDxfToObjects(sampleDxf, 'l1');
   assert.equal(imported.length, 1);
   assert.equal(imported[0].width, 100);
+
+  const icoPath = path.resolve(process.cwd(), 'desktop/icon.ico');
+  assert.ok(fs.existsSync(icoPath), 'Windows desktop/icon.ico must exist');
+  assert.ok(fs.statSync(icoPath).size > 1000, 'desktop/icon.ico must contain valid multi-res data');
 });
 
-console.log(`\nTotal passed: ${passed}`);
+async function runAll() {
+  for (const t of queue) {
+    try {
+      await t.fn();
+      passed += 1;
+      console.log(`PASS  ${t.name}`);
+    } catch (err) {
+      console.error(`FAIL  ${t.name}`);
+      console.error(err);
+      process.exitCode = 1;
+    }
+  }
+  console.log(`\nTotal passed: ${passed}/${queue.length}`);
+}
+
+runAll();

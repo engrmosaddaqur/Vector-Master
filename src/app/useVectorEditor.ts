@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PathfinderOp, runPathfinderOperation } from '../engine/booleanOps';
+import { convertTextObjectToGlyphOutlines } from '../engine/fontOutlineEngine';
 import {
   AlignMode,
   DistributeMode,
@@ -71,6 +72,7 @@ export function useVectorEditor() {
 
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [selectedAnchor, setSelectedAnchor] = useState<{ objId: string; pointIndex: number } | null>(null);
+  const [selectedAnchors, setSelectedAnchors] = useState<Array<{ objId: string; pointIndex: number }>>([]);
   const [clipboard, setClipboard] = useState<VectorObject[]>([]);
 
   const [activeTool, setActiveTool] = useState<ToolId>('select');
@@ -503,21 +505,47 @@ export function useVectorEditor() {
     [commitDoc, selectedIds]
   );
 
-  const expandSelectedToPaths = useCallback(() => {
+  const expandSelectedToPaths = useCallback(async () => {
     if (selectedIds.length === 0) return;
+
+    // Pre-compute OpenType glyph outlines for any selected text objects
+    const textOutlineResults = new Map<string, Awaited<ReturnType<typeof convertTextObjectToGlyphOutlines>>>();
+    for (const id of selectedIds) {
+      const obj = doc.objects[id];
+      if (obj && obj.type === 'text') {
+        try {
+          const res = await convertTextObjectToGlyphOutlines(obj);
+          textOutlineResults.set(id, res);
+        } catch {
+          // Fallback handled below if font fails
+        }
+      }
+    }
+
     commitDoc((draft) => {
       for (const id of selectedIds) {
         const obj = draft.objects[id];
         if (!obj) continue;
         if (obj.type === 'text') {
-          // Convert text bounds into a crisp vector path box outline representation
           const textBox = obj.text || 'TEXT';
-          const w = Math.max(40, obj.width);
-          const h = Math.max(24, obj.height);
-          const pd = shapeToPathData({ ...obj, type: 'rect', width: w, height: h, rx: 4, ry: 4 });
-          obj.type = 'path';
-          obj.name = `${textBox.slice(0, 14)} (Outlined)`;
-          obj.pathData = pd;
+          const outline = textOutlineResults.get(id);
+          if (outline) {
+            obj.type = 'path';
+            obj.name = `${textBox.slice(0, 14)} (Outlines)`;
+            obj.x = outline.x;
+            obj.y = outline.y;
+            obj.width = outline.width;
+            obj.height = outline.height;
+            obj.pathData = outline.pathData;
+            obj.compoundPaths = outline.compoundPaths;
+            obj.isCompoundPath = outline.compoundPaths.length > 1;
+          } else {
+            const w = Math.max(40, obj.width);
+            const h = Math.max(24, obj.height);
+            obj.type = 'path';
+            obj.name = `${textBox.slice(0, 14)} (Outlined)`;
+            obj.pathData = shapeToPathData({ ...obj, type: 'rect', width: w, height: h, rx: 4, ry: 4 });
+          }
           continue;
         }
         if (obj.type === 'rect' || obj.type === 'ellipse' || obj.type === 'polygon' || obj.type === 'star' || obj.type === 'line') {
@@ -527,7 +555,8 @@ export function useVectorEditor() {
         }
       }
     }, 'Expand to Paths');
-  }, [commitDoc, selectedIds]);
+    setStatusMessage('Expanded selection to editable Bezier vector paths');
+  }, [commitDoc, doc.objects, selectedIds]);
 
   const applyPathfinder = useCallback(
     (op: PathfinderOp) => {
@@ -557,6 +586,8 @@ export function useVectorEditor() {
             width: piece.width,
             height: piece.height,
             pathData: piece.pathData,
+            compoundPaths: piece.compoundPaths,
+            isCompoundPath: piece.isCompoundPath,
             fill: piece.outlineOnly ? createDefaultFill({ type: 'none' }) : structuredClone(piece.sourceStyleObj.fill),
             stroke: piece.outlineOnly
               ? createDefaultStroke({ color: piece.sourceStyleObj.fill.color || '#0F172A', width: 2 })
@@ -950,6 +981,8 @@ export function useVectorEditor() {
     selectedObjects,
     selectedAnchor,
     setSelectedAnchor,
+    selectedAnchors,
+    setSelectedAnchors,
     activeTool,
     setActiveTool,
     toolOptions,

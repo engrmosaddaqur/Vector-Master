@@ -13,7 +13,8 @@ import { PanelId, ToolId } from './engine/types';
 import { exportDocument } from './export/exportEngine';
 import {
   importDxfToObjects,
-  importSvgToObjects,
+  importPdfToObjects,
+  importSvgPackage,
   readImageFileAsVectorObject,
   validateVmpProject,
 } from './import/fileImporter';
@@ -521,13 +522,21 @@ export default function App() {
         const parsed = validateVmpProject(await file.text());
         editor.replaceDocument(parsed, `Import ${file.name}`);
       } else if (ext === 'svg') {
-        const objs = importSvgToObjects(await file.text(), layer.id);
-        if (objs.length === 0) {
+        const pkg = importSvgPackage(await file.text(), layer.id);
+        if (pkg.objects.length === 0) {
           editor.setStatusMessage('No vector elements found in SVG.');
           return;
         }
-        editor.addObjects(objs, true, `Import SVG (${objs.length} items)`);
-        editor.setStatusMessage(`Imported ${objs.length} editable SVG element(s)`);
+        if (Object.keys(pkg.gradients).length > 0) {
+          editor.commitDoc((draft) => {
+            Object.assign(draft.gradients, pkg.gradients);
+          }, 'Import SVG Gradients');
+        }
+        editor.addObjects(pkg.objects, true, `Import SVG (${pkg.rootIds.length} root item(s))`);
+        if (pkg.rootIds.length > 0) {
+          editor.setSelectedIds(pkg.rootIds);
+        }
+        editor.setStatusMessage(`Imported ${pkg.objects.length} editable SVG element(s)`);
       } else if (ext === 'dxf') {
         const objs = importDxfToObjects(await file.text(), layer.id);
         editor.addObjects(objs, true, `Import DXF (${objs.length} items)`);
@@ -535,8 +544,14 @@ export default function App() {
         const imgObj = await readImageFileAsVectorObject(file, layer.id);
         editor.addObjects([imgObj], true, `Import Image: ${file.name}`);
       } else if (ext === 'pdf') {
-        // Basic PDF stream SVG/text notice or raster fallback
-        editor.setStatusMessage('PDF imported as reference layer. For full editable vector import, SVG or DXF is recommended.');
+        editor.setStatusMessage('Extracting editable vector paths from PDF...');
+        const pdfObjs = await importPdfToObjects(await file.arrayBuffer(), layer.id);
+        if (pdfObjs.length === 0) {
+          editor.setStatusMessage('No vector paths detected in this PDF.');
+          return;
+        }
+        editor.addObjects(pdfObjs, true, `Import PDF (${pdfObjs.length} paths)`);
+        editor.setStatusMessage(`Imported ${pdfObjs.length} editable vector path(s) from PDF`);
       } else {
         editor.setStatusMessage(`Unsupported file format: .${ext}`);
       }
@@ -553,6 +568,8 @@ export default function App() {
       setSelectedIds={editor.setSelectedIds}
       selectedAnchor={editor.selectedAnchor}
       setSelectedAnchor={editor.setSelectedAnchor}
+      selectedAnchors={editor.selectedAnchors}
+      setSelectedAnchors={editor.setSelectedAnchors}
       activeTool={editor.activeTool}
       setActiveTool={editor.setActiveTool}
       toolOptions={editor.toolOptions}

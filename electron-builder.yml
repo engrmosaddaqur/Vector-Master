@@ -8,6 +8,7 @@ files:
   - desktop/**/*
   - package.json
 win:
+  icon: desktop/icon.ico
   target:
     - target: nsis
       arch:
@@ -17,6 +18,8 @@ win:
         - x64
 nsis:
   artifactName: VECTOR-MASTER-Setup.exe
+  installerIcon: desktop/icon.ico
+  uninstallerIcon: desktop/icon.ico
   oneClick: false
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true

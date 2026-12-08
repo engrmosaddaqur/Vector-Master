@@ -1,6 +1,7 @@
 import { jsPDF } from 'jspdf';
+import { hexToRgb } from '../engine/colorEngine';
 import { pathDataToSvgD, samplePathToPolyline, shapeToPathData } from '../engine/pathEngine';
-import { Artboard, GradientDef, VectorDocument, VectorObject } from '../engine/types';
+import { Artboard, GradientDef, PathData, VectorDocument, VectorObject } from '../engine/types';
 
 export interface ExportOptions {
   format: 'svg' | 'png' | 'jpg' | 'webp' | 'pdf' | 'dxf' | 'vmp';
@@ -86,9 +87,12 @@ function renderObjectToSvg(obj: VectorObject, doc: VectorDocument): string {
   }
 
   if (obj.type === 'polygon' || obj.type === 'star' || obj.type === 'path' || obj.type === 'line') {
-    const pd = shapeToPathData(obj);
-    const d = pathDataToSvgD(pd);
-    return `<path d="${d}" fill="${fillVal}" ${strokeAttrs} ${common} />`;
+    const d =
+      obj.isCompoundPath && obj.compoundPaths?.length
+        ? obj.compoundPaths.map(pathDataToSvgD).join(' ')
+        : pathDataToSvgD(shapeToPathData(obj));
+    const fillRuleAttr = obj.isCompoundPath ? 'fill-rule="evenodd"' : '';
+    return `<path d="${d}" ${fillRuleAttr} fill="${fillVal}" ${strokeAttrs} ${common} />`;
   }
 
   if (obj.type === 'image' && obj.src) {
@@ -224,6 +228,154 @@ async function svgToRasterDataUrl(
   });
 }
 
+function collectVisibleObjects(
+  doc: VectorDocument,
+  selectedIds: string[],
+  onlySelection: boolean
+): VectorObject[] {
+  const flat: VectorObject[] = [];
+  const pushObj = (obj: VectorObject) => {
+    if (!obj.visible) return;
+    if (obj.type === 'group' && obj.childrenIds) {
+      for (const cid of obj.childrenIds) {
+        const child = doc.objects[cid];
+        if (child) pushObj(child);
+      }
+      return;
+    }
+    flat.push(obj);
+  };
+
+  for (const layer of doc.layers) {
+    if (!layer.visible) continue;
+    for (const oid of layer.objectIds) {
+      const obj = doc.objects[oid];
+      if (!obj || obj.parentId) continue;
+      if (onlySelection && !selectedIds.includes(oid)) continue;
+      pushObj(obj);
+    }
+  }
+  return flat;
+}
+
+export function canExportNativePdfVectors(
+  doc: VectorDocument,
+  selectedIds: string[],
+  onlySelection = false
+): boolean {
+  const items = collectVisibleObjects(doc, selectedIds, onlySelection);
+  for (const obj of items) {
+    if (obj.type === 'image') return false;
+    if (obj.fill.type === 'gradient' || obj.stroke.type === 'gradient') return false;
+    if (obj.effects.dropShadow?.enabled || obj.effects.blur?.enabled) return false;
+    if (obj.opacity < 1 || obj.rotation) return false;
+    if (obj.type === 'text') {
+      if (obj.verticalText || obj.textOnPathData) return false;
+      // Non-ASCII (e.g. Bangla) requires embedded font or path outlines
+      if (/[^\x20-\x7E\n\r]/.test(obj.text || '')) return false;
+    }
+  }
+  return true;
+}
+
+function drawSubpathsToPdf(pdf: jsPDF, subpaths: PathData[], offsetX: number, offsetY: number, styleMode: 'F' | 'S' | 'DF') {
+  for (const pd of subpaths) {
+    if (pd.points.length < 2) continue;
+    const p0 = pd.points[0];
+    pdf.moveTo(offsetX + p0.x, offsetY + p0.y);
+    const segCount = pd.closed ? pd.points.length : pd.points.length - 1;
+    for (let i = 0; i < segCount; i++) {
+      const curr = pd.points[i];
+      const next = pd.points[(i + 1) % pd.points.length];
+      if (curr.outHandle || next.inHandle) {
+        const cx1 = offsetX + curr.x + (curr.outHandle?.dx ?? 0);
+        const cy1 = offsetY + curr.y + (curr.outHandle?.dy ?? 0);
+        const cx2 = offsetX + next.x + (next.inHandle?.dx ?? 0);
+        const cy2 = offsetY + next.y + (next.inHandle?.dy ?? 0);
+        pdf.curveTo(cx1, cy1, cx2, cy2, offsetX + next.x, offsetY + next.y);
+      } else {
+        pdf.lineTo(offsetX + next.x, offsetY + next.y);
+      }
+    }
+    if (pd.closed) pdf.close();
+  }
+  if (styleMode === 'DF') pdf.fillStrokeEvenOdd();
+  else if (styleMode === 'F') pdf.fillEvenOdd();
+  else pdf.stroke();
+}
+
+export function renderArtboardNativePdf(
+  pdf: jsPDF,
+  doc: VectorDocument,
+  artboard: Artboard,
+  selectedIds: string[],
+  onlySelection: boolean,
+  bgColor: string
+) {
+  if (bgColor && bgColor !== 'transparent') {
+    const bgRgb = hexToRgb(bgColor === 'white' ? '#FFFFFF' : bgColor);
+    pdf.setFillColor(bgRgb.r, bgRgb.g, bgRgb.b);
+    pdf.rect(0, 0, artboard.width, artboard.height, 'F');
+  }
+
+  const items = collectVisibleObjects(doc, selectedIds, onlySelection);
+  for (const obj of items) {
+    const x = obj.x - artboard.x;
+    const y = obj.y - artboard.y;
+    const hasFill = obj.fill.type === 'solid';
+    const hasStroke = obj.stroke.type === 'solid' && obj.stroke.width > 0;
+    if (!hasFill && !hasStroke && obj.type !== 'text') continue;
+
+    if (hasFill) {
+      const fr = hexToRgb(obj.fill.color);
+      pdf.setFillColor(fr.r, fr.g, fr.b);
+    }
+    if (hasStroke) {
+      const sr = hexToRgb(obj.stroke.color);
+      pdf.setDrawColor(sr.r, sr.g, sr.b);
+      pdf.setLineWidth(obj.stroke.width);
+    }
+    const mode = hasFill && hasStroke ? 'DF' : hasFill ? 'F' : 'S';
+
+    if (obj.type === 'rect') {
+      if ((obj.rx ?? 0) > 0 || (obj.ry ?? 0) > 0) {
+        pdf.roundedRect(x, y, obj.width, obj.height, obj.rx ?? 0, obj.ry ?? 0, mode);
+      } else {
+        pdf.rect(x, y, obj.width, obj.height, mode);
+      }
+    } else if (obj.type === 'ellipse') {
+      pdf.ellipse(x + obj.width / 2, y + obj.height / 2, obj.width / 2, obj.height / 2, mode);
+    } else if (obj.type === 'text') {
+      const fs = obj.fontSize ?? 24;
+      const fr = hexToRgb(obj.fill.color || '#0F172A');
+      pdf.setTextColor(fr.r, fr.g, fr.b);
+      pdf.setFontSize(fs);
+      const lines = (obj.text || '').split('\n');
+      lines.forEach((line, idx) => {
+        pdf.text(line, x, y + fs + idx * fs * (obj.lineHeight ?? 1.3));
+      });
+    } else {
+      const subpaths = obj.isCompoundPath && obj.compoundPaths?.length ? obj.compoundPaths : [shapeToPathData(obj)];
+      drawSubpathsToPdf(pdf, subpaths, x, y, mode);
+    }
+  }
+}
+
+export function buildNativePdfBytes(
+  doc: VectorDocument,
+  selectedIds: string[] = [],
+  onlySelection = false
+): Uint8Array {
+  const first = doc.artboards.find((a) => a.id === doc.activeArtboardId) ?? doc.artboards[0];
+  const pdf = new jsPDF({
+    orientation: first.width >= first.height ? 'landscape' : 'portrait',
+    unit: 'px',
+    format: [first.width, first.height],
+  });
+  renderArtboardNativePdf(pdf, doc, first, selectedIds, onlySelection, first.background === 'transparent' ? '#FFFFFF' : first.background);
+  return new Uint8Array(pdf.output('arraybuffer'));
+}
+
 export async function exportDocument(
   doc: VectorDocument,
   selectedIds: string[],
@@ -263,14 +415,21 @@ export async function exportDocument(
       unit: 'px',
       format: [first.width, first.height],
     });
+    const useNativeVector = canExportNativePdfVectors(doc, selectedIds, options.scope === 'selection');
+    const bgHex = options.transparentBg ? '#FFFFFF' : options.backgroundColor;
+
     for (let i = 0; i < artboardsToExport.length; i++) {
       const ab = artboardsToExport[i];
       if (i > 0) {
         pdf.addPage([ab.width, ab.height], ab.width >= ab.height ? 'landscape' : 'portrait');
       }
-      const svg = serializeArtboardToSvg(doc, ab, selectedIds, options.scope === 'selection', options.transparentBg ? '#FFFFFF' : options.backgroundColor);
-      const pngData = await svgToRasterDataUrl(svg, ab.width * options.scale, ab.height * options.scale, 'image/png', 1, '#FFFFFF');
-      pdf.addImage(pngData, 'PNG', 0, 0, ab.width, ab.height);
+      if (useNativeVector) {
+        renderArtboardNativePdf(pdf, doc, ab, selectedIds, options.scope === 'selection', bgHex);
+      } else {
+        const svg = serializeArtboardToSvg(doc, ab, selectedIds, options.scope === 'selection', bgHex);
+        const pngData = await svgToRasterDataUrl(svg, ab.width * options.scale, ab.height * options.scale, 'image/png', 1, '#FFFFFF');
+        pdf.addImage(pngData, 'PNG', 0, 0, ab.width, ab.height);
+      }
     }
     pdf.save(`${baseName}.pdf`);
     return;

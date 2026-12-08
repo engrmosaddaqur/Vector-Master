@@ -27,8 +27,10 @@ jobs:
           npm run lint
           npm test
 
-      - name: Build Production Frontend
-        run: npm run build
+      - name: Generate Windows Icons & Build Frontend
+        run: |
+          node scripts/generate-assets.mjs
+          npm run build
 
       - name: Package Windows EXE
         run: npx electron-builder --win --config electron-builder.yml
