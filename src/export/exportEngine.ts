@@ -245,6 +245,23 @@ export function serializeArtboardToSvg(
 </svg>`;
 }
 
+/**
+ * Generates an inline SVG thumbnail preview for Start Screen / Recent Projects cards
+ * with unique SVG def IDs scoped to the document ID so multiple cards never collide in the DOM.
+ */
+export function renderDocumentThumbnailSvg(doc: VectorDocument): string {
+  const artboard = doc.artboards.find((a) => a.id === doc.activeArtboardId) ?? doc.artboards[0];
+  if (!artboard) return '';
+  const ns = `thumb_${doc.id.replace(/[^a-zA-Z0-9_-]/g, '')}_`;
+  const raw = serializeArtboardToSvg(doc, artboard, [], false)
+    .replace(/<\?xml[^?]*\?>\s*/i, '')
+    .replace(/\swidth="[^"]*"\s+height="[^"]*"/, ' width="100%" height="100%" preserveAspectRatio="xMidYMid meet"')
+    .replace(/id="(grad_|fx_|clip_|mk_|exp_tpath_)/g, `id="${ns}$1`)
+    .replace(/url\(#(grad_|fx_|clip_|mk_)/g, `url(#${ns}$1`)
+    .replace(/href="#(exp_tpath_)/g, `href="#${ns}$1`);
+  return raw;
+}
+
 export function serializeDocumentToDxf(doc: VectorDocument): string {
   const entities: string[] = [];
   const layerMap = new Map(doc.layers.map((l) => [l.id, l.name]));

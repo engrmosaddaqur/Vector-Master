@@ -48,6 +48,10 @@ interface SharedPanelProps {
   onAddLayer: () => void;
   onDeleteLayer: (id: string) => void;
   onDuplicateLayer: (id: string) => void;
+  defaultFillColor?: string;
+  defaultStrokeColor?: string;
+  onChangeDefaultFill?: (hex: string | null) => void;
+  onChangeDefaultStroke?: (hex: string | null) => void;
 }
 
 export const PropertiesPanel: React.FC<SharedPanelProps> = ({
@@ -369,20 +373,62 @@ export const LayersPanel: React.FC<SharedPanelProps> = ({
   );
 };
 
-export const ColorPanel: React.FC<SharedPanelProps> = ({ selectedObjects, onUpdateSelected }) => {
+export const ColorPanel: React.FC<SharedPanelProps> = ({
+  selectedObjects,
+  onUpdateSelected,
+  defaultFillColor = '#38BDF8',
+  defaultStrokeColor = '#0F172A',
+  onChangeDefaultFill,
+  onChangeDefaultStroke,
+}) => {
   const [target, setTarget] = useState<'fill' | 'stroke'>('fill');
   const [mode, setMode] = useState<'RGB' | 'HSL' | 'CMYK'>('RGB');
+  const [pickingSpectrum, setPickingSpectrum] = useState(false);
   const obj = selectedObjects[0];
-  const activeHex = target === 'fill' ? obj?.fill.color ?? '#38BDF8' : obj?.stroke.color ?? '#0F172A';
+  const activeHex =
+    target === 'fill'
+      ? obj?.fill.color ?? defaultFillColor
+      : obj?.stroke.color ?? defaultStrokeColor;
+  const isNone =
+    target === 'fill'
+      ? obj?.fill.type === 'none'
+      : obj?.stroke.type === 'none';
 
   const applyHex = (hex: string) => {
     const clean = normalizeHex(hex);
-    if (!obj) return;
-    if (target === 'fill') {
-      onUpdateSelected({ fill: { type: 'solid', color: clean } }, 'Fill Color');
+    if (obj) {
+      if (target === 'fill') {
+        onUpdateSelected({ fill: { type: 'solid', color: clean } }, 'Fill Color');
+      } else {
+        onUpdateSelected(
+          (o) => ({ stroke: { ...o.stroke, type: 'solid', color: clean, width: Math.max(1, o.stroke.width) } }),
+          'Stroke Color'
+        );
+      }
     } else {
-      onUpdateSelected((o) => ({ stroke: { ...o.stroke, type: 'solid', color: clean, width: Math.max(1, o.stroke.width) } }), 'Stroke Color');
+      if (target === 'fill') onChangeDefaultFill?.(clean);
+      else onChangeDefaultStroke?.(clean);
     }
+  };
+
+  const applyNone = () => {
+    if (obj) {
+      if (target === 'fill') onUpdateSelected({ fill: { type: 'none', color: activeHex } }, 'No Fill');
+      else onUpdateSelected((o) => ({ stroke: { ...o.stroke, type: 'none', width: 0 } }), 'No Stroke');
+    } else {
+      if (target === 'fill') onChangeDefaultFill?.(null);
+      else onChangeDefaultStroke?.(null);
+    }
+  };
+
+  const pickFromSpectrumEvent = (e: React.PointerEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const rx = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+    const ry = Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height)));
+    const hue = Math.round(rx * 360);
+    // Top is bright tint (l=85), middle is pure saturated hue (l=50), bottom is deep shade (l=15)
+    const lightness = Math.round(85 - ry * 70);
+    applyHex(hslToHex({ h: hue, s: 92, l: lightness }));
   };
 
   const rgb = hexToRgb(activeHex);
@@ -390,7 +436,7 @@ export const ColorPanel: React.FC<SharedPanelProps> = ({ selectedObjects, onUpda
   const cmyk = hexToCmyk(activeHex);
 
   return (
-    <div className="p-3 space-y-3 text-xs">
+    <div className="p-2.5 space-y-2.5 text-xs">
       <div className="flex items-center justify-between gap-2">
         <div className="flex rounded bg-[var(--vm-bg-elevated)] p-0.5 border border-[var(--vm-border)]">
           {(['fill', 'stroke'] as const).map((t) => (
@@ -398,7 +444,7 @@ export const ColorPanel: React.FC<SharedPanelProps> = ({ selectedObjects, onUpda
               key={t}
               type="button"
               onClick={() => setTarget(t)}
-              className={`px-2.5 py-1 rounded capitalize text-[11px] font-medium ${
+              className={`px-2.5 py-0.5 rounded capitalize text-[11px] font-medium ${
                 target === t ? 'bg-sky-600 text-white' : 'text-[var(--vm-text-secondary)]'
               }`}
             >
@@ -419,21 +465,34 @@ export const ColorPanel: React.FC<SharedPanelProps> = ({ selectedObjects, onUpda
             );
           }}
           title="Swap Fill & Stroke"
-          className="p-1.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)]"
+          className="p-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500"
         >
           <ArrowLeftRight className="w-3.5 h-3.5" />
         </button>
-        <button
-          type="button"
-          onClick={() => {
-            if (!obj) return;
-            if (target === 'fill') onUpdateSelected({ fill: { type: 'none', color: activeHex } }, 'No Fill');
-            else onUpdateSelected((o) => ({ stroke: { ...o.stroke, type: 'none', width: 0 } }), 'No Stroke');
-          }}
-          className="px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] text-[11px]"
-        >
-          None
-        </button>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={applyNone}
+            title="None"
+            className={`w-5 h-5 rounded border border-[var(--vm-border)] bg-[var(--vm-bg-app)] relative overflow-hidden ${
+              isNone ? 'ring-1 ring-sky-500' : ''
+            }`}
+          >
+            <span className="absolute inset-0 bg-[linear-gradient(to_top_right,transparent_45%,#EF4444_48%,#EF4444_52%,transparent_55%)]" />
+          </button>
+          <button
+            type="button"
+            onClick={() => applyHex('#000000')}
+            title="Pure Black (#000000)"
+            className="w-5 h-5 rounded border border-[var(--vm-border)] bg-black"
+          />
+          <button
+            type="button"
+            onClick={() => applyHex('#FFFFFF')}
+            title="Pure White (#FFFFFF)"
+            className="w-5 h-5 rounded border border-[var(--vm-border)] bg-white"
+          />
+        </div>
       </div>
 
       <div className="flex items-center gap-2">
@@ -441,19 +500,23 @@ export const ColorPanel: React.FC<SharedPanelProps> = ({ selectedObjects, onUpda
           type="color"
           value={normalizeHex(activeHex)}
           onChange={(e) => applyHex(e.target.value)}
-          className="w-10 h-8 rounded border border-[var(--vm-border)] bg-transparent cursor-pointer"
+          className="w-9 h-7 rounded border border-[var(--vm-border)] bg-transparent cursor-pointer shrink-0"
         />
-        <input
-          type="text"
-          value={activeHex}
-          onChange={(e) => {
-            if (/^#?[0-9a-fA-F]{6}$/.test(e.target.value)) applyHex(e.target.value);
-          }}
-          className="flex-1 px-2 py-1.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] font-mono-tabular uppercase"
-        />
+        <div className="flex-1 flex items-center rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] px-2 py-1">
+          <span className="text-[var(--vm-text-muted)] mr-1 font-mono-tabular">#</span>
+          <input
+            type="text"
+            value={normalizeHex(activeHex).replace('#', '')}
+            onChange={(e) => {
+              const cleaned = e.target.value.replace(/[^0-9a-fA-F]/g, '').slice(0, 6);
+              if (cleaned.length === 6) applyHex(`#${cleaned}`);
+            }}
+            className="w-full bg-transparent font-mono-tabular uppercase focus:outline-none text-[11px]"
+          />
+        </div>
       </div>
 
-      <div className="flex gap-1 border-b border-[var(--vm-border-subtle)] pb-1.5">
+      <div className="flex gap-1 border-b border-[var(--vm-border-subtle)] pb-1">
         {(['RGB', 'HSL', 'CMYK'] as const).map((m) => (
           <button
             key={m}
@@ -469,7 +532,7 @@ export const ColorPanel: React.FC<SharedPanelProps> = ({ selectedObjects, onUpda
       </div>
 
       {mode === 'RGB' && (
-        <div className="space-y-2">
+        <div className="space-y-1.5">
           {(
             [
               ['R', rgb.r, (v: number) => applyHex(rgbToHex({ ...rgb, r: v }))],
@@ -478,16 +541,16 @@ export const ColorPanel: React.FC<SharedPanelProps> = ({ selectedObjects, onUpda
             ] as Array<[string, number, (v: number) => void]>
           ).map(([lbl, val, fn]) => (
             <label key={lbl} className="flex items-center gap-2">
-              <span className="w-4 font-mono-tabular text-[var(--vm-text-muted)]">{lbl}</span>
+              <span className="w-3 font-mono-tabular text-[var(--vm-text-muted)]">{lbl}</span>
               <input type="range" min={0} max={255} value={val} onChange={(e) => fn(Number(e.target.value))} className="flex-1 accent-sky-500" />
-              <span className="w-8 text-right font-mono-tabular">{val}</span>
+              <span className="w-7 text-right font-mono-tabular text-[11px]">{val}</span>
             </label>
           ))}
         </div>
       )}
 
       {mode === 'HSL' && (
-        <div className="space-y-2">
+        <div className="space-y-1.5">
           {(
             [
               ['H', hsl.h, 360, (v: number) => applyHex(hslToHex({ ...hsl, h: v }))],
@@ -496,16 +559,16 @@ export const ColorPanel: React.FC<SharedPanelProps> = ({ selectedObjects, onUpda
             ] as Array<[string, number, number, (v: number) => void]>
           ).map(([lbl, val, max, fn]) => (
             <label key={lbl} className="flex items-center gap-2">
-              <span className="w-4 font-mono-tabular text-[var(--vm-text-muted)]">{lbl}</span>
+              <span className="w-3 font-mono-tabular text-[var(--vm-text-muted)]">{lbl}</span>
               <input type="range" min={0} max={max} value={val} onChange={(e) => fn(Number(e.target.value))} className="flex-1 accent-sky-500" />
-              <span className="w-8 text-right font-mono-tabular">{val}</span>
+              <span className="w-7 text-right font-mono-tabular text-[11px]">{val}</span>
             </label>
           ))}
         </div>
       )}
 
       {mode === 'CMYK' && (
-        <div className="space-y-2">
+        <div className="space-y-1.5">
           {(
             [
               ['C', cmyk.c, (v: number) => applyHex(cmykToHex({ ...cmyk, c: v }))],
@@ -515,13 +578,42 @@ export const ColorPanel: React.FC<SharedPanelProps> = ({ selectedObjects, onUpda
             ] as Array<[string, number, (v: number) => void]>
           ).map(([lbl, val, fn]) => (
             <label key={lbl} className="flex items-center gap-2">
-              <span className="w-4 font-mono-tabular text-[var(--vm-text-muted)]">{lbl}</span>
+              <span className="w-3 font-mono-tabular text-[var(--vm-text-muted)]">{lbl}</span>
               <input type="range" min={0} max={100} value={val} onChange={(e) => fn(Number(e.target.value))} className="flex-1 accent-sky-500" />
-              <span className="w-8 text-right font-mono-tabular">{val}%</span>
+              <span className="w-8 text-right font-mono-tabular text-[11px]">{val}%</span>
             </label>
           ))}
         </div>
       )}
+
+      {/* Interactive Rainbow HSB Color Spectrum Bar (Matching Reference 4) */}
+      <div className="space-y-1">
+        <div
+          role="slider"
+          aria-label="Color Spectrum"
+          aria-valuenow={hsl.h}
+          tabIndex={0}
+          onPointerDown={(e) => {
+            e.currentTarget.setPointerCapture(e.pointerId);
+            setPickingSpectrum(true);
+            pickFromSpectrumEvent(e);
+          }}
+          onPointerMove={(e) => {
+            if (pickingSpectrum) pickFromSpectrumEvent(e);
+          }}
+          onPointerUp={() => setPickingSpectrum(false)}
+          onPointerCancel={() => setPickingSpectrum(false)}
+          className="h-10 w-full rounded border border-[var(--vm-border)] cursor-crosshair relative overflow-hidden"
+          style={{
+            background:
+              'linear-gradient(to bottom, rgba(255,255,255,0.75) 0%, rgba(255,255,255,0) 45%, rgba(0,0,0,0) 55%, rgba(0,0,0,0.85) 100%), linear-gradient(to right, #FF0000 0%, #FFFF00 17%, #00FF00 33%, #00FFFF 50%, #0000FF 67%, #FF00FF 83%, #FF0000 100%)',
+          }}
+        />
+        <div className="text-[10px] text-[var(--vm-text-muted)] flex justify-between">
+          <span>Spectrum Picker</span>
+          <span className="font-mono-tabular">{obj ? obj.name : 'Default Draw Paint'}</span>
+        </div>
+      </div>
     </div>
   );
 };

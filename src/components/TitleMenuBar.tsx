@@ -1,21 +1,25 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Ban,
   Check,
-  ChevronDown,
+  Home,
   LayoutTemplate,
   Minus,
   Moon,
   Redo2,
   Save,
+  Search,
   Sparkles,
   Square,
   Sun,
   Undo2,
   X,
 } from 'lucide-react';
-import { PanelId, ToolId, VectorDocument, VectorObject, ViewSettings, WorkspaceMode } from '../engine/types';
-import { getToolById } from '../tools/toolDefinitions';
 import { ToolOptions } from '../app/useVectorEditor';
+import { normalizeHex } from '../engine/colorEngine';
+import { PanelId, PolarPreset, ToolId, VectorDocument, VectorObject, ViewSettings, WorkspaceMode } from '../engine/types';
+import { AVAILABLE_FONTS } from '../presets/presetsData';
+import { ALL_TOOLS, getToolById } from '../tools/toolDefinitions';
 
 interface MenuItem {
   label: string;
@@ -30,6 +34,7 @@ interface TitleMenuBarProps {
   doc: VectorDocument;
   selectedObjects: VectorObject[];
   activeTool: ToolId;
+  onSelectTool: (tool: ToolId) => void;
   toolOptions: ToolOptions;
   setToolOptions: React.Dispatch<React.SetStateAction<ToolOptions>>;
   workspaceMode: WorkspaceMode;
@@ -48,12 +53,16 @@ interface TitleMenuBarProps {
   onAction: (actionId: string) => void;
   onOpenTemplates: () => void;
   onOpenAi: () => void;
+  isHomeView: boolean;
+  onToggleHomeView: () => void;
+  onApplyPresetWorkspace?: (preset: 'essentials' | 'illustration' | 'typography' | 'printing') => void;
 }
 
 export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
   doc,
   selectedObjects,
   activeTool,
+  onSelectTool,
   toolOptions,
   setToolOptions,
   workspaceMode,
@@ -72,18 +81,30 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
   onAction,
   onOpenTemplates,
   onOpenAi,
+  isHomeView,
+  onToggleHomeView,
+  onApplyPresetWorkspace,
 }) => {
   const [openMenu, setOpenMenu] = useState<{ name: string; top: number; left: number } | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchOpen, setSearchOpen] = useState(false);
   const menuContainerRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const handleOutside = (e: MouseEvent) => {
       if (menuContainerRef.current && !menuContainerRef.current.contains(e.target as Node)) {
         setOpenMenu(null);
       }
+      if (searchRef.current && !searchRef.current.contains(e.target as Node)) {
+        setSearchOpen(false);
+      }
     };
     const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpenMenu(null);
+      if (e.key === 'Escape') {
+        setOpenMenu(null);
+        setSearchOpen(false);
+      }
     };
     const handleResize = () => setOpenMenu(null);
     window.addEventListener('mousedown', handleOutside);
@@ -97,11 +118,13 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
   }, []);
 
   const hasSelection = selectedObjects.length > 0;
+  const firstSel = selectedObjects[0];
   const multiSelection = selectedObjects.length >= 2;
   const activeToolDef = getToolById(activeTool);
 
   const menus: Record<string, MenuItem[]> = {
     File: [
+      { label: 'Home / Start Screen', action: onToggleHomeView },
       { label: 'New Document...', shortcut: 'Ctrl+N', action: () => onAction('file:new') },
       { label: 'New from Template...', action: () => onAction('file:templates') },
       { label: 'Open Project (.vmp)...', shortcut: 'Ctrl+O', action: () => onAction('file:open') },
@@ -185,10 +208,24 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
       { label: 'Actual Size (100%)', shortcut: 'Ctrl+1', action: () => onAction('view:actual'), divider: true },
       { label: 'Rulers', checked: view.showRulers, action: () => setView((v) => ({ ...v, showRulers: !v.showRulers })) },
       { label: 'Guides', checked: view.showGuides, action: () => setView((v) => ({ ...v, showGuides: !v.showGuides })) },
+      { label: 'Lock Guides', checked: Boolean(view.lockGuides), action: () => setView((v) => ({ ...v, lockGuides: !v.lockGuides })) },
+      { label: 'Clear All Guides', disabled: doc.guides.length === 0, action: () => onAction('view:clear-guides'), divider: true },
       { label: 'Smart Guides', checked: view.showSmartGuides, action: () => setView((v) => ({ ...v, showSmartGuides: !v.showSmartGuides })) },
       { label: 'Grid', checked: view.showGrid, action: () => setView((v) => ({ ...v, showGrid: !v.showGrid })) },
-      { label: 'Snap to Grid', checked: view.snapToGrid, action: () => setView((v) => ({ ...v, snapToGrid: !v.snapToGrid })) },
-      { label: 'Snap to Point', checked: view.snapToPoint, action: () => setView((v) => ({ ...v, snapToPoint: !v.snapToPoint })), divider: true },
+      { label: 'Magnetic Snap to Grid', checked: view.snapToGrid, action: () => setView((v) => ({ ...v, snapToGrid: !v.snapToGrid })) },
+      { label: 'Snap to Guides', checked: view.snapToGuides ?? true, action: () => setView((v) => ({ ...v, snapToGuides: !(v.snapToGuides ?? true) })), divider: true },
+      { label: 'Object Snap (OSNAP)', checked: view.snapToPoint, action: () => setView((v) => ({ ...v, snapToPoint: !v.snapToPoint, snapToObject: !v.snapToPoint })) },
+      { label: 'OSNAP: End Point', checked: view.snapEndpoints ?? true, action: () => setView((v) => ({ ...v, snapEndpoints: !(v.snapEndpoints ?? true) })) },
+      { label: 'OSNAP: Mid Point', checked: view.snapMidpoints ?? true, action: () => setView((v) => ({ ...v, snapMidpoints: !(v.snapMidpoints ?? true) })) },
+      { label: 'OSNAP: Intersection Point', checked: view.snapIntersections ?? true, action: () => setView((v) => ({ ...v, snapIntersections: !(v.snapIntersections ?? true) })) },
+      { label: 'OSNAP: Perpendicular Point', checked: view.snapPerpendicular ?? true, action: () => setView((v) => ({ ...v, snapPerpendicular: !(v.snapPerpendicular ?? true) })) },
+      { label: 'OSNAP: Vertex Point', checked: view.snapVertices ?? true, action: () => setView((v) => ({ ...v, snapVertices: !(v.snapVertices ?? true) })), divider: true },
+      { label: 'Polar Tracking', checked: view.polarEnabled ?? true, action: () => setView((v) => ({ ...v, polarEnabled: !(v.polarEnabled ?? true) })) },
+      { label: 'Polar: 30° / 45° / 60° / 75° / 90°', checked: (view.polarPreset ?? '30-45-60-75-90') === '30-45-60-75-90', action: () => setView((v) => ({ ...v, polarEnabled: true, polarPreset: '30-45-60-75-90' as PolarPreset })) },
+      { label: 'Polar: 15° Increment', checked: view.polarPreset === '15', action: () => setView((v) => ({ ...v, polarEnabled: true, polarPreset: '15' as PolarPreset })) },
+      { label: 'Polar: 30° Increment', checked: view.polarPreset === '30', action: () => setView((v) => ({ ...v, polarEnabled: true, polarPreset: '30' as PolarPreset })) },
+      { label: 'Polar: 45° Increment', checked: view.polarPreset === '45', action: () => setView((v) => ({ ...v, polarEnabled: true, polarPreset: '45' as PolarPreset })) },
+      { label: 'Polar: 90° Ortho', checked: view.polarPreset === '90', action: () => setView((v) => ({ ...v, polarEnabled: true, polarPreset: '90' as PolarPreset })), divider: true },
       { label: 'Show / Hide Selection Edges', checked: view.showEdges, action: () => setView((v) => ({ ...v, showEdges: !v.showEdges })) },
       { label: 'Presentation Mode', checked: view.presentationMode, action: () => setView((v) => ({ ...v, presentationMode: !v.presentationMode })) },
     ],
@@ -211,33 +248,142 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
     ],
   };
 
+  // Searchable command & tool palette
+  const searchResults = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return [];
+    const results: Array<{ id: string; group: string; label: string; badge?: string; run: () => void }> = [];
+    for (const tool of ALL_TOOLS) {
+      if (tool.name.toLowerCase().includes(q) || tool.description.toLowerCase().includes(q)) {
+        results.push({
+          id: `tool_${tool.id}`,
+          group: 'Tool',
+          label: tool.name,
+          badge: tool.shortcut,
+          run: () => onSelectTool(tool.id),
+        });
+      }
+    }
+    for (const [mName, items] of Object.entries(menus)) {
+      for (const it of items) {
+        if (!it.disabled && it.label.toLowerCase().includes(q)) {
+          results.push({
+            id: `menu_${mName}_${it.label}`,
+            group: mName,
+            label: it.label,
+            badge: it.shortcut,
+            run: it.action,
+          });
+        }
+      }
+    }
+    return results.slice(0, 12);
+  }, [searchQuery]);
+
+  const currentFillHex = normalizeHex(firstSel?.fill.color || toolOptions.defaultFill);
+  const currentStrokeHex = normalizeHex(firstSel?.stroke.color || toolOptions.defaultStroke);
+  const currentStrokeWidth = firstSel ? firstSel.stroke.width : toolOptions.strokeWidth;
+  const currentOpacity = firstSel ? Math.round(firstSel.opacity * 100) : 100;
+  const currentDash = firstSel?.stroke.dashArray ?? [];
+  const dashKind = currentDash.length === 0 ? 'uniform' : currentDash[0] <= 3 ? 'dotted' : 'dashed';
+
   return (
     <div className="shrink-0 z-40 select-none">
-      {/* A. Title Bar */}
-      <div className="h-9 px-3 bg-[var(--vm-bg-app)] border-b border-[var(--vm-border)] flex items-center justify-between gap-4">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-6 h-6 rounded bg-sky-500/15 border border-sky-500/30 flex items-center justify-center shrink-0">
-            <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none">
-              <path d="M5 18L12 4L19 18" stroke="#38BDF8" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+      {/* Row 1: App Icon + Top Menus + Workspace Preset + Quick Search + Window Controls (Matching Ref 4) */}
+      <div
+        ref={menuContainerRef}
+        className="h-8 px-2.5 bg-[var(--vm-bg-app)] border-b border-[var(--vm-border)] flex items-center justify-between gap-2"
+      >
+        <div className="flex items-center gap-1 min-w-0">
+          {/* Original Vector Master Emblem */}
+          <button
+            type="button"
+            onClick={onToggleHomeView}
+            title="VECTOR MASTER — Toggle Home / Workspace"
+            className="w-6 h-6 rounded bg-sky-500/20 border border-sky-500/40 flex items-center justify-center shrink-0 mr-1 hover:bg-sky-500/30"
+          >
+            <svg viewBox="0 0 24 24" className="w-3.5 h-3.5" fill="none">
+              <path d="M5 18L12 4L19 18" stroke="#38BDF8" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
               <path d="M8 14H16" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
               <circle cx="12" cy="4" r="2" fill="#38BDF8" />
             </svg>
+          </button>
+
+          {/* Menu Bar */}
+          <div className="flex items-center gap-0.5 overflow-x-auto">
+            {Object.entries(menus).map(([menuName, items]) => {
+              const isMenuOpen = openMenu?.name === menuName;
+              const openFromBtn = (btn: HTMLElement) => {
+                const r = btn.getBoundingClientRect();
+                setOpenMenu({
+                  name: menuName,
+                  top: r.bottom + 2,
+                  left: Math.max(8, Math.min(r.left, window.innerWidth - 264)),
+                });
+              };
+              return (
+                <div key={menuName} className="relative">
+                  <button
+                    type="button"
+                    onClick={(e) => (isMenuOpen ? setOpenMenu(null) : openFromBtn(e.currentTarget))}
+                    onMouseEnter={(e) => {
+                      if (openMenu && !isMenuOpen) openFromBtn(e.currentTarget);
+                    }}
+                    className={`px-2 py-0.5 rounded text-xs font-medium transition-colors whitespace-nowrap ${
+                      isMenuOpen
+                        ? 'bg-sky-500/20 text-sky-400'
+                        : 'text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]'
+                    }`}
+                  >
+                    {menuName}
+                  </button>
+                  {isMenuOpen && openMenu && (
+                    <div
+                      className="fixed z-50 w-64 py-1 rounded-lg bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] shadow-2xl max-h-[75vh] overflow-y-auto"
+                      style={{ top: openMenu.top, left: openMenu.left }}
+                    >
+                      {items.map((item) => (
+                        <React.Fragment key={item.label}>
+                          <button
+                            type="button"
+                            disabled={item.disabled}
+                            onClick={() => {
+                              setOpenMenu(null);
+                              item.action();
+                            }}
+                            className="w-full px-3 py-1.5 text-left text-xs flex items-center justify-between text-[var(--vm-text-primary)] hover:bg-sky-500/15 disabled:opacity-35"
+                          >
+                            <span className="flex items-center gap-2 truncate">
+                              <span className="w-3.5 flex items-center justify-center shrink-0">
+                                {item.checked && <Check className="w-3 h-3 text-sky-400" />}
+                              </span>
+                              <span className="truncate">{item.label}</span>
+                            </span>
+                            {item.shortcut && (
+                              <span className="text-[10px] font-mono-tabular text-[var(--vm-text-muted)] ml-3 shrink-0">
+                                {item.shortcut}
+                              </span>
+                            )}
+                          </button>
+                          {item.divider && <div className="my-1 border-t border-[var(--vm-border-subtle)]" />}
+                        </React.Fragment>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
-          <span className="font-display font-bold text-xs tracking-wide text-[var(--vm-text-primary)] whitespace-nowrap shrink-0">
-            VECTOR MASTER
-          </span>
-          <span className="text-[var(--vm-text-muted)] text-xs">/</span>
-          <span className="text-xs text-[var(--vm-text-secondary)] truncate max-w-[220px]">{doc.name}</span>
         </div>
 
-        {/* Center Quick Actions & Workspace Mode */}
-        <div className="flex items-center gap-2 shrink-0">
+        {/* Right Controls: Undo/Redo, Save, Workspace Mode/Preset, Command Search, Theme, Window Controls */}
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={onUndo}
             disabled={!canUndo}
             title="Undo (Ctrl+Z)"
-            className="p-1.5 rounded text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)] disabled:opacity-30"
+            className="p-1 rounded text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)] disabled:opacity-30"
           >
             <Undo2 className="w-3.5 h-3.5" />
           </button>
@@ -246,61 +392,127 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
             onClick={onRedo}
             disabled={!canRedo}
             title="Redo (Ctrl+Y)"
-            className="p-1.5 rounded text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)] disabled:opacity-30"
+            className="p-1 rounded text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)] disabled:opacity-30"
           >
             <Redo2 className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
             onClick={() => onAction('file:save')}
-            title="Save Project Locally (Ctrl+S)"
-            className="px-2.5 py-1 rounded text-xs font-medium bg-[var(--vm-bg-elevated)] hover:bg-sky-500/20 text-[var(--vm-text-primary)] border border-[var(--vm-border)] flex items-center gap-1.5 whitespace-nowrap"
+            title="Save Locally (Ctrl+S)"
+            className="px-2 py-0.5 rounded text-[11px] font-medium bg-[var(--vm-bg-elevated)] hover:bg-sky-500/20 border border-[var(--vm-border)] flex items-center gap-1 whitespace-nowrap"
           >
             <Save className="w-3 h-3 text-sky-400" />
-            <span>Save</span>
+            <span className="hidden sm:inline">Save</span>
           </button>
 
-          <div className="hidden lg:flex items-center bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] rounded-md p-0.5 ml-1">
-            {(['beginner', 'standard', 'professional'] as WorkspaceMode[]).map((m) => (
-              <button
-                key={m}
-                type="button"
-                onClick={() => setWorkspaceMode(m)}
-                className={`px-2 py-0.5 text-[11px] font-medium rounded capitalize transition-colors whitespace-nowrap ${
-                  workspaceMode === m
-                    ? 'bg-sky-600 text-white'
-                    : 'text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)]'
-                }`}
-              >
-                {m}
-              </button>
-            ))}
+          {/* Workspace Selector */}
+          <select
+            value={workspaceMode}
+            onChange={(e) => {
+              const v = e.target.value;
+              if (v === 'beginner' || v === 'standard' || v === 'professional') {
+                setWorkspaceMode(v);
+              } else if (v === 'essentials' || v === 'illustration' || v === 'typography' || v === 'printing') {
+                onApplyPresetWorkspace?.(v);
+              }
+            }}
+            title="Workspace Mode & Layout"
+            className="hidden md:block px-2 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] text-[11px] text-[var(--vm-text-secondary)] focus:outline-none"
+          >
+            <option value="standard">Standard Workspace</option>
+            <option value="professional">Professional (All Tools)</option>
+            <option value="beginner">Beginner Guided</option>
+            {onApplyPresetWorkspace && (
+              <>
+                <option value="essentials">Layout: Essentials</option>
+                <option value="illustration">Layout: Illustration</option>
+                <option value="typography">Layout: Typography</option>
+                <option value="printing">Layout: Printing &amp; Proofing</option>
+              </>
+            )}
+          </select>
+
+          {/* Interactive Command / Tool Search */}
+          <div ref={searchRef} className="relative hidden lg:block">
+            <Search className="w-3 h-3 absolute left-2 top-1/2 -translate-y-1/2 text-[var(--vm-text-muted)]" />
+            <input
+              type="text"
+              value={searchQuery}
+              onFocus={() => setSearchOpen(true)}
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                setSearchOpen(true);
+              }}
+              placeholder="Search tools & commands..."
+              className="w-44 pl-6 pr-2 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] text-[11px] focus:outline-none focus:border-sky-500"
+            />
+            {searchOpen && searchResults.length > 0 && (
+              <div className="fixed z-50 mt-1 w-72 right-16 py-1 rounded-lg bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] shadow-2xl max-h-80 overflow-y-auto">
+                {searchResults.map((r) => (
+                  <button
+                    key={r.id}
+                    type="button"
+                    onClick={() => {
+                      r.run();
+                      setSearchQuery('');
+                      setSearchOpen(false);
+                    }}
+                    className="w-full px-3 py-1.5 text-left text-xs flex items-center justify-between hover:bg-sky-500/15"
+                  >
+                    <span className="truncate">
+                      <span className="text-[10px] text-sky-400 mr-1.5">[{r.group}]</span>
+                      <span>{r.label}</span>
+                    </span>
+                    {r.badge && <span className="text-[10px] font-mono-tabular text-[var(--vm-text-muted)]">{r.badge}</span>}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
+
+          <button
+            type="button"
+            onClick={onOpenTemplates}
+            title="New / Templates"
+            className="px-2 py-0.5 rounded text-[11px] font-medium bg-sky-600 hover:bg-sky-500 text-white flex items-center gap-1 whitespace-nowrap"
+          >
+            <LayoutTemplate className="w-3 h-3" />
+            <span className="hidden xl:inline">Templates</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenAi}
+            title="AI Design Assistant"
+            className="p-1 rounded text-sky-400 hover:bg-sky-500/15"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+          </button>
 
           <button
             type="button"
             onClick={onToggleTheme}
             title="Switch Dark / Light Theme"
-            className="p-1.5 rounded text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]"
+            className="p-1 rounded text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]"
           >
             {theme === 'dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
           </button>
 
-          {/* Desktop Window Controls */}
-          <div className="hidden md:flex items-center gap-0.5 pl-2 ml-1 border-l border-[var(--vm-border)]">
+          <div className="hidden md:flex items-center gap-0.5 pl-1.5 border-l border-[var(--vm-border)]">
             <button
               type="button"
               title="Minimize Window"
               onClick={() => onAction('window:minimize')}
-              className="p-1.5 rounded text-[var(--vm-text-secondary)] hover:bg-[var(--vm-bg-elevated)]"
+              className="p-1 rounded text-[var(--vm-text-secondary)] hover:bg-[var(--vm-bg-elevated)]"
             >
               <Minus className="w-3 h-3" />
             </button>
             <button
               type="button"
-              title="Maximize / Restore Window"
+              title="Maximize / Restore"
               onClick={() => onAction('window:maximize')}
-              className="p-1.5 rounded text-[var(--vm-text-secondary)] hover:bg-[var(--vm-bg-elevated)]"
+              className="p-1 rounded text-[var(--vm-text-secondary)] hover:bg-[var(--vm-bg-elevated)]"
             >
               <Square className="w-3 h-3" />
             </button>
@@ -308,7 +520,7 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
               type="button"
               title="Close Document"
               onClick={() => onAction('file:close')}
-              className="p-1.5 rounded text-[var(--vm-text-secondary)] hover:bg-rose-500/20 hover:text-rose-400"
+              className="p-1 rounded text-[var(--vm-text-secondary)] hover:bg-rose-500/20 hover:text-rose-400"
             >
               <X className="w-3 h-3" />
             </button>
@@ -316,174 +528,202 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
         </div>
       </div>
 
-      {/* B. Menu Bar */}
-      <div
-        ref={menuContainerRef}
-        className="h-7 px-2 bg-[var(--vm-bg-panel)] border-b border-[var(--vm-border)] flex items-center justify-between gap-2"
-      >
-        <div className="flex items-center gap-0.5 overflow-x-auto">
-          {Object.entries(menus).map(([menuName, items]) => {
-            const isMenuOpen = openMenu?.name === menuName;
-            const openFromBtn = (btn: HTMLElement) => {
-              const r = btn.getBoundingClientRect();
-              setOpenMenu({
-                name: menuName,
-                top: r.bottom + 2,
-                left: Math.max(8, Math.min(r.left, window.innerWidth - 264)),
-              });
-            };
-            return (
-              <div key={menuName} className="relative">
-                <button
-                  type="button"
-                  onClick={(e) => (isMenuOpen ? setOpenMenu(null) : openFromBtn(e.currentTarget))}
-                  onMouseEnter={(e) => {
-                    if (openMenu && !isMenuOpen) openFromBtn(e.currentTarget);
-                  }}
-                  className={`px-2.5 py-0.5 rounded text-xs font-medium transition-colors whitespace-nowrap ${
-                    isMenuOpen
-                      ? 'bg-sky-500/20 text-sky-400'
-                      : 'text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]'
-                  }`}
-                >
-                  {menuName}
-                </button>
-                {isMenuOpen && openMenu && (
-                  <div
-                    className="fixed z-50 w-64 py-1 rounded-lg bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] shadow-2xl max-h-[75vh] overflow-y-auto"
-                    style={{ top: openMenu.top, left: openMenu.left }}
-                  >
-                    {items.map((item) => (
-                      <React.Fragment key={item.label}>
-                        <button
-                          type="button"
-                          disabled={item.disabled}
-                          onClick={() => {
-                            setOpenMenu(null);
-                            item.action();
-                          }}
-                          className="w-full px-3 py-1.5 text-left text-xs flex items-center justify-between text-[var(--vm-text-primary)] hover:bg-sky-500/15 disabled:opacity-35"
-                        >
-                          <span className="flex items-center gap-2 truncate">
-                            <span className="w-3.5 flex items-center justify-center shrink-0">
-                              {item.checked && <Check className="w-3 h-3 text-sky-400" />}
-                            </span>
-                            <span className="truncate">{item.label}</span>
-                          </span>
-                          {item.shortcut && (
-                            <span className="text-[10px] font-mono-tabular text-[var(--vm-text-muted)] ml-3 shrink-0">
-                              {item.shortcut}
-                            </span>
-                          )}
-                        </button>
-                        {item.divider && <div className="my-1 border-t border-[var(--vm-border-subtle)]" />}
-                      </React.Fragment>
-                    ))}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
+      {/* Row 2: Full Contextual Control Bar Matching Ref 4 */}
+      {!isHomeView && (
+        <div className="h-9 px-2.5 bg-[var(--vm-bg-panel)] border-b border-[var(--vm-border)] flex items-center justify-between gap-3 overflow-x-auto text-xs">
+          <div className="flex items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={onToggleHomeView}
+              title="Back to Start Screen"
+              className="p-1 rounded hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)]"
+            >
+              <Home className="w-3.5 h-3.5" />
+            </button>
 
-        <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={onOpenTemplates}
-            className="px-2.5 py-0.5 rounded text-[11px] font-medium bg-sky-600 hover:bg-sky-500 text-white flex items-center gap-1.5 whitespace-nowrap"
-          >
-            <LayoutTemplate className="w-3 h-3" />
-            <span>Templates &amp; Presets</span>
-          </button>
-          <button
-            type="button"
-            onClick={onOpenAi}
-            className="px-2.5 py-0.5 rounded text-[11px] font-medium bg-[var(--vm-bg-elevated)] hover:bg-sky-500/15 text-[var(--vm-text-primary)] border border-[var(--vm-border)] flex items-center gap-1.5 whitespace-nowrap"
-          >
-            <Sparkles className="w-3 h-3 text-sky-400" />
-            <span>AI Assistant</span>
-          </button>
-        </div>
-      </div>
+            <span className="font-medium text-sky-400 whitespace-nowrap">
+              {hasSelection ? `${selectedObjects.length} Selected` : activeToolDef.name}
+            </span>
+            <span className="text-[var(--vm-border)]">|</span>
 
-      {/* C. Contextual Options / Control Bar */}
-      <div className="h-9 px-3 bg-[var(--vm-bg-elevated)] border-b border-[var(--vm-border)] flex items-center justify-between gap-4 overflow-x-auto">
-        <div className="flex items-center gap-3 text-xs shrink-0">
-          <span className="font-medium text-sky-400 whitespace-nowrap">{activeToolDef.name}</span>
-          <span className="text-[var(--vm-text-muted)]">|</span>
-          {workspaceMode === 'beginner' && (
-            <span className="text-[var(--vm-text-secondary)] truncate max-w-md">{activeToolDef.beginnerTip}</span>
-          )}
-
-          {/* Contextual Tool Settings */}
-          {(activeTool === 'polygon' || activeTool === 'star') && (
-            <label className="flex items-center gap-1.5 text-[var(--vm-text-secondary)] whitespace-nowrap">
-              <span>{activeTool === 'polygon' ? 'Sides' : 'Points'}:</span>
+            {/* Fill Control */}
+            <div className="flex items-center gap-1">
+              <span className="text-[11px] text-[var(--vm-text-muted)]">Fill:</span>
               <input
-                type="number"
-                min={3}
-                max={24}
-                value={activeTool === 'polygon' ? toolOptions.polygonSides : toolOptions.starSpikes}
+                type="color"
+                value={currentFillHex}
                 onChange={(e) => {
-                  const val = Math.max(3, Math.min(24, Number(e.target.value) || 5));
-                  setToolOptions((prev) =>
-                    activeTool === 'polygon' ? { ...prev, polygonSides: val } : { ...prev, starSpikes: val }
-                  );
+                  const hex = e.target.value;
+                  setToolOptions((p) => ({ ...p, defaultFill: hex, defaultFillNone: false }));
+                  if (hasSelection) onAction(`prop:fill:${hex}`);
                 }}
-                className="w-12 px-1.5 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] text-xs font-mono-tabular text-[var(--vm-text-primary)]"
+                className="w-6 h-5 rounded border border-[var(--vm-border)] bg-transparent cursor-pointer"
+                title="Fill Color"
               />
-            </label>
-          )}
+              <button
+                type="button"
+                title="No Fill"
+                onClick={() => {
+                  setToolOptions((p) => ({ ...p, defaultFillNone: true }));
+                  if (hasSelection) onAction('prop:fill:none');
+                }}
+                className="p-0.5 rounded hover:bg-rose-500/15 text-[var(--vm-text-muted)] hover:text-rose-400"
+              >
+                <Ban className="w-3 h-3" />
+              </button>
+            </div>
 
-          {activeTool === 'rounded-rect' && (
-            <label className="flex items-center gap-1.5 text-[var(--vm-text-secondary)] whitespace-nowrap">
-              <span>Radius:</span>
+            {/* Stroke Color & Weight */}
+            <div className="flex items-center gap-1">
+              <span className="text-[11px] text-[var(--vm-text-muted)]">Stroke:</span>
+              <input
+                type="color"
+                value={currentStrokeHex}
+                onChange={(e) => {
+                  const hex = e.target.value;
+                  setToolOptions((p) => ({ ...p, defaultStroke: hex, defaultStrokeNone: false }));
+                  if (hasSelection) onAction(`prop:stroke:${hex}`);
+                }}
+                className="w-6 h-5 rounded border border-[var(--vm-border)] bg-transparent cursor-pointer"
+                title="Stroke Color"
+              />
               <input
                 type="number"
                 min={0}
-                max={200}
-                value={toolOptions.cornerRadius}
-                onChange={(e) => setToolOptions((p) => ({ ...p, cornerRadius: Math.max(0, Number(e.target.value) || 0) }))}
-                className="w-14 px-1.5 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] text-xs font-mono-tabular text-[var(--vm-text-primary)]"
+                max={64}
+                value={currentStrokeWidth}
+                onChange={(e) => {
+                  const w = Math.max(0, Number(e.target.value) || 0);
+                  setToolOptions((p) => ({ ...p, strokeWidth: w, defaultStrokeNone: w === 0 }));
+                  if (hasSelection) onAction(`prop:strokeWidth:${w}`);
+                }}
+                className="w-12 px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-center"
+                title="Stroke Weight (px)"
               />
+              <select
+                value={dashKind}
+                onChange={(e) => onAction(`prop:dash:${e.target.value}`)}
+                className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-[11px]"
+                title="Line Dash Style"
+              >
+                <option value="uniform">Uniform</option>
+                <option value="dashed">Dashed</option>
+                <option value="dotted">Dotted</option>
+              </select>
+            </div>
+
+            {/* Opacity */}
+            <label className="flex items-center gap-1 text-[var(--vm-text-muted)]">
+              <span className="text-[11px]">Opacity:</span>
+              <input
+                type="number"
+                min={0}
+                max={100}
+                value={currentOpacity}
+                onChange={(e) => {
+                  const pct = Math.max(0, Math.min(100, Number(e.target.value) || 0));
+                  if (hasSelection) onAction(`prop:opacity:${pct}`);
+                }}
+                className="w-12 px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-[var(--vm-text-primary)] text-center"
+              />
+              <span className="text-[10px]">%</span>
             </label>
-          )}
 
-          <label className="flex items-center gap-1.5 text-[var(--vm-text-secondary)] whitespace-nowrap">
-            <span>Stroke:</span>
-            <input
-              type="number"
-              min={0}
-              max={64}
-              value={selectedObjects[0]?.stroke.width ?? toolOptions.strokeWidth}
-              onChange={(e) => {
-                const w = Math.max(0, Number(e.target.value) || 0);
-                setToolOptions((p) => ({ ...p, strokeWidth: w }));
-                if (hasSelection) onAction(`prop:strokeWidth:${w}`);
-              }}
-              className="w-12 px-1.5 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] text-xs font-mono-tabular text-[var(--vm-text-primary)]"
-            />
-          </label>
-        </div>
+            {/* Tool-specific contextual controls */}
+            {(activeTool === 'polygon' || activeTool === 'star') && (
+              <label className="flex items-center gap-1 text-[var(--vm-text-secondary)]">
+                <span>{activeTool === 'polygon' ? 'Sides:' : 'Points:'}</span>
+                <input
+                  type="number"
+                  min={3}
+                  max={24}
+                  value={activeTool === 'polygon' ? toolOptions.polygonSides : toolOptions.starSpikes}
+                  onChange={(e) => {
+                    const val = Math.max(3, Math.min(24, Number(e.target.value) || 5));
+                    setToolOptions((prev) =>
+                      activeTool === 'polygon' ? { ...prev, polygonSides: val } : { ...prev, starSpikes: val }
+                    );
+                  }}
+                  className="w-11 px-1 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular"
+                />
+              </label>
+            )}
 
-        <div className="flex items-center gap-2 text-xs shrink-0">
-          {hasSelection && (
-            <span className="font-mono-tabular text-[var(--vm-text-secondary)] whitespace-nowrap">
-              {selectedObjects.length} selected · X:{Math.round(selectedObjects[0].x)} Y:{Math.round(selectedObjects[0].y)} W:{Math.round(selectedObjects[0].width)} H:{Math.round(selectedObjects[0].height)}
-            </span>
-          )}
-          <div className="flex items-center gap-1">
+            {activeTool === 'rounded-rect' && (
+              <label className="flex items-center gap-1 text-[var(--vm-text-secondary)]">
+                <span>Radius:</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={200}
+                  value={toolOptions.cornerRadius}
+                  onChange={(e) => setToolOptions((p) => ({ ...p, cornerRadius: Math.max(0, Number(e.target.value) || 0) }))}
+                  className="w-12 px-1 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular"
+                />
+              </label>
+            )}
+
+            {(activeTool === 'paintbrush' || activeTool === 'blob-brush' || activeTool === 'pencil') && (
+              <label className="flex items-center gap-1 text-[var(--vm-text-secondary)]">
+                <span>Brush:</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={64}
+                  value={toolOptions.brushSize}
+                  onChange={(e) => setToolOptions((p) => ({ ...p, brushSize: Math.max(1, Number(e.target.value) || 4) }))}
+                  className="w-12 px-1 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular"
+                />
+              </label>
+            )}
+
+            {firstSel?.type === 'text' && (
+              <div className="flex items-center gap-1 border-l border-[var(--vm-border)] pl-2">
+                <select
+                  value={firstSel.fontFamily ?? 'Plus Jakarta Sans'}
+                  onChange={(e) => onAction(`prop:fontFamily:${e.target.value}`)}
+                  className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-[11px] max-w-[125px]"
+                >
+                  {AVAILABLE_FONTS.map((f) => (
+                    <option key={f} value={f}>{f}</option>
+                  ))}
+                </select>
+                <input
+                  type="number"
+                  min={6}
+                  max={400}
+                  value={firstSel.fontSize ?? 24}
+                  onChange={(e) => onAction(`prop:fontSize:${Math.max(6, Number(e.target.value) || 24)}`)}
+                  className="w-12 px-1 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-center"
+                />
+              </div>
+            )}
+          </div>
+
+          {/* Right side: Quick Document Setup + Preferences buttons matching Ref 4 */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            {hasSelection && (
+              <span className="hidden xl:inline font-mono-tabular text-[11px] text-[var(--vm-text-muted)] mr-1">
+                X:{Math.round(firstSel.x)} Y:{Math.round(firstSel.y)} W:{Math.round(firstSel.width)} H:{Math.round(firstSel.height)}
+              </span>
+            )}
             <button
               type="button"
-              onClick={() => onAction('view:fit')}
-              className="px-2 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] text-[11px] font-mono-tabular text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] flex items-center gap-1"
+              onClick={() => onAction('file:doc-setup')}
+              className="px-2.5 py-0.5 rounded bg-[var(--vm-bg-elevated)] hover:border-sky-500 border border-[var(--vm-border)] text-[11px] font-medium whitespace-nowrap"
             >
-              <span>{Math.round(view.zoom * 100)}%</span>
-              <ChevronDown className="w-3 h-3" />
+              Document Setup
+            </button>
+            <button
+              type="button"
+              onClick={() => onAction('edit:preferences')}
+              className="px-2.5 py-0.5 rounded bg-[var(--vm-bg-elevated)] hover:border-sky-500 border border-[var(--vm-border)] text-[11px] font-medium whitespace-nowrap"
+            >
+              Preferences
             </button>
           </div>
         </div>
-      </div>
+      )}
     </div>
   );
 };

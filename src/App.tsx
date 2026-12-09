@@ -1,15 +1,25 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Minus, Plus } from 'lucide-react';
+import {
+  ChevronLeft,
+  ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
+  Home,
+  Minus,
+  Plus,
+  X,
+} from 'lucide-react';
 import { useVectorEditor } from './app/useVectorEditor';
 import { VectorCanvas } from './canvas/VectorCanvas';
 import { MobileWorkspace } from './components/MobileWorkspace';
 import { PresetTemplateModal } from './components/PresetTemplateModal';
+import { StartWorkspace } from './components/StartWorkspace';
 import { StudioModalType, StudioModals } from './components/StudioModals';
 import { TitleMenuBar } from './components/TitleMenuBar';
 import { ToolsSidebar } from './components/ToolsSidebar';
 import { createDefaultFill, createNewDocument, createVectorObject } from './engine/documentFactory';
 import { nextId } from './engine/pathEngine';
-import { PanelId, ToolId } from './engine/types';
+import { PanelId, PolarPreset, ToolId, VectorDocument } from './engine/types';
 import { exportDocument } from './export/exportEngine';
 import {
   importDxfToObjects,
@@ -35,12 +45,21 @@ declare global {
   }
 }
 
+interface DocumentTab {
+  tabId: string;
+  doc: VectorDocument;
+}
+
 export default function App() {
   const editor = useVectorEditor();
   const [isMobile, setIsMobile] = useState<boolean>(() => typeof window !== 'undefined' && window.innerWidth < 768);
+  const [isHomeView, setIsHomeView] = useState<boolean>(false);
+  const [tabs, setTabs] = useState<DocumentTab[]>(() => [{ tabId: editor.doc.id, doc: editor.doc }]);
+  const [activeTabId, setActiveTabId] = useState<string>(editor.doc.id);
+
   const [presetModal, setPresetModal] = useState<{ open: boolean; tab: 'templates' | 'documents' | 'projects' }>({
     open: false,
-    tab: 'templates',
+    tab: 'documents',
   });
   const [studioModal, setStudioModal] = useState<StudioModalType>(null);
 
@@ -53,13 +72,84 @@ export default function App() {
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  // Listen for Windows Explorer .vmp file open via Electron IPC if present
+  // Keep active tab snapshot synchronized with editor.doc edits
+  useEffect(() => {
+    setTabs((prev) => {
+      const idx = prev.findIndex((t) => t.tabId === activeTabId);
+      if (idx === -1) return prev;
+      const updated = [...prev];
+      updated[idx] = { ...updated[idx], doc: editor.doc };
+      return updated;
+    });
+  }, [activeTabId, editor.doc]);
+
   const { replaceDocument, setStatusMessage } = editor;
+
+  const openDocumentInTab = useCallback(
+    (newDoc: VectorDocument, label?: string) => {
+      const existing = tabs.find((t) => t.doc.id === newDoc.id);
+      if (existing) {
+        setTabs((prev) =>
+          prev.map((t) => (t.tabId === activeTabId ? { ...t, doc: editor.doc } : t))
+        );
+        setActiveTabId(existing.tabId);
+        replaceDocument(existing.tabId === activeTabId ? newDoc : existing.doc, label ?? `Open ${newDoc.name}`);
+      } else {
+        const newTabId = nextId('tab');
+        setTabs((prev) => [
+          ...prev.map((t) => (t.tabId === activeTabId ? { ...t, doc: editor.doc } : t)),
+          { tabId: newTabId, doc: newDoc },
+        ]);
+        setActiveTabId(newTabId);
+        replaceDocument(newDoc, label ?? `Open ${newDoc.name}`);
+      }
+      setIsHomeView(false);
+    },
+    [activeTabId, editor.doc, replaceDocument, tabs]
+  );
+
+  const switchToTab = useCallback(
+    (targetTabId: string) => {
+      if (targetTabId === activeTabId) {
+        setIsHomeView(false);
+        return;
+      }
+      const target = tabs.find((t) => t.tabId === targetTabId);
+      if (!target) return;
+      setTabs((prev) =>
+        prev.map((t) => (t.tabId === activeTabId ? { ...t, doc: editor.doc } : t))
+      );
+      setActiveTabId(targetTabId);
+      replaceDocument(target.doc, `Switch to ${target.doc.name}`);
+      setIsHomeView(false);
+    },
+    [activeTabId, editor.doc, replaceDocument, tabs]
+  );
+
+  const closeTab = useCallback(
+    (targetTabId: string) => {
+      const remaining = tabs.filter((t) => t.tabId !== targetTabId);
+      if (remaining.length === 0) {
+        setTabs([]);
+        setIsHomeView(true);
+        return;
+      }
+      setTabs(remaining);
+      if (targetTabId === activeTabId) {
+        const nextTab = remaining[remaining.length - 1];
+        setActiveTabId(nextTab.tabId);
+        replaceDocument(nextTab.doc, `Switch to ${nextTab.doc.name}`);
+      }
+    },
+    [activeTabId, replaceDocument, tabs]
+  );
+
+  // Listen for Windows Explorer .vmp file open via Electron IPC if present
   useEffect(() => {
     const unsubscribe = window.electronAPI?.onOpenFile?.((content, fileName) => {
       try {
         const parsed = validateVmpProject(content);
-        replaceDocument(parsed, `Open ${fileName}`);
+        openDocumentInTab(parsed, `Open ${fileName}`);
       } catch (err) {
         setStatusMessage(err instanceof Error ? err.message : 'Failed to open .vmp file.');
       }
@@ -67,7 +157,63 @@ export default function App() {
     return () => {
       if (typeof unsubscribe === 'function') unsubscribe();
     };
-  }, [replaceDocument, setStatusMessage]);
+  }, [openDocumentInTab, setStatusMessage]);
+
+  const swapDefaultOrSelectionColors = useCallback(() => {
+    if (editor.selectedObjects.length > 0) {
+      editor.updateSelectedObjects(
+        (o) => ({
+          fill: { type: o.stroke.type, color: o.stroke.color },
+          stroke: { ...o.stroke, type: o.fill.type, color: o.fill.color, width: Math.max(1, o.stroke.width) },
+        }),
+        'Swap Fill & Stroke'
+      );
+    } else {
+      editor.setToolOptions((p) => ({
+        ...p,
+        defaultFill: p.defaultStroke,
+        defaultStroke: p.defaultFill,
+        defaultFillNone: Boolean(p.defaultStrokeNone),
+        defaultStrokeNone: Boolean(p.defaultFillNone),
+      }));
+    }
+  }, [editor]);
+
+  const resetDefaultColors = useCallback(() => {
+    editor.setToolOptions((p) => ({
+      ...p,
+      defaultFill: '#FFFFFF',
+      defaultStroke: '#0F172A',
+      defaultFillNone: false,
+      defaultStrokeNone: false,
+    }));
+    if (editor.selectedIds.length > 0) {
+      editor.updateSelectedObjects(
+        (o) => ({
+          fill: { type: 'solid', color: '#FFFFFF' },
+          stroke: { ...o.stroke, type: 'solid', color: '#0F172A', width: Math.max(1, o.stroke.width) },
+        }),
+        'Default Fill & Stroke'
+      );
+    }
+  }, [editor]);
+
+  const setNoneColor = useCallback(
+    (target: 'fill' | 'stroke') => {
+      if (target === 'fill') {
+        editor.setToolOptions((p) => ({ ...p, defaultFillNone: true }));
+        if (editor.selectedIds.length > 0) {
+          editor.updateSelectedObjects((o) => ({ fill: { type: 'none', color: o.fill.color } }), 'No Fill');
+        }
+      } else {
+        editor.setToolOptions((p) => ({ ...p, defaultStrokeNone: true }));
+        if (editor.selectedIds.length > 0) {
+          editor.updateSelectedObjects((o) => ({ stroke: { ...o.stroke, type: 'none', width: 0 } }), 'No Stroke');
+        }
+      }
+    },
+    [editor]
+  );
 
   // Global Keyboard Shortcuts
   useEffect(() => {
@@ -215,8 +361,24 @@ export default function App() {
         return;
       }
 
-      // Shift+Letter & Single-letter tool shortcuts
+      // Color & Tool single-letter / Shift+Letter shortcuts
       if (!mod && !e.altKey) {
+        if (e.shiftKey && key === 'x') {
+          e.preventDefault();
+          swapDefaultOrSelectionColors();
+          return;
+        }
+        if (!e.shiftKey && key === 'd') {
+          e.preventDefault();
+          resetDefaultColors();
+          return;
+        }
+        if (!e.shiftKey && key === '/') {
+          e.preventDefault();
+          setNoneColor('fill');
+          return;
+        }
+
         if (e.shiftKey) {
           const shiftMap: Record<string, ToolId> = {
             a: 'group-select',
@@ -267,10 +429,56 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [editor]);
+  }, [editor, resetDefaultColors, setNoneColor, swapDefaultOrSelectionColors]);
+
+  const applyPresetWorkspace = useCallback(
+    (preset: 'essentials' | 'illustration' | 'typography' | 'printing') => {
+      if (preset === 'essentials') {
+        editor.setOpenPanels(['properties', 'layers', 'color', 'swatches']);
+        editor.setActiveRightPanel('properties');
+        editor.setPreferences((p) => ({ ...p, workspaceMode: 'standard' }));
+        editor.setStatusMessage('Applied Essentials Workspace');
+      } else if (preset === 'illustration') {
+        editor.setOpenPanels(['layers', 'swatches', 'appearance', 'stroke', 'color', 'gradient', 'pathfinder']);
+        editor.setActiveRightPanel('color');
+        editor.setPreferences((p) => ({ ...p, workspaceMode: 'professional' }));
+        editor.setStatusMessage('Applied Illustration Workspace');
+      } else if (preset === 'typography') {
+        editor.setOpenPanels(['layers', 'character', 'paragraph', 'color', 'swatches', 'properties']);
+        editor.setActiveRightPanel('character');
+        editor.setPreferences((p) => ({ ...p, workspaceMode: 'professional' }));
+        editor.setStatusMessage('Applied Typography Workspace');
+      } else if (preset === 'printing') {
+        editor.setOpenPanels(['layers', 'artboards', 'appearance', 'swatches', 'color', 'doc-info', 'export']);
+        editor.setActiveRightPanel('appearance');
+        editor.setPreferences((p) => ({ ...p, workspaceMode: 'professional' }));
+        editor.setStatusMessage('Applied Printing & Proofing Workspace');
+      }
+    },
+    [editor]
+  );
 
   const handleMenuAction = useCallback(
     async (actionId: string) => {
+      if (actionId.startsWith('prop:fill:')) {
+        const val = actionId.slice('prop:fill:'.length);
+        if (val === 'none') {
+          editor.updateSelectedObjects((o) => ({ fill: { type: 'none', color: o.fill.color } }), 'No Fill');
+        } else {
+          editor.updateSelectedObjects({ fill: { type: 'solid', color: val } }, 'Fill Color');
+        }
+        return;
+      }
+
+      if (actionId.startsWith('prop:stroke:')) {
+        const hex = actionId.slice('prop:stroke:'.length);
+        editor.updateSelectedObjects(
+          (o) => ({ stroke: { ...o.stroke, type: 'solid', color: hex, width: Math.max(1, o.stroke.width) } }),
+          'Stroke Color'
+        );
+        return;
+      }
+
       if (actionId.startsWith('prop:strokeWidth:')) {
         const w = Number(actionId.split(':')[2]) || 0;
         editor.updateSelectedObjects(
@@ -280,7 +488,38 @@ export default function App() {
         return;
       }
 
+      if (actionId.startsWith('prop:dash:')) {
+        const kind = actionId.split(':')[2];
+        const dashArray = kind === 'dashed' ? [10, 6] : kind === 'dotted' ? [2, 6] : [];
+        editor.updateSelectedObjects(
+          (o) => ({ stroke: { ...o.stroke, dashArray, type: o.stroke.type === 'none' ? 'solid' : o.stroke.type } }),
+          `Stroke ${kind}`
+        );
+        return;
+      }
+
+      if (actionId.startsWith('prop:opacity:')) {
+        const pct = Math.max(0, Math.min(100, Number(actionId.split(':')[2]) || 100));
+        editor.updateSelectedObjects({ opacity: Number((pct / 100).toFixed(2)) }, `Opacity ${pct}%`);
+        return;
+      }
+
+      if (actionId.startsWith('prop:fontFamily:')) {
+        const ff = actionId.slice('prop:fontFamily:'.length);
+        editor.updateSelectedObjects({ fontFamily: ff }, 'Font Family');
+        return;
+      }
+
+      if (actionId.startsWith('prop:fontSize:')) {
+        const fs = Math.max(6, Number(actionId.slice('prop:fontSize:'.length)) || 24);
+        editor.updateSelectedObjects({ fontSize: fs }, 'Font Size');
+        return;
+      }
+
       switch (actionId) {
+        case 'file:home':
+          setIsHomeView(true);
+          break;
         case 'file:new':
           setPresetModal({ open: true, tab: 'documents' });
           break;
@@ -321,6 +560,7 @@ export default function App() {
         case 'file:export':
           if (!editor.openPanels.includes('export')) editor.togglePanel('export');
           editor.setActiveRightPanel('export');
+          setIsHomeView(false);
           break;
         case 'file:doc-setup':
           setStudioModal('doc-setup');
@@ -337,10 +577,7 @@ export default function App() {
           window.print();
           break;
         case 'file:close':
-          editor.replaceDocument(
-            createNewDocument({ name: 'Untitled Illustration', width: 1080, height: 1080 }),
-            'New Empty Document'
-          );
+          closeTab(activeTabId);
           break;
         case 'file:exit':
           if (window.electronAPI?.close) window.electronAPI.close();
@@ -458,9 +695,11 @@ export default function App() {
           break;
         case 'type:create':
           editor.setActiveTool('text');
+          setIsHomeView(false);
           break;
         case 'type:on-path':
           editor.setActiveTool('type-on-path');
+          setIsHomeView(false);
           break;
         case 'type:bangla': {
           const layer = editor.doc.layers.find((l) => l.id === editor.doc.activeLayerId) ?? editor.doc.layers[0];
@@ -477,6 +716,7 @@ export default function App() {
             fill: createDefaultFill({ color: '#0F172A' }),
           });
           editor.addObjects([bn], true, 'Insert Bangla Text');
+          setIsHomeView(false);
           break;
         }
         case 'fx:shadow':
@@ -532,6 +772,11 @@ export default function App() {
         case 'view:actual':
           editor.setView((v) => ({ ...v, zoom: 1, panX: 0, panY: 0 }));
           break;
+        case 'view:clear-guides':
+          editor.commitDoc((d) => {
+            d.guides = [];
+          }, 'Clear All Guides');
+          break;
         case 'help:shortcuts':
           setStudioModal('shortcuts');
           break;
@@ -549,7 +794,7 @@ export default function App() {
           break;
       }
     },
-    [editor]
+    [activeTabId, closeTab, editor]
   );
 
   const handleOpenVmpFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -559,7 +804,7 @@ export default function App() {
     try {
       const text = await file.text();
       const parsed = validateVmpProject(text);
-      editor.replaceDocument(parsed, `Open ${file.name}`);
+      openDocumentInTab(parsed, `Open ${file.name}`);
     } catch (err) {
       editor.setStatusMessage(err instanceof Error ? err.message : 'Invalid .vmp file');
     }
@@ -575,7 +820,7 @@ export default function App() {
     try {
       if (ext === 'vmp') {
         const parsed = validateVmpProject(await file.text());
-        editor.replaceDocument(parsed, `Import ${file.name}`);
+        openDocumentInTab(parsed, `Import ${file.name}`);
       } else if (ext === 'svg') {
         const pkg = importSvgPackage(await file.text(), layer.id);
         if (pkg.objects.length === 0) {
@@ -591,13 +836,16 @@ export default function App() {
         if (pkg.rootIds.length > 0) {
           editor.setSelectedIds(pkg.rootIds);
         }
+        setIsHomeView(false);
         editor.setStatusMessage(`Imported ${pkg.objects.length} editable SVG element(s)`);
       } else if (ext === 'dxf') {
         const objs = importDxfToObjects(await file.text(), layer.id);
         editor.addObjects(objs, true, `Import DXF (${objs.length} items)`);
+        setIsHomeView(false);
       } else if (['png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif'].includes(ext)) {
         const imgObj = await readImageFileAsVectorObject(file, layer.id);
         editor.addObjects([imgObj], true, `Import Image: ${file.name}`);
+        setIsHomeView(false);
       } else if (ext === 'pdf') {
         editor.setStatusMessage('Extracting editable vector paths from PDF...');
         const pdfObjs = await importPdfToObjects(await file.arrayBuffer(), layer.id);
@@ -606,6 +854,7 @@ export default function App() {
           return;
         }
         editor.addObjects(pdfObjs, true, `Import PDF (${pdfObjs.length} paths)`);
+        setIsHomeView(false);
         editor.setStatusMessage(`Imported ${pdfObjs.length} editable vector path(s) from PDF`);
       } else {
         editor.setStatusMessage(`Unsupported file format: .${ext}`);
@@ -635,7 +884,7 @@ export default function App() {
       onPushSnapshot={editor.pushCurrentSnapshotToHistory}
       onAddObjects={editor.addObjects}
       onModifyAnchor={editor.modifyAnchor}
-      onApplyPathfinderUnite={() => editor.applyPathfinder('unite')}
+      onApplyPathfinderUnite={(ids) => editor.applyPathfinder('unite', ids)}
       onDeleteSelected={editor.deleteSelected}
       onCopy={editor.copySelected}
       onCut={editor.cutSelected}
@@ -705,6 +954,19 @@ export default function App() {
     return null;
   };
 
+  const activeAbIndex = Math.max(
+    0,
+    editor.doc.artboards.findIndex((ab) => ab.id === editor.doc.activeArtboardId)
+  );
+  const switchArtboardByIndex = (idx: number) => {
+    const clamped = Math.max(0, Math.min(editor.doc.artboards.length - 1, idx));
+    const ab = editor.doc.artboards[clamped];
+    if (!ab) return;
+    editor.commitDoc((d) => {
+      d.activeArtboardId = ab.id;
+    }, `Focus ${ab.name}`);
+  };
+
   return (
     <>
       <input ref={openVmpInputRef} type="file" accept=".vmp,application/json" className="hidden" onChange={handleOpenVmpFile} />
@@ -746,6 +1008,10 @@ export default function App() {
               doc={editor.doc}
               selectedObjects={editor.selectedObjects}
               activeTool={editor.activeTool}
+              onSelectTool={(t) => {
+                editor.setActiveTool(t);
+                setIsHomeView(false);
+              }}
               toolOptions={editor.toolOptions}
               setToolOptions={editor.setToolOptions}
               workspaceMode={editor.preferences.workspaceMode}
@@ -768,169 +1034,459 @@ export default function App() {
               onOpenAi={() => {
                 if (!editor.openPanels.includes('ai-assistant')) editor.togglePanel('ai-assistant');
                 editor.setActiveRightPanel('ai-assistant');
+                setIsHomeView(false);
               }}
+              isHomeView={isHomeView}
+              onToggleHomeView={() => setIsHomeView((v) => !v)}
+              onApplyPresetWorkspace={applyPresetWorkspace}
             />
           )}
 
-          {/* Middle Creative Workspace */}
-          <div className="flex-1 min-h-0 flex overflow-hidden">
-            {!editor.view.presentationMode && (
-              <ToolsSidebar
-                activeTool={editor.activeTool}
-                onSelectTool={editor.setActiveTool}
-                workspaceMode={editor.preferences.workspaceMode}
-                fillColor={editor.selectedObjects[0]?.fill.color || editor.toolOptions.defaultFill}
-                strokeColor={editor.selectedObjects[0]?.stroke.color || editor.toolOptions.defaultStroke}
-                onSwapColors={() => {
-                  if (editor.selectedObjects.length > 0) {
-                    editor.updateSelectedObjects(
-                      (o) => ({
-                        fill: { type: o.stroke.type, color: o.stroke.color },
-                        stroke: { ...o.stroke, type: o.fill.type, color: o.fill.color, width: Math.max(1, o.stroke.width) },
-                      }),
-                      'Swap Fill & Stroke'
-                    );
-                  } else {
-                    editor.setToolOptions((p) => ({
-                      ...p,
-                      defaultFill: p.defaultStroke,
-                      defaultStroke: p.defaultFill,
-                    }));
-                  }
-                }}
-                onChangeFill={(color) => {
-                  editor.setToolOptions((p) => ({ ...p, defaultFill: color }));
-                  if (editor.selectedIds.length > 0) {
-                    editor.updateSelectedObjects({ fill: { type: 'solid', color } }, 'Fill Color');
-                  }
-                }}
-                onChangeStroke={(color) => {
-                  editor.setToolOptions((p) => ({ ...p, defaultStroke: color }));
-                  if (editor.selectedIds.length > 0) {
-                    editor.updateSelectedObjects(
-                      (o) => ({ stroke: { ...o.stroke, type: 'solid', color, width: Math.max(1, o.stroke.width) } }),
-                      'Stroke Color'
-                    );
-                  }
-                }}
-              />
-            )}
+          {/* Multi-Document Tab Strip (Matching Reference 4) */}
+          {!isHomeView && !editor.view.presentationMode && (
+            <div className="h-7 px-1.5 bg-[var(--vm-bg-app)] border-b border-[var(--vm-border)] flex items-center gap-1 overflow-x-auto shrink-0 select-none">
+              <button
+                type="button"
+                onClick={() => setIsHomeView(true)}
+                title="Home / Start Screen"
+                className="p-1 rounded hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] shrink-0"
+              >
+                <Home className="w-3.5 h-3.5" />
+              </button>
 
-            {/* Central Infinite Canvas */}
-            <div className="flex-1 min-w-0 h-full relative flex flex-col">
-              {editor.preferences.workspaceMode === 'beginner' && !editor.preferences.onboardingDismissed && (
-                <div className="px-4 py-2 bg-sky-500/10 border-b border-sky-500/25 flex items-center justify-between text-xs">
-                  <span>
-                    <strong className="text-sky-400">Beginner Mode:</strong> Pick a ready-made design in{' '}
+              {tabs.map((tab) => {
+                const isActive = tab.tabId === activeTabId;
+                const d = isActive ? editor.doc : tab.doc;
+                return (
+                  <div
+                    key={tab.tabId}
+                    onClick={() => switchToTab(tab.tabId)}
+                    className={`group flex items-center gap-2 px-2.5 h-6 rounded-t text-[11px] cursor-pointer border-t border-x shrink-0 ${
+                      isActive
+                        ? 'bg-[var(--vm-bg-canvas-void)] border-[var(--vm-border)] text-[var(--vm-text-primary)] font-medium'
+                        : 'bg-[var(--vm-bg-panel)] border-transparent text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]'
+                    }`}
+                  >
+                    <span className="truncate max-w-[200px]">
+                      {d.name} @ {isActive ? Math.round(editor.view.zoom * 100) : 100}% ({d.colorMode} Preview)
+                    </span>
                     <button
                       type="button"
-                      onClick={() => setPresetModal({ open: true, tab: 'templates' })}
-                      className="underline font-semibold text-sky-400"
+                      title="Close Tab"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        closeTab(tab.tabId);
+                      }}
+                      className="p-0.5 rounded opacity-60 group-hover:opacity-100 hover:bg-rose-500/20 hover:text-rose-400"
                     >
-                      Templates &amp; Presets
-                    </button>{' '}
-                    or insert shapes from the right-hand Assets panel.
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => editor.setPreferences((p) => ({ ...p, onboardingDismissed: true }))}
-                    className="text-[11px] text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)]"
-                  >
-                    Dismiss
-                  </button>
-                </div>
-              )}
-              {canvasElement}
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                );
+              })}
+
+              <button
+                type="button"
+                onClick={() => setPresetModal({ open: true, tab: 'documents' })}
+                title="New Document Tab (Ctrl+N)"
+                className="p-1 rounded hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)] shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+              </button>
             </div>
+          )}
 
-            {!editor.view.presentationMode && (
-              <RightDockPanels
-                doc={editor.doc}
-                activeArtboard={editor.activeArtboard}
-                selectedObjects={editor.selectedObjects}
-                selectedIds={editor.selectedIds}
-                setSelectedIds={editor.setSelectedIds}
-                activeTool={editor.activeTool}
-                history={editor.history}
-                historyIndex={editor.historyIndex}
-                onJumpHistory={editor.jumpToHistory}
-                openPanels={editor.openPanels}
-                activeRightPanel={editor.activeRightPanel}
-                setActiveRightPanel={editor.setActiveRightPanel}
-                onTogglePanel={editor.togglePanel}
-                onCommitDoc={editor.commitDoc}
-                onUpdateSelected={editor.updateSelectedObjects}
-                onAddObjects={editor.addObjects}
-                onAlign={editor.alignSelected}
-                onDistribute={editor.distributeSelected}
-                onPathfinder={editor.applyPathfinder}
-                onApplyGradient={editor.applyGradientPreset}
-                onApplyPalette={editor.applyColorPaletteToSelection}
-                onAddLayer={editor.addLayer}
-                onDeleteLayer={editor.deleteLayer}
-                onDuplicateLayer={editor.duplicateLayer}
-                onAddArtboard={editor.addArtboard}
-                onExpandToPaths={editor.expandSelectedToPaths}
-                onStatus={editor.setStatusMessage}
-              />
-            )}
-          </div>
+          {/* Main View: Home Start Screen (Ref 1/2) OR Full Studio Workspace (Ref 4) */}
+          {isHomeView ? (
+            <StartWorkspace
+              currentDoc={editor.doc}
+              onOpenNewDialog={() => setPresetModal({ open: true, tab: 'documents' })}
+              onOpenFileDialog={() => openVmpInputRef.current?.click()}
+              onImportFileDialog={() => importFileInputRef.current?.click()}
+              onOpenDocument={(newDoc, label) => openDocumentInTab(newDoc, label)}
+              onReturnToCanvas={() => {
+                if (tabs.length === 0) {
+                  const fallback = createNewDocument({ name: 'Untitled-1', width: 1080, height: 1080 });
+                  openDocumentInTab(fallback, 'New Document');
+                } else {
+                  setIsHomeView(false);
+                }
+              }}
+              onOpenAi={() => {
+                if (!editor.openPanels.includes('ai-assistant')) editor.togglePanel('ai-assistant');
+                editor.setActiveRightPanel('ai-assistant');
+                setIsHomeView(false);
+              }}
+            />
+          ) : (
+            <>
+              {/* Middle Creative Workspace */}
+              <div className="flex-1 min-h-0 flex overflow-hidden">
+                {!editor.view.presentationMode && (
+                  <ToolsSidebar
+                    activeTool={editor.activeTool}
+                    onSelectTool={editor.setActiveTool}
+                    workspaceMode={editor.preferences.workspaceMode}
+                    fillColor={editor.selectedObjects[0]?.fill.color || editor.toolOptions.defaultFill}
+                    strokeColor={editor.selectedObjects[0]?.stroke.color || editor.toolOptions.defaultStroke}
+                    fillNone={
+                      editor.selectedObjects[0]
+                        ? editor.selectedObjects[0].fill.type === 'none'
+                        : editor.toolOptions.defaultFillNone
+                    }
+                    strokeNone={
+                      editor.selectedObjects[0]
+                        ? editor.selectedObjects[0].stroke.type === 'none'
+                        : editor.toolOptions.defaultStrokeNone
+                    }
+                    onSwapColors={swapDefaultOrSelectionColors}
+                    onResetDefaultColors={resetDefaultColors}
+                    onSetNoneColor={setNoneColor}
+                    onChangeFill={(color) => {
+                      editor.setToolOptions((p) => ({ ...p, defaultFill: color, defaultFillNone: false }));
+                      if (editor.selectedIds.length > 0) {
+                        editor.updateSelectedObjects({ fill: { type: 'solid', color } }, 'Fill Color');
+                      }
+                    }}
+                    onChangeStroke={(color) => {
+                      editor.setToolOptions((p) => ({ ...p, defaultStroke: color, defaultStrokeNone: false }));
+                      if (editor.selectedIds.length > 0) {
+                        editor.updateSelectedObjects(
+                          (o) => ({ stroke: { ...o.stroke, type: 'solid', color, width: Math.max(1, o.stroke.width) } }),
+                          'Stroke Color'
+                        );
+                      }
+                    }}
+                  />
+                )}
 
-          {/* Bottom Status Bar */}
-          {!editor.view.presentationMode && (
-            <footer className="h-6 px-3 bg-[var(--vm-bg-panel)] border-t border-[var(--vm-border)] flex items-center justify-between text-[11px] text-[var(--vm-text-secondary)] select-none shrink-0">
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => handleMenuAction('view:zoom-out')}
-                    className="p-0.5 rounded hover:bg-[var(--vm-bg-elevated)]"
-                    title="Zoom Out"
-                  >
-                    <Minus className="w-3 h-3" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={editor.zoomToFit}
-                    className="px-1.5 font-mono-tabular hover:text-[var(--vm-text-primary)]"
-                    title="Click to Fit Artboard"
-                  >
-                    {Math.round(editor.view.zoom * 100)}%
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleMenuAction('view:zoom-in')}
-                    className="p-0.5 rounded hover:bg-[var(--vm-bg-elevated)]"
-                    title="Zoom In"
-                  >
-                    <Plus className="w-3 h-3" />
-                  </button>
+                {/* Central Infinite Canvas */}
+                <div className="flex-1 min-w-0 h-full relative flex flex-col">
+                  {editor.preferences.workspaceMode === 'beginner' && !editor.preferences.onboardingDismissed && (
+                    <div className="px-4 py-2 bg-sky-500/10 border-b border-sky-500/25 flex items-center justify-between text-xs">
+                      <span>
+                        <strong className="text-sky-400">Beginner Mode:</strong> Pick a ready-made design in{' '}
+                        <button
+                          type="button"
+                          onClick={() => setPresetModal({ open: true, tab: 'templates' })}
+                          className="underline font-semibold text-sky-400"
+                        >
+                          Templates &amp; Presets
+                        </button>{' '}
+                        or insert shapes from the right-hand Assets panel.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => editor.setPreferences((p) => ({ ...p, onboardingDismissed: true }))}
+                        className="text-[11px] text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)]"
+                      >
+                        Dismiss
+                      </button>
+                    </div>
+                  )}
+                  {canvasElement}
                 </div>
-                <span className="text-[var(--vm-border)]">|</span>
-                <select
-                  value={editor.doc.activeArtboardId}
-                  onChange={(e) =>
-                    editor.commitDoc((d) => {
-                      d.activeArtboardId = e.target.value;
-                    }, 'Switch Artboard')
-                  }
-                  className="bg-transparent text-[11px] focus:outline-none"
-                >
-                  {editor.doc.artboards.map((ab) => (
-                    <option key={ab.id} value={ab.id} className="bg-[var(--vm-bg-panel)]">
-                      {ab.name} ({ab.width}×{ab.height})
-                    </option>
-                  ))}
-                </select>
-                <span className="text-[var(--vm-border)]">|</span>
-                <span className="truncate">{editor.statusMessage}</span>
+
+                {!editor.view.presentationMode && (
+                  <RightDockPanels
+                    doc={editor.doc}
+                    activeArtboard={editor.activeArtboard}
+                    selectedObjects={editor.selectedObjects}
+                    selectedIds={editor.selectedIds}
+                    setSelectedIds={editor.setSelectedIds}
+                    activeTool={editor.activeTool}
+                    history={editor.history}
+                    historyIndex={editor.historyIndex}
+                    onJumpHistory={editor.jumpToHistory}
+                    openPanels={editor.openPanels}
+                    activeRightPanel={editor.activeRightPanel}
+                    setActiveRightPanel={editor.setActiveRightPanel}
+                    onTogglePanel={editor.togglePanel}
+                    onCommitDoc={editor.commitDoc}
+                    onUpdateSelected={editor.updateSelectedObjects}
+                    onAddObjects={editor.addObjects}
+                    onAlign={editor.alignSelected}
+                    onDistribute={editor.distributeSelected}
+                    onPathfinder={editor.applyPathfinder}
+                    onApplyGradient={editor.applyGradientPreset}
+                    onApplyPalette={editor.applyColorPaletteToSelection}
+                    onAddLayer={editor.addLayer}
+                    onDeleteLayer={editor.deleteLayer}
+                    onDuplicateLayer={editor.duplicateLayer}
+                    onAddArtboard={editor.addArtboard}
+                    onExpandToPaths={editor.expandSelectedToPaths}
+                    onStatus={editor.setStatusMessage}
+                    defaultFillColor={editor.toolOptions.defaultFill}
+                    defaultStrokeColor={editor.toolOptions.defaultStroke}
+                    onChangeDefaultFill={(hex) =>
+                      editor.setToolOptions((p) =>
+                        hex === null ? { ...p, defaultFillNone: true } : { ...p, defaultFill: hex, defaultFillNone: false }
+                      )
+                    }
+                    onChangeDefaultStroke={(hex) =>
+                      editor.setToolOptions((p) =>
+                        hex === null ? { ...p, defaultStrokeNone: true } : { ...p, defaultStroke: hex, defaultStrokeNone: false }
+                      )
+                    }
+                  />
+                )}
               </div>
-              <div className="hidden sm:flex items-center gap-3 text-[11px] text-[var(--vm-text-muted)] shrink-0">
-                <span>{editor.doc.colorMode}</span>
-                <span>·</span>
-                <span>VECTOR MASTER v1.0</span>
-              </div>
-            </footer>
+
+              {/* Bottom Status Bar with Precision CAD Controls */}
+              {!editor.view.presentationMode && (
+                <footer className="h-7 px-2 bg-[var(--vm-bg-panel)] border-t border-[var(--vm-border)] flex items-center justify-between gap-2 text-[11px] text-[var(--vm-text-secondary)] select-none shrink-0 overflow-x-auto">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    {/* Zoom Preset Selector + +/- */}
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleMenuAction('view:zoom-out')}
+                        className="p-0.5 rounded hover:bg-[var(--vm-bg-elevated)]"
+                        title="Zoom Out"
+                      >
+                        <Minus className="w-3 h-3" />
+                      </button>
+                      <select
+                        value="custom"
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          if (val === 'fit') editor.zoomToFit();
+                          else editor.setView((v) => ({ ...v, zoom: Number(val) }));
+                        }}
+                        className="bg-[var(--vm-bg-app)] border border-[var(--vm-border)] rounded px-1 py-0 text-[11px] font-mono-tabular focus:outline-none"
+                        title="Zoom Level"
+                      >
+                        <option value="custom">{Math.round(editor.view.zoom * 100)}%</option>
+                        <option value="0.25">25%</option>
+                        <option value="0.5">50%</option>
+                        <option value="0.667">66.7%</option>
+                        <option value="1">100%</option>
+                        <option value="1.5">150%</option>
+                        <option value="2">200%</option>
+                        <option value="4">400%</option>
+                        <option value="fit">Fit Artboard</option>
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => handleMenuAction('view:zoom-in')}
+                        className="p-0.5 rounded hover:bg-[var(--vm-bg-elevated)]"
+                        title="Zoom In"
+                      >
+                        <Plus className="w-3 h-3" />
+                      </button>
+                    </div>
+
+                    <span className="text-[var(--vm-border)]">|</span>
+
+                    {/* Artboard Pager Controls */}
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={activeAbIndex === 0}
+                        onClick={() => switchArtboardByIndex(0)}
+                        title="First Artboard"
+                        className="p-0.5 rounded hover:bg-[var(--vm-bg-elevated)] disabled:opacity-35"
+                      >
+                        <ChevronsLeft className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={activeAbIndex === 0}
+                        onClick={() => switchArtboardByIndex(activeAbIndex - 1)}
+                        title="Previous Artboard"
+                        className="p-0.5 rounded hover:bg-[var(--vm-bg-elevated)] disabled:opacity-35"
+                      >
+                        <ChevronLeft className="w-3 h-3" />
+                      </button>
+                      <select
+                        value={editor.doc.activeArtboardId}
+                        onChange={(e) =>
+                          editor.commitDoc((d) => {
+                            d.activeArtboardId = e.target.value;
+                          }, 'Switch Artboard')
+                        }
+                        className="bg-transparent px-1 text-[11px] font-mono-tabular focus:outline-none max-w-[140px]"
+                      >
+                        {editor.doc.artboards.map((ab, idx) => (
+                          <option key={ab.id} value={ab.id} className="bg-[var(--vm-bg-panel)]">
+                            {idx + 1} · {ab.name} ({ab.width}×{ab.height})
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={activeAbIndex >= editor.doc.artboards.length - 1}
+                        onClick={() => switchArtboardByIndex(activeAbIndex + 1)}
+                        title="Next Artboard"
+                        className="p-0.5 rounded hover:bg-[var(--vm-bg-elevated)] disabled:opacity-35"
+                      >
+                        <ChevronRight className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={activeAbIndex >= editor.doc.artboards.length - 1}
+                        onClick={() => switchArtboardByIndex(editor.doc.artboards.length - 1)}
+                        title="Last Artboard"
+                        className="p-0.5 rounded hover:bg-[var(--vm-bg-elevated)] disabled:opacity-35"
+                      >
+                        <ChevronsRight className="w-3 h-3" />
+                      </button>
+                    </div>
+
+                    <span className="text-[var(--vm-border)]">|</span>
+                    <span className="truncate max-w-[200px]">{editor.statusMessage}</span>
+                  </div>
+
+                  {/* CAD Precision Controls: Rulers, Grid, Magnetic Snap, OSNAP Sub-modes, Polar Tracking */}
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => editor.setView((v) => ({ ...v, showRulers: !v.showRulers }))}
+                      title="Toggle Top & Left Rulers (Drag onto canvas to create guide lines)"
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-mono-tabular border transition-colors ${
+                        editor.view.showRulers
+                          ? 'bg-sky-500/20 border-sky-500/50 text-sky-300'
+                          : 'bg-[var(--vm-bg-app)] border-[var(--vm-border)] text-[var(--vm-text-muted)]'
+                      }`}
+                    >
+                      RULERS
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => editor.setView((v) => ({ ...v, showGrid: !v.showGrid }))}
+                      title="Toggle Grid Visibility"
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-mono-tabular border transition-colors ${
+                        editor.view.showGrid
+                          ? 'bg-sky-500/20 border-sky-500/50 text-sky-300'
+                          : 'bg-[var(--vm-bg-app)] border-[var(--vm-border)] text-[var(--vm-text-muted)]'
+                      }`}
+                    >
+                      GRID
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => editor.setView((v) => ({ ...v, snapToGrid: !v.snapToGrid }))}
+                      title="Toggle Magnetic Grid Intersection Snapping"
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-mono-tabular border transition-colors ${
+                        editor.view.snapToGrid
+                          ? 'bg-amber-500/20 border-amber-500/50 text-amber-300'
+                          : 'bg-[var(--vm-bg-app)] border-[var(--vm-border)] text-[var(--vm-text-muted)]'
+                      }`}
+                    >
+                      SNAP
+                    </button>
+
+                    <span className="text-[var(--vm-border)] mx-0.5">|</span>
+
+                    {/* OSNAP Master + Individual Point Modes */}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        editor.setView((v) => ({
+                          ...v,
+                          snapToPoint: !v.snapToPoint,
+                          snapToObject: !v.snapToPoint,
+                        }))
+                      }
+                      title="Toggle Object Snapping (OSNAP)"
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-mono-tabular border transition-colors ${
+                        editor.view.snapToPoint
+                          ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
+                          : 'bg-[var(--vm-bg-app)] border-[var(--vm-border)] text-[var(--vm-text-muted)]'
+                      }`}
+                    >
+                      OSNAP
+                    </button>
+                    {editor.view.snapToPoint && (
+                      <div className="hidden lg:flex items-center gap-0.5">
+                        {(
+                          [
+                            { key: 'snapEndpoints', short: 'END', title: 'Snap End Point' },
+                            { key: 'snapMidpoints', short: 'MID', title: 'Snap Mid Point' },
+                            { key: 'snapIntersections', short: 'INT', title: 'Snap Intersection Point' },
+                            { key: 'snapPerpendicular', short: 'PERP', title: 'Snap Perpendicular Point' },
+                            { key: 'snapVertices', short: 'VTX', title: 'Snap Vertex Point' },
+                          ] as const
+                        ).map((item) => {
+                          const active = editor.view[item.key] ?? true;
+                          return (
+                            <button
+                              key={item.key}
+                              type="button"
+                              title={item.title}
+                              onClick={() =>
+                                editor.setView((v) => ({
+                                  ...v,
+                                  [item.key]: !(v[item.key] ?? true),
+                                }))
+                              }
+                              className={`px-1 py-0.5 rounded text-[9px] font-mono-tabular border transition-colors ${
+                                active
+                                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                                  : 'bg-[var(--vm-bg-app)] border-[var(--vm-border)] text-[var(--vm-text-muted)] opacity-60'
+                              }`}
+                            >
+                              {item.short}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    <span className="text-[var(--vm-border)] mx-0.5">|</span>
+
+                    {/* Polar Tracking Toggle + Angle Selector */}
+                    <div className="flex items-center gap-0.5">
+                      <button
+                        type="button"
+                        onClick={() => editor.setView((v) => ({ ...v, polarEnabled: !(v.polarEnabled ?? true) }))}
+                        title="Toggle Polar Tracking (30°, 45°, 60°, 75°, 90°)"
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-mono-tabular border transition-colors ${
+                          editor.view.polarEnabled ?? true
+                            ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
+                            : 'bg-[var(--vm-bg-app)] border-[var(--vm-border)] text-[var(--vm-text-muted)]'
+                        }`}
+                      >
+                        POLAR
+                      </button>
+                      <select
+                        value={editor.view.polarPreset ?? '30-45-60-75-90'}
+                        onChange={(e) =>
+                          editor.setView((v) => ({
+                            ...v,
+                            polarEnabled: true,
+                            polarPreset: e.target.value as PolarPreset,
+                          }))
+                        }
+                        title="Polar Tracking Angles"
+                        className="bg-[var(--vm-bg-app)] border border-[var(--vm-border)] rounded px-1 py-0.5 text-[10px] font-mono-tabular text-[var(--vm-text-secondary)] focus:outline-none"
+                      >
+                        <option value="30-45-60-75-90">30°,45°,60°,75°,90°</option>
+                        <option value="15">15° Inc</option>
+                        <option value="30">30° Inc</option>
+                        <option value="45">45° Inc</option>
+                        <option value="90">90° Ortho</option>
+                      </select>
+                    </div>
+
+                    <span className="hidden xl:inline text-[var(--vm-border)] mx-0.5">|</span>
+
+                    <div className="hidden xl:flex items-center gap-2 text-[11px] text-[var(--vm-text-muted)]">
+                      <button
+                        type="button"
+                        onClick={() => handleMenuAction('file:toggle-color-mode')}
+                        title="Click to toggle RGB / CMYK"
+                        className="px-1.5 py-0 rounded hover:bg-[var(--vm-bg-elevated)] hover:text-[var(--vm-text-primary)] font-mono-tabular"
+                      >
+                        {editor.doc.colorMode}
+                      </button>
+                      <span>·</span>
+                      <span>v1.0</span>
+                    </div>
+                  </div>
+                </footer>
+              )}
+            </>
           )}
         </div>
       )}
@@ -939,7 +1495,7 @@ export default function App() {
         isOpen={presetModal.open}
         initialTab={presetModal.tab}
         onClose={() => setPresetModal((p) => ({ ...p, open: false }))}
-        onCreateDocument={(newDoc, label) => editor.replaceDocument(newDoc, label)}
+        onCreateDocument={(newDoc, label) => openDocumentInTab(newDoc, label)}
         onApplyPalette={editor.applyColorPaletteToSelection}
       />
 

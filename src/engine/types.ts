@@ -279,17 +279,38 @@ export interface VectorDocument {
   gridSubdivisions: number;
 }
 
+export type SnapPointType =
+  | 'grid'
+  | 'guide'
+  | 'endpoint'
+  | 'midpoint'
+  | 'intersection'
+  | 'perpendicular'
+  | 'vertex'
+  | 'polar';
+
+export type PolarPreset = '30-45-60-75-90' | '15' | '30' | '45' | '90';
+
 export interface ViewSettings {
   zoom: number;
   panX: number;
   panY: number;
   showRulers: boolean;
   showGuides: boolean;
+  lockGuides?: boolean;
   showSmartGuides: boolean;
   showGrid: boolean;
   snapToGrid: boolean;
   snapToPoint: boolean;
   snapToObject: boolean;
+  snapToGuides?: boolean;
+  snapEndpoints?: boolean;
+  snapMidpoints?: boolean;
+  snapIntersections?: boolean;
+  snapPerpendicular?: boolean;
+  snapVertices?: boolean;
+  polarEnabled?: boolean;
+  polarPreset?: PolarPreset;
   showEdges: boolean;
   presentationMode: boolean;
 }

@@ -52,18 +52,18 @@
   }
 
   .dark {
-    --vm-bg-app: #121417;
-    --vm-bg-panel: #1a1d21;
-    --vm-bg-elevated: #22262c;
-    --vm-bg-canvas-void: #0d0f12;
-    --vm-border: #2c313a;
-    --vm-border-subtle: #23272f;
-    --vm-text-primary: #eceff4;
-    --vm-text-secondary: #9ca3af;
-    --vm-text-muted: #6b7280;
+    --vm-bg-app: #262626;
+    --vm-bg-panel: #323232;
+    --vm-bg-elevated: #3c3c3f;
+    --vm-bg-canvas-void: #4a4a4d;
+    --vm-border: #48484c;
+    --vm-border-subtle: #3b3b3f;
+    --vm-text-primary: #f1f5f9;
+    --vm-text-secondary: #c4c9d1;
+    --vm-text-muted: #8b929e;
     --vm-accent: #38bdf8;
     --vm-accent-hover: #0ea5e9;
-    --vm-accent-soft: rgba(56, 189, 248, 0.14);
+    --vm-accent-soft: rgba(56, 189, 248, 0.16);
   }
 
   html,

@@ -1,4 +1,5 @@
 import { EditorPreferences, ProjectSummary, VectorDocument } from '../engine/types';
+import { renderDocumentThumbnailSvg } from '../export/exportEngine';
 
 const DB_NAME = 'vector_master_db';
 const DB_VERSION = 1;
@@ -57,6 +58,7 @@ function toProjectSummary(d: VectorDocument): ProjectSummary {
     width: d.artboards?.[0]?.width ?? 1080,
     height: d.artboards?.[0]?.height ?? 1080,
     objectCount: d.objects ? Object.keys(d.objects).length : 0,
+    previewSvg: renderDocumentThumbnailSvg(d),
   };
 }
 

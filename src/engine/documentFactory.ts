@@ -150,6 +150,22 @@ export function createVectorObject(
   };
 }
 
+export function pxToUnit(px: number, unit: UnitType): number {
+  if (unit === 'px') return Math.round(px * 100) / 100;
+  if (unit === 'pt') return Math.round(px * 0.75 * 100) / 100;
+  if (unit === 'in') return Math.round((px / 96) * 100) / 100;
+  if (unit === 'mm') return Math.round(((px / 96) * 25.4) * 100) / 100;
+  return px;
+}
+
+export function unitToPx(val: number, unit: UnitType): number {
+  if (unit === 'px') return Math.round(val);
+  if (unit === 'pt') return Math.round(val / 0.75);
+  if (unit === 'in') return Math.round(val * 96);
+  if (unit === 'mm') return Math.round((val / 25.4) * 96);
+  return Math.round(val);
+}
+
 export function createNewDocument(options?: {
   name?: string;
   width?: number;
@@ -159,6 +175,7 @@ export function createNewDocument(options?: {
   resolution?: number;
   bleed?: number;
   background?: string;
+  artboardCount?: number;
   starterContent?: boolean;
 }): VectorDocument {
   const now = new Date().toISOString();
@@ -166,16 +183,18 @@ export function createNewDocument(options?: {
   const layerId = nextId('lyr');
   const width = options?.width ?? 1080;
   const height = options?.height ?? 1080;
+  const abCount = Math.max(1, Math.min(12, options?.artboardCount ?? 1));
 
-  const artboard: Artboard = {
-    id: artboardId,
-    name: 'Artboard 1',
-    x: 0,
+  const artboards: Artboard[] = Array.from({ length: abCount }, (_, idx) => ({
+    id: idx === 0 ? artboardId : nextId('ab'),
+    name: `Artboard ${idx + 1}`,
+    x: idx * (width + 100),
     y: 0,
     width,
     height,
     background: options?.background ?? 'white',
-  };
+  }));
+  const artboard = artboards[0];
 
   const layer: Layer = {
     id: layerId,
@@ -268,7 +287,7 @@ export function createNewDocument(options?: {
     colorMode: options?.colorMode ?? 'RGB',
     resolution: options?.resolution ?? 300,
     bleed: options?.bleed ?? 0,
-    artboards: [artboard],
+    artboards,
     activeArtboardId: artboardId,
     layers: [layer],
     activeLayerId: layerId,

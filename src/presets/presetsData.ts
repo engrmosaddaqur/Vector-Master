@@ -3,7 +3,7 @@ import { GradientDef, UnitType } from '../engine/types';
 export interface DocumentPreset {
   id: string;
   name: string;
-  category: 'Print' | 'Social Media' | 'Web & Video' | 'Cards & Identity';
+  category: 'Mobile' | 'Web' | 'Print' | 'Film & Video' | 'Art & Illustration';
   width: number;
   height: number;
   units: UnitType;
@@ -14,23 +14,32 @@ export interface DocumentPreset {
 }
 
 export const DOCUMENT_PRESETS: DocumentPreset[] = [
+  // Print
   { id: 'a4-portrait', name: 'A4 Portrait', category: 'Print', width: 794, height: 1123, units: 'mm', orientation: 'portrait', resolution: 300, colorMode: 'CMYK', bleed: 9 },
   { id: 'a4-landscape', name: 'A4 Landscape', category: 'Print', width: 1123, height: 794, units: 'mm', orientation: 'landscape', resolution: 300, colorMode: 'CMYK', bleed: 9 },
-  { id: 'a3-portrait', name: 'A3 Portrait', category: 'Print', width: 1123, height: 1587, units: 'mm', orientation: 'portrait', resolution: 300, colorMode: 'CMYK', bleed: 9 },
-  { id: 'a3-landscape', name: 'A3 Landscape', category: 'Print', width: 1587, height: 1123, units: 'mm', orientation: 'landscape', resolution: 300, colorMode: 'CMYK', bleed: 9 },
-  { id: 'a5', name: 'A5 Flyer', category: 'Print', width: 559, height: 794, units: 'mm', orientation: 'portrait', resolution: 300, colorMode: 'CMYK', bleed: 6 },
-  { id: 'letter', name: 'US Letter', category: 'Print', width: 816, height: 1056, units: 'in', orientation: 'portrait', resolution: 300, colorMode: 'CMYK', bleed: 9 },
-  { id: 'legal', name: 'US Legal', category: 'Print', width: 816, height: 1344, units: 'in', orientation: 'portrait', resolution: 300, colorMode: 'CMYK', bleed: 9 },
-  { id: 'business-card', name: 'Business Card', category: 'Cards & Identity', width: 1050, height: 600, units: 'in', orientation: 'landscape', resolution: 300, colorMode: 'CMYK', bleed: 18 },
-  { id: 'id-card', name: 'ID Card', category: 'Cards & Identity', width: 638, height: 1013, units: 'mm', orientation: 'portrait', resolution: 300, colorMode: 'RGB', bleed: 6 },
-  { id: 'social-post', name: 'Social Media Post', category: 'Social Media', width: 1200, height: 1200, units: 'px', orientation: 'portrait', resolution: 72, colorMode: 'RGB', bleed: 0 },
-  { id: 'ig-square', name: 'Instagram Square', category: 'Social Media', width: 1080, height: 1080, units: 'px', orientation: 'portrait', resolution: 72, colorMode: 'RGB', bleed: 0 },
-  { id: 'ig-story', name: 'Instagram Story', category: 'Social Media', width: 1080, height: 1920, units: 'px', orientation: 'portrait', resolution: 72, colorMode: 'RGB', bleed: 0 },
-  { id: 'fb-cover', name: 'Facebook Cover', category: 'Social Media', width: 1640, height: 624, units: 'px', orientation: 'landscape', resolution: 72, colorMode: 'RGB', bleed: 0 },
-  { id: 'yt-thumb', name: 'YouTube Thumbnail', category: 'Web & Video', width: 1280, height: 720, units: 'px', orientation: 'landscape', resolution: 72, colorMode: 'RGB', bleed: 0 },
-  { id: 'yt-channel', name: 'YouTube Channel Art', category: 'Web & Video', width: 2560, height: 1440, units: 'px', orientation: 'landscape', resolution: 72, colorMode: 'RGB', bleed: 0 },
-  { id: 'web-banner', name: 'Website Banner', category: 'Web & Video', width: 1440, height: 480, units: 'px', orientation: 'landscape', resolution: 72, colorMode: 'RGB', bleed: 0 },
-  { id: 'presentation', name: 'Presentation Slide', category: 'Web & Video', width: 1920, height: 1080, units: 'px', orientation: 'landscape', resolution: 150, colorMode: 'RGB', bleed: 0 },
+  { id: 'a3-portrait', name: 'A3 Portrait', category: 'Print', width: 1123, height: 1587, units: 'pt', orientation: 'portrait', resolution: 300, colorMode: 'CMYK', bleed: 9 },
+  { id: 'a3-landscape', name: 'A3 Landscape', category: 'Print', width: 1587, height: 1123, units: 'pt', orientation: 'landscape', resolution: 300, colorMode: 'CMYK', bleed: 9 },
+  { id: 'letter', name: 'Letter', category: 'Print', width: 816, height: 1056, units: 'in', orientation: 'portrait', resolution: 300, colorMode: 'CMYK', bleed: 9 },
+  { id: 'legal', name: 'Legal', category: 'Print', width: 816, height: 1344, units: 'in', orientation: 'portrait', resolution: 300, colorMode: 'CMYK', bleed: 9 },
+  { id: 'business-card', name: 'Business Card', category: 'Print', width: 1050, height: 600, units: 'in', orientation: 'landscape', resolution: 300, colorMode: 'CMYK', bleed: 18 },
+  { id: 'id-card', name: 'ID Card', category: 'Print', width: 638, height: 1013, units: 'mm', orientation: 'portrait', resolution: 300, colorMode: 'RGB', bleed: 6 },
+  // Mobile
+  { id: 'mobile-phone', name: 'Phone Screen (1080×1920)', category: 'Mobile', width: 1080, height: 1920, units: 'px', orientation: 'portrait', resolution: 72, colorMode: 'RGB', bleed: 0 },
+  { id: 'mobile-android', name: 'Android Material (412×915)', category: 'Mobile', width: 412, height: 915, units: 'px', orientation: 'portrait', resolution: 72, colorMode: 'RGB', bleed: 0 },
+  { id: 'mobile-tablet', name: 'Tablet Canvas (1024×1366)', category: 'Mobile', width: 1024, height: 1366, units: 'px', orientation: 'portrait', resolution: 72, colorMode: 'RGB', bleed: 0 },
+  // Web
+  { id: 'web-common', name: 'Web Common (1366×768)', category: 'Web', width: 1366, height: 768, units: 'px', orientation: 'landscape', resolution: 72, colorMode: 'RGB', bleed: 0 },
+  { id: 'web-large', name: 'Web Large (1920×1080)', category: 'Web', width: 1920, height: 1080, units: 'px', orientation: 'landscape', resolution: 72, colorMode: 'RGB', bleed: 0 },
+  { id: 'web-banner', name: 'Website Banner', category: 'Web', width: 1440, height: 480, units: 'px', orientation: 'landscape', resolution: 72, colorMode: 'RGB', bleed: 0 },
+  { id: 'ig-square', name: 'Social Square (1080×1080)', category: 'Web', width: 1080, height: 1080, units: 'px', orientation: 'portrait', resolution: 72, colorMode: 'RGB', bleed: 0 },
+  // Film & Video
+  { id: 'hdv-1080', name: 'HDTV 1080p', category: 'Film & Video', width: 1920, height: 1080, units: 'px', orientation: 'landscape', resolution: 72, colorMode: 'RGB', bleed: 0 },
+  { id: 'uhd-4k', name: '4K UHD', category: 'Film & Video', width: 3840, height: 2160, units: 'px', orientation: 'landscape', resolution: 72, colorMode: 'RGB', bleed: 0 },
+  { id: 'yt-thumb', name: 'YouTube Thumbnail', category: 'Film & Video', width: 1280, height: 720, units: 'px', orientation: 'landscape', resolution: 72, colorMode: 'RGB', bleed: 0 },
+  // Art & Illustration
+  { id: 'art-postcard', name: 'Postcard (6×4 in)', category: 'Art & Illustration', width: 576, height: 384, units: 'in', orientation: 'landscape', resolution: 300, colorMode: 'RGB', bleed: 9 },
+  { id: 'art-poster', name: 'Illustration Poster', category: 'Art & Illustration', width: 1200, height: 1600, units: 'px', orientation: 'portrait', resolution: 300, colorMode: 'RGB', bleed: 0 },
+  { id: 'art-square', name: 'Square Illustration', category: 'Art & Illustration', width: 1200, height: 1200, units: 'px', orientation: 'portrait', resolution: 300, colorMode: 'RGB', bleed: 0 },
 ];
 
 export interface ColorPalettePreset {

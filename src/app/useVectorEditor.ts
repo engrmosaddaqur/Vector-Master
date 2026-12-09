@@ -49,8 +49,11 @@ export interface ToolOptions {
   starSpikes: number;
   cornerRadius: number;
   strokeWidth: number;
+  brushSize: number;
   defaultFill: string;
   defaultStroke: string;
+  defaultFillNone?: boolean;
+  defaultStrokeNone?: boolean;
 }
 
 interface ClipboardTree {
@@ -159,8 +162,11 @@ export function useVectorEditor() {
     starSpikes: 5,
     cornerRadius: 16,
     strokeWidth: 2,
+    brushSize: 8,
     defaultFill: '#38BDF8',
     defaultStroke: '#0F172A',
+    defaultFillNone: false,
+    defaultStrokeNone: false,
   });
 
   const [preferences, setPreferences] = useState<EditorPreferences>(() => loadPreferences());
@@ -170,11 +176,20 @@ export function useVectorEditor() {
     panY: 0,
     showRulers: true,
     showGuides: true,
+    lockGuides: false,
     showSmartGuides: true,
     showGrid: false,
     snapToGrid: false,
     snapToPoint: true,
     snapToObject: true,
+    snapToGuides: true,
+    snapEndpoints: true,
+    snapMidpoints: true,
+    snapIntersections: true,
+    snapPerpendicular: true,
+    snapVertices: true,
+    polarEnabled: true,
+    polarPreset: '30-45-60-75-90',
     showEdges: true,
     presentationMode: false,
   });
@@ -683,12 +698,14 @@ export function useVectorEditor() {
   }, [commitDoc, selectedIds]);
 
   const applyPathfinder = useCallback(
-    (op: PathfinderOp) => {
-      if (selectedObjects.length < 2) {
+    (op: PathfinderOp, explicitIds?: string[]) => {
+      const targetIds = explicitIds && explicitIds.length >= 2 ? explicitIds : selectedIds;
+      const targetObjs = targetIds.map((id) => docRef.current.objects[id]).filter(Boolean);
+      if (targetObjs.length < 2) {
         setStatusMessage('Select at least 2 overlapping shapes to use Pathfinder.');
         return;
       }
-      const pieces = runPathfinderOperation(selectedObjects, op);
+      const pieces = runPathfinderOperation(targetObjs, op);
       if (pieces.length === 0) {
         setStatusMessage('Pathfinder produced no overlapping geometry.');
         return;
@@ -696,7 +713,7 @@ export function useVectorEditor() {
       const newIds: string[] = [];
       commitDoc((draft) => {
         const layer = draft.layers.find((l) => l.id === draft.activeLayerId) ?? draft.layers[0];
-        const removeSet = new Set(selectedIds);
+        const removeSet = new Set(targetIds);
         for (const id of removeSet) {
           delete draft.objects[id];
         }
@@ -728,7 +745,7 @@ export function useVectorEditor() {
       setSelectedIds(newIds);
       setStatusMessage(`Applied Pathfinder ${op}`);
     },
-    [commitDoc, selectedIds, selectedObjects]
+    [commitDoc, selectedIds]
   );
 
   const alignSelected = useCallback(
@@ -1014,7 +1031,7 @@ export function useVectorEditor() {
 
   // Anchor editing operations
   const modifyAnchor = useCallback(
-    (action: 'add' | 'delete' | 'convert' | 'smooth' | 'split', objId: string, pointOrSegIndex: number) => {
+    (action: 'add' | 'delete' | 'convert' | 'smooth' | 'split', objId: string, pointOrSegIndex: number, tParam = 0.5) => {
       commitDoc((draft) => {
         const obj = draft.objects[objId];
         if (!obj || obj.locked || obj.type === 'group') return;
@@ -1027,7 +1044,7 @@ export function useVectorEditor() {
             }));
           } else {
             let sub0 = structuredClone(obj.compoundPaths[0]);
-            if (action === 'add') sub0 = addAnchorAtSegment(sub0, pointOrSegIndex, 0.5);
+            if (action === 'add') sub0 = addAnchorAtSegment(sub0, pointOrSegIndex, tParam);
             else if (action === 'delete') sub0 = deleteAnchorAt(sub0, pointOrSegIndex);
             else if (action === 'convert') {
               sub0 = {
@@ -1052,7 +1069,7 @@ export function useVectorEditor() {
 
         let pd = obj.pathData ?? shapeToPathData(obj);
         if (action === 'add') {
-          pd = addAnchorAtSegment(pd, pointOrSegIndex, 0.5);
+          pd = addAnchorAtSegment(pd, pointOrSegIndex, tParam);
         } else if (action === 'delete') {
           pd = deleteAnchorAt(pd, pointOrSegIndex);
         } else if (action === 'convert') {
@@ -1074,12 +1091,17 @@ export function useVectorEditor() {
               width: norm2.width,
               height: norm2.height,
               pathData: norm2.normalized,
-              fill: structuredClone(obj.fill),
-              stroke: structuredClone(obj.stroke),
+              fill: createDefaultFill({ type: 'none' }),
+              stroke: structuredClone(obj.stroke.type === 'none' ? createDefaultStroke() : obj.stroke),
             });
             draft.objects[secondObj.id] = secondObj;
             const lyr = draft.layers.find((l) => l.id === obj.layerId);
             lyr?.objectIds.push(secondObj.id);
+          } else {
+            obj.fill = createDefaultFill({ type: 'none' });
+            if (obj.stroke.type === 'none') {
+              obj.stroke = createDefaultStroke();
+            }
           }
         }
         const norm = normalizePathToOrigin(pd);

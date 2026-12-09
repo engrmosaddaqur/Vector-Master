@@ -19,11 +19,14 @@ import {
   createNewDocument,
   createVectorObject,
   getSelectionBounds,
+  pxToUnit,
+  unitToPx,
 } from '../src/engine/documentFactory';
 import { convertTextObjectToGlyphOutlines } from '../src/engine/fontOutlineEngine';
 import {
   addAnchorAtSegment,
   deleteAnchorAt,
+  findClosestSegmentOnPath,
   pathDataToSvgD,
   shapeToPathData,
   splitPathAtSegment,
@@ -32,8 +35,18 @@ import {
 } from '../src/engine/pathEngine';
 import { runPathfinderOperation } from '../src/engine/booleanOps';
 import {
+  buildSnapGeometryIndex,
+  computePolarSnap,
+  projectPointToSegment,
+  resolvePrecisionSnap,
+  segmentIntersection,
+  snapPointToGrid,
+} from '../src/engine/snapEngine';
+import { ViewSettings } from '../src/engine/types';
+import {
   buildNativePdfBytes,
   canExportNativePdfVectors,
+  renderDocumentThumbnailSvg,
   serializeArtboardToSvg,
   serializeDocumentToDxf,
 } from '../src/export/exportEngine';
@@ -371,6 +384,157 @@ test('SVG Sanitizer, SVG Filters/ClipPath Export, Grouped DXF Round-Trip, and Na
   const icoPath = path.resolve(process.cwd(), 'desktop/icon.ico');
   assert.ok(fs.existsSync(icoPath), 'Windows desktop/icon.ico must exist');
   assert.ok(fs.statSync(icoPath).size > 1000, 'desktop/icon.ico must contain valid multi-res data');
+});
+
+test('Segment hit lookup, unit conversions, multi-artboards, and SVG thumbnails', () => {
+  const pathSq = svgDToPathData('M 0 0 L 100 0 L 100 100 L 0 100 Z');
+  const nearRightEdge = findClosestSegmentOnPath(pathSq, { x: 102, y: 50 });
+  assert.equal(nearRightEdge.segmentIndex, 1);
+  assert.ok(Math.abs(nearRightEdge.t - 0.5) < 0.08);
+  assert.ok(nearRightEdge.distance <= 3);
+
+  assert.equal(pxToUnit(96, 'in'), 1);
+  assert.equal(unitToPx(1, 'in'), 96);
+  assert.equal(pxToUnit(100, 'pt'), 75);
+  assert.equal(unitToPx(75, 'pt'), 100);
+  assert.ok(Math.abs(pxToUnit(96, 'mm') - 25.4) < 0.05);
+
+  const multi = createNewDocument({ name: 'Multi Deck', width: 600, height: 400, artboardCount: 3 });
+  assert.equal(multi.artboards.length, 3);
+  assert.ok(multi.artboards[1].x > multi.artboards[0].x);
+  assert.ok(multi.artboards[2].x > multi.artboards[1].x);
+
+  const thumbSvg = renderDocumentThumbnailSvg(multi);
+  assert.ok(thumbSvg.includes('<svg') && thumbSvg.includes('viewBox="0 0 600 400"'));
+  assert.ok(thumbSvg.includes(`thumb_${multi.id}_`), 'Thumbnail must namespace gradient/clip defs IDs');
+});
+
+test('Magnetic Grid, Guide, OSNAP (End/Mid/Intersection/Perpendicular/Vertex), and Polar (30°/45°/60°/75°/90°)', () => {
+  const doc = createNewDocument({ name: 'Snap Precision', width: 800, height: 600, starterContent: false });
+  doc.gridSize = 20;
+  const layerId = doc.layers[0].id;
+  const artboard = doc.artboards[0];
+
+  // Magnetic Grid Intersection relative to artboard origin
+  const gridSnap = snapPointToGrid({ x: artboard.x + 27, y: artboard.y + 43 }, artboard, 20);
+  assert.deepEqual(gridSnap, { x: artboard.x + 20, y: artboard.y + 40 });
+
+  // Open line (0,0)->(200,0) and crossing diagonal line (100,-50)->(100,50), plus closed rect at (300,100)
+  const lineA = createVectorObject('line', layerId, {
+    x: 0,
+    y: 0,
+    width: 200,
+    height: 1,
+    pathData: {
+      closed: false,
+      points: [
+        { id: 'p1', x: 0, y: 0, pointType: 'corner' },
+        { id: 'p2', x: 200, y: 0, pointType: 'corner' },
+      ],
+    },
+  });
+  const lineB = createVectorObject('line', layerId, {
+    x: 100,
+    y: -50,
+    width: 1,
+    height: 100,
+    pathData: {
+      closed: false,
+      points: [
+        { id: 'p3', x: 0, y: 0, pointType: 'corner' },
+        { id: 'p4', x: 0, y: 100, pointType: 'corner' },
+      ],
+    },
+  });
+  const rectVtx = createVectorObject('rect', layerId, {
+    x: 300,
+    y: 100,
+    width: 80,
+    height: 60,
+  });
+
+  doc.objects[lineA.id] = lineA;
+  doc.objects[lineB.id] = lineB;
+  doc.objects[rectVtx.id] = rectVtx;
+  doc.layers[0].objectIds.push(lineA.id, lineB.id, rectVtx.id);
+  doc.guides.push({ id: 'g_h', orientation: 'horizontal', position: 250 });
+  doc.guides.push({ id: 'g_v', orientation: 'vertical', position: 420 });
+
+  const hitInt = segmentIntersection({ x: 0, y: 0 }, { x: 200, y: 0 }, { x: 100, y: -50 }, { x: 100, y: 50 });
+  assert.deepEqual(hitInt, { x: 100, y: 0 });
+
+  const perpFoot = projectPointToSegment({ x: 45, y: 30 }, { x: 0, y: 0 }, { x: 200, y: 0 });
+  assert.deepEqual(perpFoot, { x: 45, y: 0 });
+
+  const index = buildSnapGeometryIndex(doc, [], true);
+  assert.ok(index.endpoints.length >= 4);
+  assert.ok(index.intersections.some((p) => Math.abs(p.x - 100) < 0.1 && Math.abs(p.y - 0) < 0.1));
+  assert.ok(index.intersections.some((p) => Math.abs(p.x - 420) < 0.1 && Math.abs(p.y - 250) < 0.1));
+
+  const baseView: ViewSettings = {
+    zoom: 1,
+    panX: 0,
+    panY: 0,
+    showRulers: true,
+    showGuides: true,
+    lockGuides: false,
+    showSmartGuides: true,
+    showGrid: true,
+    snapToGrid: true,
+    snapToPoint: true,
+    snapToObject: true,
+    snapToGuides: true,
+    snapEndpoints: true,
+    snapMidpoints: true,
+    snapIntersections: true,
+    snapPerpendicular: true,
+    snapVertices: true,
+    polarEnabled: true,
+    polarPreset: '30-45-60-75-90',
+    showEdges: true,
+    presentationMode: false,
+  };
+
+  // End Point snap
+  const endRes = resolvePrecisionSnap({ cursor: { x: 198, y: 2 }, doc, artboard, view: baseView, index });
+  assert.equal(endRes.candidate?.kind, 'endpoint');
+  assert.deepEqual(endRes.point, { x: 200, y: 0 });
+
+  // Intersection snap
+  const intRes = resolvePrecisionSnap({ cursor: { x: 102, y: 3 }, doc, artboard, view: baseView, index });
+  assert.equal(intRes.candidate?.kind, 'intersection');
+  assert.deepEqual(intRes.point, { x: 100, y: 0 });
+
+  // Vertex snap (corner of closed rectangle at 380,160)
+  const vtxRes = resolvePrecisionSnap({ cursor: { x: 378, y: 158 }, doc, artboard, view: baseView, index });
+  assert.equal(vtxRes.candidate?.kind, 'vertex');
+  assert.deepEqual(vtxRes.point, { x: 380, y: 160 });
+
+  // Midpoint snap on rectangle top edge (340, 100)
+  const midRes = resolvePrecisionSnap({ cursor: { x: 342, y: 101 }, doc, artboard, view: baseView, index });
+  assert.equal(midRes.candidate?.kind, 'midpoint');
+  assert.deepEqual(midRes.point, { x: 340, y: 100 });
+
+  // Perpendicular snap from origin (55, 60) onto horizontal segment y=0 -> foot at (55, 0)
+  const perpRes = resolvePrecisionSnap({
+    cursor: { x: 56, y: 2 },
+    fromOrigin: { x: 55, y: 60 },
+    doc,
+    artboard,
+    view: baseView,
+    index,
+  });
+  assert.equal(perpRes.candidate?.kind, 'perpendicular');
+  assert.deepEqual(perpRes.point, { x: 55, y: 0 });
+
+  // Polar Tracking across 30°, 45°, 60°, 75°, 90°
+  for (const deg of [30, 45, 60, 75, 90]) {
+    const rad = (-(deg + 1.5) * Math.PI) / 180;
+    const rawCursor = { x: 500 + Math.cos(rad) * 100, y: 500 + Math.sin(rad) * 100 };
+    const ray = computePolarSnap({ x: 500, y: 500 }, rawCursor, '30-45-60-75-90', 4.5, false);
+    assert.ok(ray, `Expected polar lock for ${deg}°`);
+    assert.equal(ray!.angleDeg, deg);
+  }
 });
 
 async function runAll() {

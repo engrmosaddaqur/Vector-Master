@@ -291,6 +291,60 @@ export function addAnchorAtSegment(pathData: PathData, segmentIndex: number, t =
   return { ...pathData, points };
 }
 
+export function findClosestSegmentOnPath(
+  pathData: PathData,
+  localPt: Point2D
+): { segmentIndex: number; t: number; distance: number } {
+  const { points, closed } = pathData;
+  const len = points.length;
+  if (len < 2) return { segmentIndex: 0, t: 0.5, distance: Infinity };
+  const segCount = closed ? len : len - 1;
+  let bestSeg = 0;
+  let bestT = 0.5;
+  let bestDist = Infinity;
+
+  const samples = 24;
+  for (let i = 0; i < segCount; i++) {
+    const p0 = points[i];
+    const p1 = points[(i + 1) % len];
+    const hasOut = p0.outHandle && (p0.outHandle.dx !== 0 || p0.outHandle.dy !== 0);
+    const hasIn = p1.inHandle && (p1.inHandle.dx !== 0 || p1.inHandle.dy !== 0);
+
+    if (!hasOut && !hasIn) {
+      const dx = p1.x - p0.x;
+      const dy = p1.y - p0.y;
+      const lenSq = dx * dx + dy * dy;
+      const t = lenSq > 1e-6 ? Math.max(0.05, Math.min(0.95, ((localPt.x - p0.x) * dx + (localPt.y - p0.y) * dy) / lenSq)) : 0.5;
+      const px = p0.x + dx * t;
+      const py = p0.y + dy * t;
+      const d = Math.hypot(localPt.x - px, localPt.y - py);
+      if (d < bestDist) {
+        bestDist = d;
+        bestSeg = i;
+        bestT = Number(t.toFixed(3));
+      }
+    } else {
+      const c1x = p0.x + (p0.outHandle?.dx ?? 0);
+      const c1y = p0.y + (p0.outHandle?.dy ?? 0);
+      const c2x = p1.x + (p1.inHandle?.dx ?? 0);
+      const c2y = p1.y + (p1.inHandle?.dy ?? 0);
+      for (let s = 1; s < samples; s++) {
+        const t = s / samples;
+        const mt = 1 - t;
+        const px = mt * mt * mt * p0.x + 3 * mt * mt * t * c1x + 3 * mt * t * t * c2x + t * t * t * p1.x;
+        const py = mt * mt * mt * p0.y + 3 * mt * mt * t * c1y + 3 * mt * t * t * c2y + t * t * t * p1.y;
+        const d = Math.hypot(localPt.x - px, localPt.y - py);
+        if (d < bestDist) {
+          bestDist = d;
+          bestSeg = i;
+          bestT = Number(t.toFixed(3));
+        }
+      }
+    }
+  }
+  return { segmentIndex: bestSeg, t: bestT, distance: bestDist };
+}
+
 export function deleteAnchorAt(pathData: PathData, index: number): PathData {
   if (pathData.points.length <= 2) return pathData;
   const points = pathData.points.filter((_, i) => i !== index);

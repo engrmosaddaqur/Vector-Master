@@ -98,6 +98,36 @@ export const StudioModals: React.FC<StudioModalsProps> = ({
                   className="w-full px-2 py-1.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] font-mono-tabular"
                 />
               </label>
+              <label className="space-y-1">
+                <span className="text-[var(--vm-text-muted)]">Grid Spacing (px)</span>
+                <input
+                  type="number"
+                  min={4}
+                  max={200}
+                  value={doc.gridSize}
+                  onChange={(e) =>
+                    onCommitDoc((d) => {
+                      d.gridSize = Math.max(4, Math.min(200, Number(e.target.value) || 20));
+                    }, 'Set Grid Spacing')
+                  }
+                  className="w-full px-2 py-1.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] font-mono-tabular"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-[var(--vm-text-muted)]">Grid Subdivisions</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={10}
+                  value={doc.gridSubdivisions}
+                  onChange={(e) =>
+                    onCommitDoc((d) => {
+                      d.gridSubdivisions = Math.max(1, Math.min(10, Number(e.target.value) || 4));
+                    }, 'Set Grid Subdivisions')
+                  }
+                  className="w-full px-2 py-1.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] font-mono-tabular"
+                />
+              </label>
             </div>
           </div>
         )}

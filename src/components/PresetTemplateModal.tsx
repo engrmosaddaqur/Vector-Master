@@ -1,9 +1,20 @@
-import React, { useEffect, useState } from 'react';
-import { Copy, FolderOpen, Plus, Trash2, X } from 'lucide-react';
-import { createNewDocument } from '../engine/documentFactory';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Copy,
+  FileText,
+  FolderOpen,
+  Link2,
+  Link2Off,
+  Plus,
+  Search,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { createNewDocument, pxToUnit, unitToPx } from '../engine/documentFactory';
 import { nextId } from '../engine/pathEngine';
 import { ProjectSummary, UnitType, VectorDocument } from '../engine/types';
-import { COLOR_PALETTE_PRESETS, DOCUMENT_PRESETS } from '../presets/presetsData';
+import { renderDocumentThumbnailSvg } from '../export/exportEngine';
+import { COLOR_PALETTE_PRESETS, DOCUMENT_PRESETS, DocumentPreset } from '../presets/presetsData';
 import { DESIGN_TEMPLATES } from '../presets/templatesData';
 import {
   deleteProjectFromStore,
@@ -20,29 +31,57 @@ interface PresetTemplateModalProps {
   onApplyPalette: (colors: string[]) => void;
 }
 
+type StudioCategory =
+  | 'Recent'
+  | 'Saved'
+  | 'Mobile'
+  | 'Web'
+  | 'Print'
+  | 'Film & Video'
+  | 'Art & Illustration'
+  | 'Templates';
+
+function svgToDataUrl(svg: string): string {
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
 export const PresetTemplateModal: React.FC<PresetTemplateModalProps> = ({
   isOpen,
-  initialTab = 'templates',
+  initialTab = 'documents',
   onClose,
   onCreateDocument,
   onApplyPalette,
 }) => {
-  const [tab, setTab] = useState<'templates' | 'documents' | 'projects'>(initialTab);
+  const mapInitialCategory = (t: 'templates' | 'documents' | 'projects'): StudioCategory => {
+    if (t === 'templates') return 'Templates';
+    if (t === 'projects') return 'Saved';
+    return 'Print';
+  };
+
+  const [category, setCategory] = useState<StudioCategory>(() => mapInitialCategory(initialTab));
   const [templateCat, setTemplateCat] = useState('All');
+  const [templateSearch, setTemplateSearch] = useState('');
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [projectError, setProjectError] = useState<string | null>(null);
+  const [selectedPresetId, setSelectedPresetId] = useState<string>('a4-portrait');
 
-  // Custom Document Size state
-  const [customName, setCustomName] = useState('Custom Artwork');
-  const [customW, setCustomW] = useState(1200);
-  const [customH, setCustomH] = useState(900);
-  const [customUnits, setCustomUnits] = useState<UnitType>('px');
-  const [customRes, setCustomRes] = useState(300);
-  const [customColorMode, setCustomColorMode] = useState<'RGB' | 'CMYK'>('RGB');
-  const [customBleed, setCustomBleed] = useState(0);
+  // Right-hand Preset Details inspector (dimensions stored in current unit for exact editing)
+  const [docName, setDocName] = useState('Untitled-1');
+  const [units, setUnits] = useState<UnitType>('px');
+  const [widthVal, setWidthVal] = useState(1080);
+  const [heightVal, setHeightVal] = useState(1080);
+  const [orientation, setOrientation] = useState<'portrait' | 'landscape'>('portrait');
+  const [artboardsCount, setArtboardsCount] = useState(1);
+  const [bleedLinked, setBleedLinked] = useState(true);
+  const [bleedTop, setBleedTop] = useState(0);
+  const [bleedBottom, setBleedBottom] = useState(0);
+  const [bleedLeft, setBleedLeft] = useState(0);
+  const [bleedRight, setBleedRight] = useState(0);
+  const [colorMode, setColorMode] = useState<'RGB' | 'CMYK'>('RGB');
+  const [resolution, setResolution] = useState(300);
 
   useEffect(() => {
-    setTab(initialTab);
+    setCategory(mapInitialCategory(initialTab));
   }, [initialTab]);
 
   const refreshProjects = async () => {
@@ -61,60 +100,377 @@ export const PresetTemplateModal: React.FC<PresetTemplateModalProps> = ({
     }
   }, [isOpen]);
 
+  const templateThumbUrls = useMemo(() => {
+    const out: Record<string, string> = {};
+    for (const tpl of DESIGN_TEMPLATES) {
+      out[tpl.id] = svgToDataUrl(renderDocumentThumbnailSvg(tpl.build()));
+    }
+    return out;
+  }, []);
+
   if (!isOpen) return null;
 
-  const categories = ['All', ...Array.from(new Set(DESIGN_TEMPLATES.map((t) => t.category)))];
+  const applyPresetToInspector = (dp: DocumentPreset) => {
+    setSelectedPresetId(dp.id);
+    setDocName(dp.name);
+    setUnits(dp.units);
+    setWidthVal(pxToUnit(dp.width, dp.units));
+    setHeightVal(pxToUnit(dp.height, dp.units));
+    setOrientation(dp.orientation);
+    setColorMode(dp.colorMode);
+    setResolution(dp.resolution);
+    const b = dp.bleed || 0;
+    setBleedTop(b);
+    setBleedBottom(b);
+    setBleedLeft(b);
+    setBleedRight(b);
+  };
+
+  const handleUnitChange = (nextUnit: UnitType) => {
+    const pxW = unitToPx(widthVal, units);
+    const pxH = unitToPx(heightVal, units);
+    setUnits(nextUnit);
+    setWidthVal(pxToUnit(pxW, nextUnit));
+    setHeightVal(pxToUnit(pxH, nextUnit));
+  };
+
+  const handleOrientationChange = (nextOri: 'portrait' | 'landscape') => {
+    if (nextOri === orientation) return;
+    setOrientation(nextOri);
+    const w = widthVal;
+    const h = heightVal;
+    if ((nextOri === 'portrait' && w > h) || (nextOri === 'landscape' && h > w)) {
+      setWidthVal(h);
+      setHeightVal(w);
+    }
+  };
+
+  const handleCreateFromInspector = () => {
+    const pxW = Math.max(48, unitToPx(widthVal, units));
+    const pxH = Math.max(48, unitToPx(heightVal, units));
+    const d = createNewDocument({
+      name: docName.trim() || 'Untitled-1',
+      width: pxW,
+      height: pxH,
+      units,
+      colorMode,
+      resolution,
+      bleed: Math.max(0, bleedTop),
+      artboardCount: artboardsCount,
+      background: 'white',
+    });
+    onCreateDocument(d, `New ${d.name}`);
+    onClose();
+  };
+
+  const topCategories: StudioCategory[] = [
+    'Recent',
+    'Saved',
+    'Mobile',
+    'Web',
+    'Print',
+    'Film & Video',
+    'Art & Illustration',
+    'Templates',
+  ];
+
+  const visiblePresets: DocumentPreset[] =
+    category === 'Recent'
+      ? DOCUMENT_PRESETS.slice(0, 6)
+      : DOCUMENT_PRESETS.filter((p) => p.category === category);
+
+  const templateCategories = ['All', ...Array.from(new Set(DESIGN_TEMPLATES.map((t) => t.category)))];
+  const isPresetMode = category !== 'Saved' && category !== 'Templates';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-      <div className="w-full max-w-5xl max-h-[88vh] rounded-2xl bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] shadow-2xl flex flex-col overflow-hidden">
-        {/* Header */}
-        <div className="px-5 py-3.5 border-b border-[var(--vm-border)] flex items-center justify-between gap-4">
-          <div>
-            <h2 className="font-display text-base font-bold text-[var(--vm-text-primary)]">
-              Preset &amp; Template Center
-            </h2>
-            <p className="text-xs text-[var(--vm-text-muted)]">
-              Start with a ready-made design template, document size preset, or saved project.
-            </p>
-          </div>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm p-4" onClick={onClose}>
+      <div
+        className="w-full max-w-5xl max-h-[88vh] rounded-xl bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] shadow-2xl flex flex-col overflow-hidden text-[var(--vm-text-primary)]"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Title Bar */}
+        <div className="px-5 py-3 border-b border-[var(--vm-border)] bg-[var(--vm-bg-app)] flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <div className="flex p-1 rounded-lg bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)]">
-              {(
-                [
-                  ['templates', 'Design Templates'],
-                  ['documents', 'Document Sizes'],
-                  ['projects', 'Saved Projects'],
-                ] as const
-              ).map(([id, label]) => (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => setTab(id)}
-                  className={`px-3 py-1 rounded-md text-xs font-medium whitespace-nowrap ${
-                    tab === id ? 'bg-sky-600 text-white' : 'text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)]'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-            <button
-              type="button"
-              onClick={onClose}
-              className="p-1.5 rounded-lg hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)]"
-            >
-              <X className="w-4 h-4" />
-            </button>
+            <span className="font-display text-sm font-bold">New Document</span>
+            <span className="text-[11px] text-[var(--vm-text-muted)]">· Presets, Templates &amp; Projects</span>
           </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1 rounded hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)]"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
 
-        {/* Body */}
-        <div className="flex-1 overflow-y-auto p-5">
-          {tab === 'templates' && (
-            <div className="space-y-4">
+        {/* Category Strip Matching Ref 3 */}
+        <div className="px-4 border-b border-[var(--vm-border)] bg-[var(--vm-bg-panel)] flex items-center gap-1 overflow-x-auto shrink-0">
+          {topCategories.map((cat) => (
+            <button
+              key={cat}
+              type="button"
+              onClick={() => setCategory(cat)}
+              className={`px-3 py-2.5 text-xs font-medium whitespace-nowrap border-b-2 transition-colors ${
+                category === cat
+                  ? 'border-sky-400 text-[var(--vm-text-primary)]'
+                  : 'border-transparent text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)]'
+              }`}
+            >
+              {cat}
+            </button>
+          ))}
+        </div>
+
+        {/* Main Studio Body */}
+        {isPresetMode && (
+          <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
+            {/* Left/Center Preset Card Grid */}
+            <div className="flex-1 min-w-0 overflow-y-auto p-5 bg-[var(--vm-bg-app)]/60 space-y-4">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--vm-text-muted)]">
+                {category === 'Recent' ? `Your Recent Presets (${visiblePresets.length})` : `${category} Presets (${visiblePresets.length})`}
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3.5">
+                {visiblePresets.map((dp) => {
+                  const isSel = selectedPresetId === dp.id;
+                  const unitW = pxToUnit(dp.width, dp.units);
+                  const unitH = pxToUnit(dp.height, dp.units);
+                  return (
+                    <button
+                      key={dp.id}
+                      type="button"
+                      onClick={() => applyPresetToInspector(dp)}
+                      onDoubleClick={() => {
+                        const d = createNewDocument({
+                          name: dp.name,
+                          width: dp.width,
+                          height: dp.height,
+                          units: dp.units,
+                          colorMode: dp.colorMode,
+                          resolution: dp.resolution,
+                          bleed: dp.bleed,
+                          background: 'white',
+                        });
+                        onCreateDocument(d, `New ${dp.name}`);
+                        onClose();
+                      }}
+                      className={`p-3 rounded-lg border text-left transition-all flex flex-col items-center justify-between gap-2.5 min-h-[126px] ${
+                        isSel
+                          ? 'border-sky-500 bg-sky-500/10 ring-1 ring-sky-500/40'
+                          : 'border-[var(--vm-border)] bg-[var(--vm-bg-elevated)] hover:border-sky-500/60'
+                      }`}
+                    >
+                      {/* Clean geometric page glyph */}
+                      <div className="flex-1 flex items-center justify-center w-full pt-1">
+                        <div
+                          className={`border-2 rounded-xs flex items-center justify-center ${
+                            isSel ? 'border-sky-400 text-sky-400' : 'border-[var(--vm-text-muted)] text-[var(--vm-text-muted)]'
+                          }`}
+                          style={{
+                            width: dp.orientation === 'landscape' ? 42 : 30,
+                            height: dp.orientation === 'landscape' ? 30 : 42,
+                          }}
+                        >
+                          <FileText className="w-3.5 h-3.5 opacity-60" />
+                        </div>
+                      </div>
+                      <div className="w-full text-center space-y-0.5">
+                        <div className="text-xs font-semibold truncate">{dp.name}</div>
+                        <div className="text-[10px] font-mono-tabular text-[var(--vm-text-muted)]">
+                          {unitW} × {unitH} {dp.units}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Right-Hand Preset Details Sidebar Matching Ref 3 */}
+            <aside className="w-full lg:w-80 shrink-0 border-t lg:border-t-0 lg:border-l border-[var(--vm-border)] bg-[var(--vm-bg-panel)] p-4 flex flex-col justify-between gap-4 overflow-y-auto">
+              <div className="space-y-3.5 text-xs">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--vm-text-muted)]">
+                  Preset Details
+                </div>
+
+                <input
+                  type="text"
+                  value={docName}
+                  onChange={(e) => setDocName(e.target.value)}
+                  className="w-full px-2.5 py-1.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-sm font-medium focus:outline-none focus:border-sky-500"
+                />
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-[var(--vm-text-muted)]">Width</span>
+                    <input
+                      type="number"
+                      min={1}
+                      step="any"
+                      value={widthVal}
+                      onChange={(e) => setWidthVal(Math.max(1, Number(e.target.value) || 1))}
+                      className="w-full px-2 py-1.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-[var(--vm-text-muted)]">Units</span>
+                    <select
+                      value={units}
+                      onChange={(e) => handleUnitChange(e.target.value as UnitType)}
+                      className="w-full px-2 py-1.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)]"
+                    >
+                      <option value="px">Pixels</option>
+                      <option value="pt">Points</option>
+                      <option value="mm">Millimeters</option>
+                      <option value="in">Inches</option>
+                    </select>
+                  </label>
+
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-[var(--vm-text-muted)]">Height</span>
+                    <input
+                      type="number"
+                      min={1}
+                      step="any"
+                      value={heightVal}
+                      onChange={(e) => setHeightVal(Math.max(1, Number(e.target.value) || 1))}
+                      className="w-full px-2 py-1.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular"
+                    />
+                  </label>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="space-y-1">
+                      <span className="text-[11px] text-[var(--vm-text-muted)]">Orientation</span>
+                      <div className="flex gap-1 pt-0.5">
+                        <button
+                          type="button"
+                          title="Portrait"
+                          onClick={() => handleOrientationChange('portrait')}
+                          className={`flex-1 h-7 rounded border flex items-center justify-center ${
+                            orientation === 'portrait'
+                              ? 'border-sky-500 bg-sky-500/20 text-sky-400'
+                              : 'border-[var(--vm-border)] bg-[var(--vm-bg-app)]'
+                          }`}
+                        >
+                          <span className="w-2.5 h-3.5 border border-current rounded-[1px]" />
+                        </button>
+                        <button
+                          type="button"
+                          title="Landscape"
+                          onClick={() => handleOrientationChange('landscape')}
+                          className={`flex-1 h-7 rounded border flex items-center justify-center ${
+                            orientation === 'landscape'
+                              ? 'border-sky-500 bg-sky-500/20 text-sky-400'
+                              : 'border-[var(--vm-border)] bg-[var(--vm-bg-app)]'
+                          }`}
+                        >
+                          <span className="w-3.5 h-2.5 border border-current rounded-[1px]" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <label className="space-y-1">
+                      <span className="text-[11px] text-[var(--vm-text-muted)]">Artboards</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={12}
+                        value={artboardsCount}
+                        onChange={(e) => setArtboardsCount(Math.max(1, Math.min(12, Number(e.target.value) || 1)))}
+                        className="w-full h-7 px-2 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular"
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                {/* Bleed 4-way Linked Section */}
+                <div className="space-y-1.5 pt-1 border-t border-[var(--vm-border-subtle)]">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] text-[var(--vm-text-muted)]">Bleed (px)</span>
+                    <button
+                      type="button"
+                      onClick={() => setBleedLinked((v) => !v)}
+                      title={bleedLinked ? 'Linked Bleed' : 'Unlinked Bleed'}
+                      className={`p-1 rounded ${bleedLinked ? 'text-sky-400 bg-sky-500/15' : 'text-[var(--vm-text-muted)]'}`}
+                    >
+                      {bleedLinked ? <Link2 className="w-3.5 h-3.5" /> : <Link2Off className="w-3.5 h-3.5" />}
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    {[
+                      ['Top', bleedTop, (v: number) => { setBleedTop(v); if (bleedLinked) { setBleedBottom(v); setBleedLeft(v); setBleedRight(v); } }],
+                      ['Bottom', bleedBottom, (v: number) => { setBleedBottom(v); if (bleedLinked) { setBleedTop(v); setBleedLeft(v); setBleedRight(v); } }],
+                      ['Left', bleedLeft, (v: number) => { setBleedLeft(v); if (bleedLinked) { setBleedTop(v); setBleedBottom(v); setBleedRight(v); } }],
+                      ['Right', bleedRight, (v: number) => { setBleedRight(v); if (bleedLinked) { setBleedTop(v); setBleedBottom(v); setBleedLeft(v); } }],
+                    ].map(([lbl, val, setter]) => (
+                      <label key={lbl as string} className="space-y-0.5">
+                        <span className="text-[10px] text-[var(--vm-text-muted)]">{lbl as string}</span>
+                        <input
+                          type="number"
+                          min={0}
+                          value={val as number}
+                          onChange={(e) => (setter as (n: number) => void)(Math.max(0, Number(e.target.value) || 0))}
+                          className="w-full px-2 py-1 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular"
+                        />
+                      </label>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Color Mode & Raster Effects */}
+                <div className="grid grid-cols-2 gap-2.5 pt-1 border-t border-[var(--vm-border-subtle)]">
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-[var(--vm-text-muted)]">Color Mode</span>
+                    <select
+                      value={colorMode}
+                      onChange={(e) => setColorMode(e.target.value as 'RGB' | 'CMYK')}
+                      className="w-full px-2 py-1.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)]"
+                    >
+                      <option value="RGB">RGB Color</option>
+                      <option value="CMYK">CMYK Color</option>
+                    </select>
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-[var(--vm-text-muted)]">Raster Effects</span>
+                    <select
+                      value={resolution}
+                      onChange={(e) => setResolution(Number(e.target.value))}
+                      className="w-full px-2 py-1.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular"
+                    >
+                      <option value={300}>High (300 ppi)</option>
+                      <option value={150}>Medium (150 ppi)</option>
+                      <option value={72}>Screen (72 ppi)</option>
+                    </select>
+                  </label>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-[var(--vm-border)]">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="px-4 py-1.5 rounded-full border border-[var(--vm-border)] hover:bg-[var(--vm-bg-elevated)] text-xs font-medium"
+                >
+                  Close
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCreateFromInspector}
+                  className="px-5 py-1.5 rounded-full bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold flex items-center gap-1"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Create</span>
+                </button>
+              </div>
+            </aside>
+          </div>
+        )}
+
+        {/* Design Templates Gallery */}
+        {category === 'Templates' && (
+          <div className="flex-1 overflow-y-auto p-5 space-y-5 bg-[var(--vm-bg-app)]/50">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-1.5 flex-wrap">
-                {categories.map((cat) => (
+                {templateCategories.map((cat) => (
                   <button
                     key={cat}
                     type="button"
@@ -129,30 +485,41 @@ export const PresetTemplateModal: React.FC<PresetTemplateModalProps> = ({
                   </button>
                 ))}
               </div>
+              <div className="relative w-56">
+                <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--vm-text-muted)]" />
+                <input
+                  type="text"
+                  value={templateSearch}
+                  onChange={(e) => setTemplateSearch(e.target.value)}
+                  placeholder="Search templates..."
+                  className="w-full pl-8 pr-2.5 py-1 rounded-md bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] text-xs"
+                />
+              </div>
+            </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                {DESIGN_TEMPLATES.filter((t) => templateCat === 'All' || t.category === templateCat).map((tpl) => (
-                  <div
-                    key={tpl.id}
-                    className="rounded-xl bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500 transition-colors p-4 flex flex-col justify-between gap-3"
-                  >
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between text-[11px] text-[var(--vm-text-muted)]">
-                        <span>{tpl.category}</span>
-                        <span className="font-mono-tabular">
-                          {tpl.width}×{tpl.height}
-                        </span>
-                      </div>
-                      <div
-                        className="h-24 rounded-lg border border-white/10 flex items-center justify-center p-3 text-center"
-                        style={{
-                          background: `linear-gradient(135deg, ${tpl.accentColor}22, ${tpl.accentColor}08)`,
-                        }}
-                      >
-                        <span className="font-display font-bold text-sm text-[var(--vm-text-primary)]">{tpl.name}</span>
-                      </div>
-                      <p className="text-xs text-[var(--vm-text-secondary)] leading-relaxed">{tpl.description}</p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {DESIGN_TEMPLATES.filter((t) => {
+                const catOk = templateCat === 'All' || t.category === templateCat;
+                const q = templateSearch.trim().toLowerCase();
+                const qOk = !q || t.name.toLowerCase().includes(q) || t.description.toLowerCase().includes(q);
+                return catOk && qOk;
+              }).map((tpl) => (
+                <div
+                  key={tpl.id}
+                  className="rounded-xl bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] hover:border-sky-500 transition-colors overflow-hidden flex flex-col justify-between"
+                >
+                  <div className="aspect-[16/10] bg-white p-3 flex items-center justify-center overflow-hidden border-b border-[var(--vm-border-subtle)]">
+                    <img src={templateThumbUrls[tpl.id]} alt={tpl.name} className="max-w-full max-h-full object-contain" />
+                  </div>
+                  <div className="p-3.5 space-y-2.5">
+                    <div className="flex items-center justify-between text-[11px] text-[var(--vm-text-muted)]">
+                      <span>{tpl.category}</span>
+                      <span className="font-mono-tabular">
+                        {tpl.width}×{tpl.height} px
+                      </span>
                     </div>
+                    <div className="font-display font-bold text-sm">{tpl.name}</div>
+                    <p className="text-xs text-[var(--vm-text-secondary)] leading-relaxed">{tpl.description}</p>
                     <button
                       type="button"
                       onClick={() => {
@@ -164,215 +531,72 @@ export const PresetTemplateModal: React.FC<PresetTemplateModalProps> = ({
                       Use This Template
                     </button>
                   </div>
-                ))}
-              </div>
-
-              {/* Quick Palette Bar */}
-              <div className="pt-4 border-t border-[var(--vm-border)]">
-                <h3 className="text-xs font-semibold text-[var(--vm-text-secondary)] mb-2">
-                  One-Click Color Palettes (Apply to current canvas)
-                </h3>
-                <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-2">
-                  {COLOR_PALETTE_PRESETS.map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onClick={() => {
-                        onApplyPalette(p.colors);
-                        onClose();
-                      }}
-                      className="p-2 rounded-lg bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500 text-left space-y-1"
-                    >
-                      <div className="text-[11px] font-medium">{p.name}</div>
-                      <div className="grid grid-cols-5 h-3 rounded overflow-hidden">
-                        {p.colors.map((c) => (
-                          <div key={c} style={{ backgroundColor: c }} />
-                        ))}
-                      </div>
-                    </button>
-                  ))}
                 </div>
-              </div>
+              ))}
             </div>
-          )}
 
-          {tab === 'documents' && (
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-              <div className="lg:col-span-2 grid grid-cols-2 sm:grid-cols-3 gap-3">
-                {DOCUMENT_PRESETS.map((dp) => (
+            <div className="pt-4 border-t border-[var(--vm-border)]">
+              <h3 className="text-xs font-semibold text-[var(--vm-text-secondary)] mb-2">
+                One-Click Color Palettes (Apply to current canvas)
+              </h3>
+              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-2">
+                {COLOR_PALETTE_PRESETS.map((p) => (
                   <button
-                    key={dp.id}
+                    key={p.id}
                     type="button"
                     onClick={() => {
-                      const d = createNewDocument({
-                        name: dp.name,
-                        width: dp.width,
-                        height: dp.height,
-                        units: dp.units,
-                        colorMode: dp.colorMode,
-                        resolution: dp.resolution,
-                        bleed: dp.bleed,
-                        background: 'white',
-                      });
-                      onCreateDocument(d, `New ${dp.name}`);
+                      onApplyPalette(p.colors);
                       onClose();
                     }}
-                    className="p-3 rounded-xl bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500 text-left space-y-1"
+                    className="p-2 rounded-lg bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500 text-left space-y-1"
                   >
-                    <div className="text-[10px] text-[var(--vm-text-muted)]">{dp.category}</div>
-                    <div className="text-xs font-semibold text-[var(--vm-text-primary)]">{dp.name}</div>
-                    <div className="text-[11px] font-mono-tabular text-sky-400">
-                      {dp.width} × {dp.height} px · {dp.colorMode}
+                    <div className="text-[11px] font-medium">{p.name}</div>
+                    <div className="grid grid-cols-5 h-3 rounded overflow-hidden">
+                      {p.colors.map((c) => (
+                        <div key={c} style={{ backgroundColor: c }} />
+                      ))}
                     </div>
                   </button>
                 ))}
               </div>
-
-              {/* Custom Document Form */}
-              <div className="p-4 rounded-xl bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] space-y-3 h-fit">
-                <h3 className="text-sm font-semibold text-[var(--vm-text-primary)]">Custom Size</h3>
-                <label className="block space-y-1 text-xs">
-                  <span className="text-[var(--vm-text-muted)]">Document Name</span>
-                  <input
-                    type="text"
-                    value={customName}
-                    onChange={(e) => setCustomName(e.target.value)}
-                    className="w-full px-2.5 py-1.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)]"
-                  />
-                </label>
-                <div className="grid grid-cols-2 gap-2 text-xs">
-                  <label className="space-y-1">
-                    <span className="text-[var(--vm-text-muted)]">Width</span>
-                    <input
-                      type="number"
-                      min={50}
-                      value={customW}
-                      onChange={(e) => setCustomW(Math.max(50, Number(e.target.value) || 800))}
-                      className="w-full px-2 py-1.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] font-mono-tabular"
-                    />
-                  </label>
-                  <label className="space-y-1">
-                    <span className="text-[var(--vm-text-muted)]">Height</span>
-                    <input
-                      type="number"
-                      min={50}
-                      value={customH}
-                      onChange={(e) => setCustomH(Math.max(50, Number(e.target.value) || 600))}
-                      className="w-full px-2 py-1.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] font-mono-tabular"
-                    />
-                  </label>
-                  <label className="space-y-1">
-                    <span className="text-[var(--vm-text-muted)]">Units</span>
-                    <select
-                      value={customUnits}
-                      onChange={(e) => setCustomUnits(e.target.value as UnitType)}
-                      className="w-full px-2 py-1.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)]"
-                    >
-                      <option value="px">Pixels (px)</option>
-                      <option value="mm">Millimeters (mm)</option>
-                      <option value="in">Inches (in)</option>
-                      <option value="pt">Points (pt)</option>
-                    </select>
-                  </label>
-                  <label className="space-y-1">
-                    <span className="text-[var(--vm-text-muted)]">Color Mode</span>
-                    <select
-                      value={customColorMode}
-                      onChange={(e) => setCustomColorMode(e.target.value as 'RGB' | 'CMYK')}
-                      className="w-full px-2 py-1.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)]"
-                    >
-                      <option value="RGB">RGB</option>
-                      <option value="CMYK">CMYK</option>
-                    </select>
-                  </label>
-                  <label className="space-y-1">
-                    <span className="text-[var(--vm-text-muted)]">Resolution (PPI)</span>
-                    <select
-                      value={customRes}
-                      onChange={(e) => setCustomRes(Number(e.target.value))}
-                      className="w-full px-2 py-1.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] font-mono-tabular"
-                    >
-                      <option value={72}>72 PPI</option>
-                      <option value={150}>150 PPI</option>
-                      <option value={300}>300 PPI</option>
-                    </select>
-                  </label>
-                  <label className="space-y-1">
-                    <span className="text-[var(--vm-text-muted)]">Bleed (px)</span>
-                    <input
-                      type="number"
-                      min={0}
-                      value={customBleed}
-                      onChange={(e) => setCustomBleed(Math.max(0, Number(e.target.value) || 0))}
-                      className="w-full px-2 py-1.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] font-mono-tabular"
-                    />
-                  </label>
-                </div>
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const w = customW;
-                      setCustomW(customH);
-                      setCustomH(w);
-                    }}
-                    className="px-3 py-2 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] text-xs"
-                  >
-                    Flip Orientation
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onCreateDocument(
-                        createNewDocument({
-                          name: customName,
-                          width: customW,
-                          height: customH,
-                          units: customUnits,
-                          colorMode: customColorMode,
-                          resolution: customRes,
-                          bleed: customBleed,
-                        }),
-                        `New ${customName}`
-                      );
-                      onClose();
-                    }}
-                    className="flex-1 py-2 rounded bg-sky-600 hover:bg-sky-500 text-white text-xs font-medium flex items-center justify-center gap-1"
-                  >
-                    <Plus className="w-3.5 h-3.5" /> Create Document
-                  </button>
-                </div>
-              </div>
             </div>
-          )}
+          </div>
+        )}
 
-          {tab === 'projects' && (
-            <div className="space-y-3">
-              {projectError && (
-                <div className="p-2.5 rounded-lg bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs">
-                  {projectError}
-                </div>
-              )}
-              {projects.length === 0 ? (
-                <div className="py-12 text-center text-xs text-[var(--vm-text-muted)]">
-                  No locally saved projects yet. Click Save in the Title Bar to store projects locally.
-                </div>
-              ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                  {projects.map((p) => (
-                    <div
-                      key={p.id}
-                      className="p-3.5 rounded-xl bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] space-y-2"
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div>
-                          <div className="text-sm font-semibold text-[var(--vm-text-primary)]">{p.name}</div>
-                          <div className="text-[11px] font-mono-tabular text-[var(--vm-text-muted)]">
-                            {p.width}×{p.height} · {p.objectCount} objects
-                          </div>
+        {/* Saved Projects Gallery */}
+        {category === 'Saved' && (
+          <div className="flex-1 overflow-y-auto p-5 space-y-3 bg-[var(--vm-bg-app)]/50">
+            {projectError && (
+              <div className="p-2.5 rounded-lg bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs">
+                {projectError}
+              </div>
+            )}
+            {projects.length === 0 ? (
+              <div className="py-16 text-center text-xs text-[var(--vm-text-muted)]">
+                No locally saved projects yet. Click Save in the Title Bar to store projects locally.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+                {projects.map((p) => (
+                  <div
+                    key={p.id}
+                    className="rounded-xl bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] overflow-hidden flex flex-col justify-between"
+                  >
+                    <div className="aspect-[4/3] bg-white p-2 flex items-center justify-center overflow-hidden border-b border-[var(--vm-border-subtle)]">
+                      {p.previewSvg ? (
+                        <img src={svgToDataUrl(p.previewSvg)} alt={p.name} className="max-w-full max-h-full object-contain" />
+                      ) : (
+                        <span className="text-xs text-slate-400">{p.width}×{p.height}</span>
+                      )}
+                    </div>
+                    <div className="p-3 space-y-2">
+                      <div>
+                        <div className="text-xs font-semibold truncate">{p.name}</div>
+                        <div className="text-[10px] font-mono-tabular text-[var(--vm-text-muted)]">
+                          {p.width}×{p.height} · {p.objectCount} objects
                         </div>
                       </div>
-                      <div className="flex items-center gap-1.5 pt-1">
+                      <div className="flex items-center gap-1.5">
                         <button
                           type="button"
                           onClick={async () => {
@@ -410,7 +634,7 @@ export const PresetTemplateModal: React.FC<PresetTemplateModalProps> = ({
                               setProjectError(err instanceof Error ? err.message : 'Failed to duplicate project.');
                             }
                           }}
-                          className="p-1.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)]"
+                          className="p-1.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)]"
                         >
                           <Copy className="w-3.5 h-3.5" />
                         </button>
@@ -426,18 +650,18 @@ export const PresetTemplateModal: React.FC<PresetTemplateModalProps> = ({
                               setProjectError(err instanceof Error ? err.message : 'Failed to delete project.');
                             }
                           }}
-                          className="p-1.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] text-rose-400 hover:bg-rose-500/20"
+                          className="p-1.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] text-rose-400 hover:bg-rose-500/20"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
                       </div>
                     </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

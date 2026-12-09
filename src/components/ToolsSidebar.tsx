@@ -1,8 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
+  Ban,
+  BarChart3,
   Brush,
+  ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
   Circle,
+  Combine,
   Compass,
   Copy,
   Crop,
@@ -13,8 +19,10 @@ import {
   Hexagon,
   Highlighter,
   Lasso,
+  LayoutGrid,
   Maximize2,
   Minus,
+  MinusCircle,
   MousePointer,
   MousePointer2,
   MoveDiagonal,
@@ -23,7 +31,6 @@ import {
   Pencil,
   Pipette,
   PlusCircle,
-  MinusCircle,
   RotateCw,
   Scissors,
   SlidersHorizontal,
@@ -33,12 +40,8 @@ import {
   Star,
   Type,
   Wand2,
-  ZoomIn,
-  BarChart3,
-  LayoutGrid,
-  Combine,
   Waves,
-  ChevronRight,
+  ZoomIn,
 } from 'lucide-react';
 import { normalizeHex } from '../engine/colorEngine';
 import { ToolId, WorkspaceMode } from '../engine/types';
@@ -50,7 +53,11 @@ interface ToolsSidebarProps {
   workspaceMode: WorkspaceMode;
   fillColor: string;
   strokeColor: string;
+  fillNone?: boolean;
+  strokeNone?: boolean;
   onSwapColors: () => void;
+  onResetDefaultColors: () => void;
+  onSetNoneColor: (target: 'fill' | 'stroke') => void;
   onChangeFill: (color: string) => void;
   onChangeStroke: (color: string) => void;
 }
@@ -109,10 +116,16 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
   workspaceMode,
   fillColor,
   strokeColor,
+  fillNone,
+  strokeNone,
   onSwapColors,
+  onResetDefaultColors,
+  onSetNoneColor,
   onChangeFill,
   onChangeStroke,
 }) => {
+  const [twoCol, setTwoCol] = useState(false);
+  const [activeSwatchTarget, setActiveSwatchTarget] = useState<'fill' | 'stroke'>('fill');
   const [openFlyout, setOpenFlyout] = useState<{ groupId: string; top: number } | null>(null);
   const [groupPrimaryTool, setGroupPrimaryTool] = useState<Record<string, ToolId>>({});
   const sidebarRef = useRef<HTMLElement>(null);
@@ -159,12 +172,33 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
     return Math.max(8, Math.min(rect.top, window.innerHeight - estHeight - 12));
   };
 
+  const flyoutLeft = twoCol ? 80 : 52;
+
   return (
     <aside
       ref={sidebarRef}
-      className="relative z-30 w-12 shrink-0 h-full bg-[var(--vm-bg-panel)] border-r border-[var(--vm-border)] flex flex-col items-center py-2 justify-between select-none"
+      className={`relative z-30 shrink-0 h-full bg-[var(--vm-bg-panel)] border-r border-[var(--vm-border)] flex flex-col items-center justify-between select-none transition-[width] duration-150 ${
+        twoCol ? 'w-[76px]' : 'w-12'
+      }`}
     >
-      <div className="flex flex-col items-center gap-1 w-full px-1.5 overflow-y-auto">
+      {/* Top Column Toggle Bar Matching Ref 4 */}
+      <div className="w-full h-5 border-b border-[var(--vm-border-subtle)] bg-[var(--vm-bg-app)] flex items-center justify-between px-1.5 shrink-0">
+        <button
+          type="button"
+          onClick={() => setTwoCol((v) => !v)}
+          title={twoCol ? 'Single-Column Toolbar' : 'Double-Column Toolbar'}
+          className="text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)]"
+        >
+          {twoCol ? <ChevronsLeft className="w-3 h-3" /> : <ChevronsRight className="w-3 h-3" />}
+        </button>
+      </div>
+
+      {/* Tool Buttons */}
+      <div
+        className={`flex-1 w-full overflow-y-auto py-1.5 px-1 ${
+          twoCol ? 'grid grid-cols-2 gap-1 auto-rows-min content-start' : 'flex flex-col items-center gap-1'
+        }`}
+      >
         {visibleGroups.map((group) => {
           const primary = getPrimaryTool(group.id, group.tools);
           const isGroupActive = group.tools.some((t) => t.id === activeTool);
@@ -172,7 +206,7 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
           const isFlyoutOpen = openFlyout?.groupId === group.id;
 
           return (
-            <div key={group.id} className="relative w-full flex justify-center">
+            <div key={group.id} className="relative flex justify-center">
               <button
                 type="button"
                 title={`${primary.name}${primary.shortcut ? ` (${primary.shortcut})` : ''} — ${primary.description}`}
@@ -194,7 +228,9 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
                     );
                   }
                 }}
-                className={`relative w-9 h-9 rounded-md flex items-center justify-center transition-colors ${
+                className={`relative rounded flex items-center justify-center transition-colors ${
+                  twoCol ? 'w-8 h-8' : 'w-9 h-9'
+                } ${
                   isGroupActive
                     ? 'bg-sky-500/20 text-sky-400 border border-sky-500/50'
                     : 'text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)] border border-transparent'
@@ -206,11 +242,10 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
                 )}
               </button>
 
-              {/* Expandable Flyout Tool Menu */}
               {isFlyoutOpen && openFlyout && (
                 <div
-                  className="fixed left-13 z-50 w-60 p-1.5 rounded-lg bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] shadow-2xl"
-                  style={{ top: openFlyout.top }}
+                  className="fixed z-50 w-60 p-1.5 rounded-lg bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] shadow-2xl"
+                  style={{ top: openFlyout.top, left: flyoutLeft }}
                 >
                   <div className="px-2 py-1 text-[10px] font-semibold text-[var(--vm-text-muted)] uppercase tracking-wider border-b border-[var(--vm-border-subtle)] mb-1">
                     {group.label}
@@ -248,36 +283,81 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
         })}
       </div>
 
-      {/* Fill & Stroke Quick Color Boxes */}
-      <div className="pt-2 border-t border-[var(--vm-border-subtle)] flex flex-col items-center gap-2 w-full px-1.5">
-        <div className="relative w-9 h-9">
-          <label title="Default Stroke Color" className="absolute bottom-0 right-0 w-5 h-5 rounded border-2 border-[var(--vm-bg-panel)] cursor-pointer overflow-hidden shadow">
+      {/* Bottom Fill / Stroke Overlapping Widget + Default (D) + None (/) */}
+      <div className="py-2 border-t border-[var(--vm-border-subtle)] flex flex-col items-center gap-1.5 w-full px-1 shrink-0">
+        <div className="relative w-10 h-10">
+          {/* Stroke Square */}
+          <label
+            title="Stroke Color"
+            onClick={() => setActiveSwatchTarget('stroke')}
+            className={`absolute bottom-0 right-0 w-6 h-6 rounded-xs border-2 cursor-pointer overflow-hidden shadow ${
+              activeSwatchTarget === 'stroke' ? 'border-sky-400' : 'border-[var(--vm-bg-panel)]'
+            }`}
+          >
             <input
               type="color"
               value={safeStroke}
               onChange={(e) => onChangeStroke(e.target.value)}
               className="opacity-0 w-full h-full cursor-pointer"
             />
-            <span className="block w-full h-full border-2 border-white/40" style={{ backgroundColor: safeStroke }} />
+            <span
+              className="flex items-center justify-center w-full h-full border-2 border-white/60"
+              style={{ backgroundColor: strokeNone ? '#ffffff' : safeStroke }}
+            >
+              {strokeNone && <span className="w-full h-0.5 bg-rose-500 -rotate-45 block" />}
+            </span>
           </label>
-          <label title="Default Fill Color" className="absolute top-0 left-0 w-6 h-6 rounded border-2 border-[var(--vm-bg-panel)] cursor-pointer overflow-hidden shadow">
+          {/* Fill Square */}
+          <label
+            title="Fill Color"
+            onClick={() => setActiveSwatchTarget('fill')}
+            className={`absolute top-0 left-0 w-6 h-6 rounded-xs border-2 cursor-pointer overflow-hidden shadow ${
+              activeSwatchTarget === 'fill' ? 'border-sky-400' : 'border-[var(--vm-bg-panel)]'
+            }`}
+          >
             <input
               type="color"
               value={safeFill}
               onChange={(e) => onChangeFill(e.target.value)}
               className="opacity-0 w-full h-full cursor-pointer"
             />
-            <span className="block w-full h-full" style={{ backgroundColor: safeFill }} />
+            <span
+              className="flex items-center justify-center w-full h-full"
+              style={{ backgroundColor: fillNone ? '#ffffff' : safeFill }}
+            >
+              {fillNone && <span className="w-full h-0.5 bg-rose-500 -rotate-45 block" />}
+            </span>
           </label>
         </div>
-        <button
-          type="button"
-          onClick={onSwapColors}
-          title="Swap Fill and Stroke"
-          className="w-8 h-6 rounded flex items-center justify-center text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]"
-        >
-          <ArrowLeftRight className="w-3.5 h-3.5" />
-        </button>
+
+        {/* Mini Action Row: Swap (Shift+X), Default (D), None (/) */}
+        <div className="flex items-center justify-center gap-1 flex-wrap">
+          <button
+            type="button"
+            onClick={onSwapColors}
+            title="Swap Fill & Stroke (Shift+X)"
+            className="p-1 rounded text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]"
+          >
+            <ArrowLeftRight className="w-3 h-3" />
+          </button>
+          <button
+            type="button"
+            onClick={onResetDefaultColors}
+            title="Default White Fill & Black Stroke (D)"
+            className="w-4 h-4 rounded-xs relative hover:opacity-90"
+          >
+            <span className="absolute bottom-0 right-0 w-2.5 h-2.5 bg-black border border-white/70 block" />
+            <span className="absolute top-0 left-0 w-2.5 h-2.5 bg-white border border-slate-700 block" />
+          </button>
+          <button
+            type="button"
+            onClick={() => onSetNoneColor(activeSwatchTarget)}
+            title={`Clear ${activeSwatchTarget === 'fill' ? 'Fill' : 'Stroke'} (None /)`}
+            className="p-1 rounded text-rose-400 hover:bg-rose-500/15"
+          >
+            <Ban className="w-3 h-3" />
+          </button>
+        </div>
       </div>
     </aside>
   );
