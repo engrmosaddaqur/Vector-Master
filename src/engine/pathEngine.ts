@@ -652,3 +652,228 @@ export function createSpiralPathData(width: number, height: number, turns = 3): 
   }
   return { closed: false, points: pts };
 }
+
+export interface AnchorCornerInfo {
+  eligible: boolean;
+  bisector: Point2D;
+  maxRadius: number;
+  interiorAngle: number;
+}
+
+export function computeAnchorCornerInfo(pathData: PathData, pointIndex: number): AnchorCornerInfo {
+  const { points, closed } = pathData;
+  const n = points.length;
+  if (n < 3 || pointIndex < 0 || pointIndex >= n) {
+    return { eligible: false, bisector: { x: 0, y: 0 }, maxRadius: 0, interiorAngle: Math.PI };
+  }
+  if (!closed && (pointIndex === 0 || pointIndex === n - 1)) {
+    return { eligible: false, bisector: { x: 0, y: 0 }, maxRadius: 0, interiorAngle: Math.PI };
+  }
+  const prev = points[(pointIndex - 1 + n) % n];
+  const curr = points[pointIndex];
+  const next = points[(pointIndex + 1) % n];
+
+  const v1x = prev.x - curr.x;
+  const v1y = prev.y - curr.y;
+  const v2x = next.x - curr.x;
+  const v2y = next.y - curr.y;
+  const len1 = Math.hypot(v1x, v1y);
+  const len2 = Math.hypot(v2x, v2y);
+  if (len1 < 2 || len2 < 2) {
+    return { eligible: false, bisector: { x: 0, y: 0 }, maxRadius: 0, interiorAngle: Math.PI };
+  }
+
+  const u1x = v1x / len1;
+  const u1y = v1y / len1;
+  const u2x = v2x / len2;
+  const u2y = v2y / len2;
+  const dot = Math.max(-1, Math.min(1, u1x * u2x + u1y * u2y));
+  const theta = Math.acos(dot); // interior angle at vertex
+  if (theta < 0.08 || theta > Math.PI - 0.05) {
+    return { eligible: false, bisector: { x: 0, y: 0 }, maxRadius: 0, interiorAngle: theta };
+  }
+
+  let bx = u1x + u2x;
+  let by = u1y + u2y;
+  const bLen = Math.hypot(bx, by) || 1;
+  bx /= bLen;
+  by /= bLen;
+
+  // Max fillet radius limited by half of shortest adjacent segment * tan(theta / 2)
+  const maxTrim = Math.min(len1, len2) * 0.48;
+  const maxRadius = Math.max(0, maxTrim * Math.tan(theta / 2));
+
+  return {
+    eligible: true,
+    bisector: { x: bx, y: by },
+    maxRadius,
+    interiorAngle: theta,
+  };
+}
+
+export function applyCornerRadiusToPath(
+  pathData: PathData,
+  pointIndices: number[],
+  radius: number
+): PathData {
+  if (radius <= 0.4 || pathData.points.length < 3) {
+    return structuredClone(pathData);
+  }
+  const targetSet = new Set(pointIndices);
+  const { points, closed } = pathData;
+  const n = points.length;
+  const outPoints: AnchorPoint[] = [];
+
+  for (let i = 0; i < n; i++) {
+    const curr = points[i];
+    if (!targetSet.has(i) || (!closed && (i === 0 || i === n - 1))) {
+      outPoints.push(structuredClone(curr));
+      continue;
+    }
+
+    const info = computeAnchorCornerInfo(pathData, i);
+    if (!info.eligible || info.maxRadius < 0.5) {
+      outPoints.push(structuredClone(curr));
+      continue;
+    }
+
+    const prev = points[(i - 1 + n) % n];
+    const next = points[(i + 1) % n];
+    const v1x = prev.x - curr.x;
+    const v1y = prev.y - curr.y;
+    const v2x = next.x - curr.x;
+    const v2y = next.y - curr.y;
+    const len1 = Math.hypot(v1x, v1y);
+    const len2 = Math.hypot(v2x, v2y);
+
+    const effRadius = Math.min(radius, info.maxRadius);
+    const tanHalf = Math.tan(info.interiorAngle / 2);
+    const trimDist = tanHalf > 1e-4 ? effRadius / tanHalf : 0;
+    const sweepAngle = Math.PI - info.interiorAngle;
+    const kappa = (4 / 3) * Math.tan(sweepAngle / 4);
+    const handleDist = effRadius * kappa;
+
+    const u1x = v1x / len1;
+    const u1y = v1y / len1;
+    const u2x = v2x / len2;
+    const u2y = v2y / len2;
+
+    const pInX = curr.x + u1x * trimDist;
+    const pInY = curr.y + u1y * trimDist;
+    const pOutX = curr.x + u2x * trimDist;
+    const pOutY = curr.y + u2y * trimDist;
+
+    outPoints.push({
+      id: nextId(),
+      x: Number(pInX.toFixed(3)),
+      y: Number(pInY.toFixed(3)),
+      inHandle: curr.inHandle ? { ...curr.inHandle } : undefined,
+      outHandle: {
+        dx: Number((-u1x * handleDist).toFixed(3)),
+        dy: Number((-u1y * handleDist).toFixed(3)),
+      },
+      pointType: 'corner',
+    });
+    outPoints.push({
+      id: nextId(),
+      x: Number(pOutX.toFixed(3)),
+      y: Number(pOutY.toFixed(3)),
+      inHandle: {
+        dx: Number((-u2x * handleDist).toFixed(3)),
+        dy: Number((-u2y * handleDist).toFixed(3)),
+      },
+      outHandle: curr.outHandle ? { ...curr.outHandle } : undefined,
+      pointType: 'corner',
+    });
+  }
+
+  return { closed, points: outPoints };
+}
+
+export function computeSmoothHandlesForAnchor(
+  pathData: PathData,
+  pointIndex: number,
+  tension = 0.35
+): { inHandle?: { dx: number; dy: number }; outHandle?: { dx: number; dy: number } } {
+  const { points, closed } = pathData;
+  const n = points.length;
+  if (n < 2 || pointIndex < 0 || pointIndex >= n) return {};
+
+  const curr = points[pointIndex];
+  const hasPrev = closed || pointIndex > 0;
+  const hasNext = closed || pointIndex < n - 1;
+  const prev = hasPrev ? points[(pointIndex - 1 + n) % n] : null;
+  const next = hasNext ? points[(pointIndex + 1) % n] : null;
+
+  const clampedT = Math.max(0.05, Math.min(0.75, tension));
+
+  if (prev && next) {
+    const tx = next.x - prev.x;
+    const ty = next.y - prev.y;
+    const tLen = Math.hypot(tx, ty);
+    if (tLen < 1e-4) return {};
+    const ux = tx / tLen;
+    const uy = ty / tLen;
+    const dPrev = Math.hypot(curr.x - prev.x, curr.y - prev.y);
+    const dNext = Math.hypot(next.x - curr.x, next.y - curr.y);
+    return {
+      inHandle: {
+        dx: Number((-ux * dPrev * clampedT).toFixed(2)),
+        dy: Number((-uy * dPrev * clampedT).toFixed(2)),
+      },
+      outHandle: {
+        dx: Number((ux * dNext * clampedT).toFixed(2)),
+        dy: Number((uy * dNext * clampedT).toFixed(2)),
+      },
+    };
+  }
+
+  if (next) {
+    return {
+      outHandle: {
+        dx: Number(((next.x - curr.x) * clampedT).toFixed(2)),
+        dy: Number(((next.y - curr.y) * clampedT).toFixed(2)),
+      },
+    };
+  }
+
+  if (prev) {
+    return {
+      inHandle: {
+        dx: Number(((prev.x - curr.x) * clampedT).toFixed(2)),
+        dy: Number(((prev.y - curr.y) * clampedT).toFixed(2)),
+      },
+    };
+  }
+
+  return {};
+}
+
+export function applySmoothToAnchor(pathData: PathData, pointIndex: number, tension = 0.35): PathData {
+  const next = structuredClone(pathData);
+  const pt = next.points[pointIndex];
+  if (!pt) return next;
+  const handles = computeSmoothHandlesForAnchor(next, pointIndex, tension);
+  pt.inHandle = handles.inHandle;
+  pt.outHandle = handles.outHandle;
+  pt.pointType = 'smooth';
+  return next;
+}
+
+export function applyCustomHandleToAnchor(
+  pathData: PathData,
+  pointIndex: number,
+  outDx: number,
+  outDy: number,
+  symmetric = true
+): PathData {
+  const next = structuredClone(pathData);
+  const pt = next.points[pointIndex];
+  if (!pt) return next;
+  pt.outHandle = { dx: Number(outDx.toFixed(2)), dy: Number(outDy.toFixed(2)) };
+  if (symmetric) {
+    pt.inHandle = { dx: Number((-outDx).toFixed(2)), dy: Number((-outDy).toFixed(2)) };
+  }
+  pt.pointType = symmetric ? 'symmetric' : 'smooth';
+  return next;
+}

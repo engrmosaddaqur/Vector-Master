@@ -17,8 +17,25 @@ import {
 } from 'lucide-react';
 import { ToolOptions } from '../app/useVectorEditor';
 import { normalizeHex } from '../engine/colorEngine';
-import { PanelId, PolarPreset, ToolId, VectorDocument, VectorObject, ViewSettings, WorkspaceMode } from '../engine/types';
-import { AVAILABLE_FONTS } from '../presets/presetsData';
+import { DEFAULT_PERSPECTIVE_SETTINGS, PERSPECTIVE_PRESETS } from '../engine/perspectiveEngine';
+import {
+  ArrowHeadType,
+  PanelId,
+  PerspectiveMode,
+  PerspectivePlane,
+  PolarPreset,
+  ToolId,
+  VectorDocument,
+  VectorObject,
+  ViewSettings,
+  WorkspaceMode,
+} from '../engine/types';
+import {
+  AVAILABLE_FONTS,
+  CORNER_RADIUS_PRESETS,
+  SHAPE_LIBRARY,
+  SMOOTH_TENSION_PRESETS,
+} from '../presets/presetsData';
 import { ALL_TOOLS, getToolById } from '../tools/toolDefinitions';
 
 interface MenuItem {
@@ -56,6 +73,9 @@ interface TitleMenuBarProps {
   isHomeView: boolean;
   onToggleHomeView: () => void;
   onApplyPresetWorkspace?: (preset: 'essentials' | 'illustration' | 'typography' | 'printing') => void;
+  onRoundSelectionCorners?: (radius: number) => void;
+  onSmoothSelection?: (tension: number) => void;
+  onApplyRepeatGrid?: (rows: number, cols: number, gap: number, radialCount?: number) => void;
 }
 
 export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
@@ -84,6 +104,9 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
   isHomeView,
   onToggleHomeView,
   onApplyPresetWorkspace,
+  onRoundSelectionCorners,
+  onSmoothSelection,
+  onApplyRepeatGrid,
 }) => {
   const [openMenu, setOpenMenu] = useState<{ name: string; top: number; left: number } | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -226,6 +249,11 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
       { label: 'Polar: 30° Increment', checked: view.polarPreset === '30', action: () => setView((v) => ({ ...v, polarEnabled: true, polarPreset: '30' as PolarPreset })) },
       { label: 'Polar: 45° Increment', checked: view.polarPreset === '45', action: () => setView((v) => ({ ...v, polarEnabled: true, polarPreset: '45' as PolarPreset })) },
       { label: 'Polar: 90° Ortho', checked: view.polarPreset === '90', action: () => setView((v) => ({ ...v, polarEnabled: true, polarPreset: '90' as PolarPreset })), divider: true },
+      { label: 'Perspective Grid: Off', checked: (view.perspective?.mode ?? 'off') === 'off', action: () => setView((v) => ({ ...v, perspective: { ...(v.perspective ?? DEFAULT_PERSPECTIVE_SETTINGS), mode: 'off' } })) },
+      { label: 'Perspective: 1-Point Grid', checked: view.perspective?.mode === '1-point', action: () => setView((v) => ({ ...v, perspective: { ...(v.perspective ?? DEFAULT_PERSPECTIVE_SETTINGS), mode: '1-point' } })) },
+      { label: 'Perspective: 2-Point Grid', checked: view.perspective?.mode === '2-point', action: () => setView((v) => ({ ...v, perspective: { ...(v.perspective ?? DEFAULT_PERSPECTIVE_SETTINGS), mode: '2-point' } })) },
+      { label: 'Perspective: 3-Point Grid', checked: view.perspective?.mode === '3-point', action: () => setView((v) => ({ ...v, perspective: { ...(v.perspective ?? DEFAULT_PERSPECTIVE_SETTINGS), mode: '3-point' } })) },
+      { label: 'Perspective Plane Snapping', checked: view.perspective?.snapToPlane ?? true, action: () => setView((v) => ({ ...v, perspective: { ...(v.perspective ?? DEFAULT_PERSPECTIVE_SETTINGS), snapToPlane: !(v.perspective?.snapToPlane ?? true) } })), divider: true },
       { label: 'Show / Hide Selection Edges', checked: view.showEdges, action: () => setView((v) => ({ ...v, showEdges: !v.showEdges })) },
       { label: 'Presentation Mode', checked: view.presentationMode, action: () => setView((v) => ({ ...v, presentationMode: !v.presentationMode })) },
     ],
@@ -675,6 +703,204 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
                   className="w-12 px-1 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular"
                 />
               </label>
+            )}
+
+            {activeTool === 'preset-shape' && (
+              <div className="flex items-center gap-1.5 border-l border-[var(--vm-border)] pl-2">
+                <span className="text-[11px] text-[var(--vm-text-muted)] whitespace-nowrap">Preset Shape:</span>
+                {(() => {
+                  const selPreset =
+                    SHAPE_LIBRARY.find((s) => s.id === toolOptions.selectedShapePresetId) ?? SHAPE_LIBRARY[0];
+                  return (
+                    <svg viewBox={`0 0 ${selPreset.viewBoxW} ${selPreset.viewBoxH}`} className="w-5 h-5 shrink-0">
+                      <path
+                        d={selPreset.d}
+                        fill={selPreset.fill === 'none' ? 'none' : '#38BDF8'}
+                        stroke={selPreset.stroke ?? '#94A3B8'}
+                        strokeWidth={5}
+                      />
+                    </svg>
+                  );
+                })()}
+                <select
+                  value={toolOptions.selectedShapePresetId}
+                  onChange={(e) => setToolOptions((p) => ({ ...p, selectedShapePresetId: e.target.value }))}
+                  className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-[11px] max-w-[165px]"
+                >
+                  {SHAPE_LIBRARY.map((sh) => (
+                    <option key={sh.id} value={sh.id}>
+                      {sh.category}: {sh.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {activeTool === 'corner-radius' && (
+              <div className="flex items-center gap-1 border-l border-[var(--vm-border)] pl-2">
+                <span className="text-[11px] text-amber-300 whitespace-nowrap">Corner Presets:</span>
+                {CORNER_RADIUS_PRESETS.map((cp) => (
+                  <button
+                    key={cp.value}
+                    type="button"
+                    onClick={() => {
+                      setToolOptions((p) => ({ ...p, cornerRadius: cp.value }));
+                      if (hasSelection) onRoundSelectionCorners?.(cp.value);
+                    }}
+                    className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-amber-400 text-[10px] font-mono-tabular whitespace-nowrap"
+                  >
+                    {cp.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {activeTool === 'smooth' && (
+              <div className="flex items-center gap-1 border-l border-[var(--vm-border)] pl-2">
+                <span className="text-[11px] text-emerald-300 whitespace-nowrap">Smoothness:</span>
+                {SMOOTH_TENSION_PRESETS.map((sp) => (
+                  <button
+                    key={sp.label}
+                    type="button"
+                    onClick={() => {
+                      setToolOptions((p) => ({ ...p, smoothTension: sp.tension }));
+                      if (hasSelection) onSmoothSelection?.(sp.tension);
+                    }}
+                    className={`px-1.5 py-0.5 rounded border text-[10px] whitespace-nowrap ${
+                      Math.abs(toolOptions.smoothTension - sp.tension) < 0.02
+                        ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                        : 'bg-[var(--vm-bg-app)] border-[var(--vm-border)]'
+                    }`}
+                  >
+                    {sp.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {activeTool === 'callout' && (
+              <label className="flex items-center gap-1 border-l border-[var(--vm-border)] pl-2 text-[var(--vm-text-secondary)]">
+                <span>Arrowhead:</span>
+                <select
+                  value={toolOptions.calloutArrowStyle}
+                  onChange={(e) => setToolOptions((p) => ({ ...p, calloutArrowStyle: e.target.value as ArrowHeadType }))}
+                  className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-[11px]"
+                >
+                  <option value="arrow">Sharp Arrow</option>
+                  <option value="circle">Circle Dot</option>
+                  <option value="diamond">Diamond</option>
+                  <option value="none">Plain Line</option>
+                </select>
+              </label>
+            )}
+
+            {activeTool === 'repeat-grid' && (
+              <div className="flex items-center gap-1 border-l border-[var(--vm-border)] pl-2">
+                <span className="text-[11px] text-[var(--vm-text-muted)]">Rows</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={8}
+                  value={toolOptions.repeatRows}
+                  onChange={(e) => setToolOptions((p) => ({ ...p, repeatRows: Math.max(1, Math.min(8, Number(e.target.value) || 2)) }))}
+                  className="w-10 px-1 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-center"
+                />
+                <span className="text-[11px] text-[var(--vm-text-muted)]">Cols</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={8}
+                  value={toolOptions.repeatCols}
+                  onChange={(e) => setToolOptions((p) => ({ ...p, repeatCols: Math.max(1, Math.min(8, Number(e.target.value) || 3)) }))}
+                  className="w-10 px-1 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-center"
+                />
+                <span className="text-[11px] text-[var(--vm-text-muted)]">Gap</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={200}
+                  value={toolOptions.repeatGap}
+                  onChange={(e) => setToolOptions((p) => ({ ...p, repeatGap: Math.max(0, Number(e.target.value) || 0) }))}
+                  className="w-12 px-1 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-center"
+                />
+                <button
+                  type="button"
+                  disabled={!hasSelection}
+                  onClick={() => onApplyRepeatGrid?.(toolOptions.repeatRows, toolOptions.repeatCols, toolOptions.repeatGap)}
+                  className="px-2 py-0.5 rounded bg-sky-600 hover:bg-sky-500 text-white disabled:opacity-40 whitespace-nowrap"
+                >
+                  Stamp Grid
+                </button>
+                <button
+                  type="button"
+                  disabled={!hasSelection}
+                  onClick={() => onApplyRepeatGrid?.(1, 1, toolOptions.repeatGap, 6)}
+                  className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-sky-400 disabled:opacity-40 whitespace-nowrap"
+                >
+                  Radial 6×
+                </button>
+                <button
+                  type="button"
+                  disabled={!hasSelection}
+                  onClick={() => onApplyRepeatGrid?.(1, 1, toolOptions.repeatGap, 8)}
+                  className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-sky-400 disabled:opacity-40 whitespace-nowrap"
+                >
+                  Radial 8×
+                </button>
+              </div>
+            )}
+
+            {activeTool === 'perspective-grid' && (
+              <div className="flex items-center gap-1 border-l border-[var(--vm-border)] pl-2">
+                <span className="text-[11px] text-purple-300 whitespace-nowrap">Perspective:</span>
+                <select
+                  value={view.perspective?.mode ?? 'off'}
+                  onChange={(e) =>
+                    setView((v) => ({
+                      ...v,
+                      perspective: { ...(v.perspective ?? DEFAULT_PERSPECTIVE_SETTINGS), mode: e.target.value as PerspectiveMode },
+                    }))
+                  }
+                  className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-[11px]"
+                >
+                  <option value="off">Off</option>
+                  <option value="1-point">1-Point</option>
+                  <option value="2-point">2-Point</option>
+                  <option value="3-point">3-Point</option>
+                </select>
+                <select
+                  value={view.perspective?.activePlane ?? 'left'}
+                  onChange={(e) =>
+                    setView((v) => ({
+                      ...v,
+                      perspective: { ...(v.perspective ?? DEFAULT_PERSPECTIVE_SETTINGS), activePlane: e.target.value as PerspectivePlane },
+                    }))
+                  }
+                  className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-[11px]"
+                >
+                  <option value="left">Left Plane</option>
+                  <option value="right">Right Plane</option>
+                  <option value="horizontal">Floor Plane</option>
+                  <option value="free">Free</option>
+                </select>
+                <select
+                  value=""
+                  onChange={(e) => {
+                    const p = PERSPECTIVE_PRESETS.find((item) => item.id === e.target.value);
+                    if (p) setView((v) => ({ ...v, perspective: { ...p.settings } }));
+                  }}
+                  className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-[11px]"
+                >
+                  <option value="" disabled>
+                    Grid Presets...
+                  </option>
+                  {PERSPECTIVE_PRESETS.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
             )}
 
             {firstSel?.type === 'text' && (

@@ -1,4 +1,5 @@
 import { shapeToPathData } from './pathEngine';
+import { PerspectiveGridGeometry, snapPointToPerspectivePlane } from './perspectiveEngine';
 import {
   Artboard,
   PathData,
@@ -346,9 +347,10 @@ export function resolvePrecisionSnap(params: {
   artboard: Artboard;
   view: ViewSettings;
   index: SnapGeometryIndex;
+  perspectiveGeo?: PerspectiveGridGeometry | null;
   forceOrthoShift?: boolean;
 }): PrecisionSnapResult {
-  const { cursor, fromOrigin, doc, artboard, view, index, forceOrthoShift } = params;
+  const { cursor, fromOrigin, doc, artboard, view, index, perspectiveGeo, forceOrthoShift } = params;
   const radius = 12 / Math.max(0.08, view.zoom);
 
   const osnapMaster = view.snapToPoint || view.snapToObject;
@@ -446,7 +448,32 @@ export function resolvePrecisionSnap(params: {
     };
   }
 
-  // 2. Polar Ray (plus Grid snap projected onto ray if Grid is also ON)
+  // 2. Perspective Plane Lock (when 1pt/2pt/3pt perspective grid is active and not holding Shift)
+  if (!forceOrthoShift && perspectiveGeo && view.perspective && view.perspective.mode !== 'off' && view.perspective.snapToPlane) {
+    const perspSnap = snapPointToPerspectivePlane(
+      cursor,
+      fromOrigin,
+      artboard,
+      view.perspective,
+      perspectiveGeo,
+      radius * 1.25
+    );
+    if (perspSnap) {
+      return {
+        point: perspSnap.point,
+        snapped: true,
+        candidate: {
+          kind: 'perspective',
+          x: perspSnap.point.x,
+          y: perspSnap.point.y,
+          label: perspSnap.label,
+        },
+        polarRay: null,
+      };
+    }
+  }
+
+  // 3. Polar Ray (plus Guide intersection if aligned)
   if (polarRay) {
     let px = polarRay.endPoint.x;
     let py = polarRay.endPoint.y;

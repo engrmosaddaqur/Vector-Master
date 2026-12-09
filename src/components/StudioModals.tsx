@@ -1,6 +1,7 @@
 import React from 'react';
 import { X } from 'lucide-react';
 import { EditorPreferences, UnitType, VectorDocument, WorkspaceMode } from '../engine/types';
+import { GRID_SPACING_PRESETS } from '../presets/presetsData';
 
 export type StudioModalType = null | 'doc-setup' | 'preferences' | 'shortcuts' | 'docs' | 'tutorial' | 'about';
 
@@ -129,6 +130,27 @@ export const StudioModals: React.FC<StudioModalsProps> = ({
                 />
               </label>
             </div>
+            <div className="flex items-center gap-1.5 pt-1">
+              <span className="text-[11px] text-[var(--vm-text-muted)]">Grid Presets:</span>
+              {GRID_SPACING_PRESETS.map((sz) => (
+                <button
+                  key={sz}
+                  type="button"
+                  onClick={() =>
+                    onCommitDoc((d) => {
+                      d.gridSize = sz;
+                    }, `Grid ${sz}px`)
+                  }
+                  className={`px-2 py-0.5 rounded border text-[11px] font-mono-tabular ${
+                    doc.gridSize === sz
+                      ? 'bg-sky-500/20 border-sky-400 text-sky-300'
+                      : 'bg-[var(--vm-bg-elevated)] border-[var(--vm-border)] hover:border-sky-500'
+                  }`}
+                >
+                  {sz}px
+                </button>
+              ))}
+            </div>
           </div>
         )}
 
@@ -195,6 +217,10 @@ export const StudioModals: React.FC<StudioModalsProps> = ({
               ['B', 'Paintbrush Tool'],
               ['I', 'Eyedropper Tool'],
               ['G', 'Gradient Tool'],
+              ['K', 'Corner Radius & Smooth'],
+              ['U', 'Preset Shape Tool'],
+              ['Shift+I', 'Perspective Grid Tool'],
+              ['Shift+D', 'Measure & Dimension Tool'],
               ['H / Space', 'Hand Pan Tool'],
               ['Z', 'Zoom Tool'],
               ['Ctrl+Z / Ctrl+Y', 'Undo / Redo'],

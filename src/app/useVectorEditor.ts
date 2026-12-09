@@ -14,6 +14,8 @@ import {
 } from '../engine/documentFactory';
 import {
   addAnchorAtSegment,
+  applyCornerRadiusToPath,
+  applySmoothToAnchor,
   computePathBoundingBox,
   deleteAnchorAt,
   nextId,
@@ -23,7 +25,9 @@ import {
   splitPathAtSegment,
   toggleAnchorPointType,
 } from '../engine/pathEngine';
+import { DEFAULT_PERSPECTIVE_SETTINGS } from '../engine/perspectiveEngine';
 import {
+  ArrowHeadType,
   Artboard,
   EditorPreferences,
   GradientDef,
@@ -48,6 +52,12 @@ export interface ToolOptions {
   polygonSides: number;
   starSpikes: number;
   cornerRadius: number;
+  smoothTension: number;
+  selectedShapePresetId: string;
+  calloutArrowStyle: ArrowHeadType;
+  repeatRows: number;
+  repeatCols: number;
+  repeatGap: number;
   strokeWidth: number;
   brushSize: number;
   defaultFill: string;
@@ -161,6 +171,12 @@ export function useVectorEditor() {
     polygonSides: 6,
     starSpikes: 5,
     cornerRadius: 16,
+    smoothTension: 0.35,
+    selectedShapePresetId: 'sh_shield',
+    calloutArrowStyle: 'arrow',
+    repeatRows: 2,
+    repeatCols: 3,
+    repeatGap: 24,
     strokeWidth: 2,
     brushSize: 8,
     defaultFill: '#38BDF8',
@@ -190,6 +206,7 @@ export function useVectorEditor() {
     snapVertices: true,
     polarEnabled: true,
     polarPreset: '30-45-60-75-90',
+    perspective: { ...DEFAULT_PERSPECTIVE_SETTINGS },
     showEdges: true,
     presentationMode: false,
   });
@@ -1116,6 +1133,101 @@ export function useVectorEditor() {
     [commitDoc]
   );
 
+  const roundAnchorCorners = useCallback(
+    (objId: string, pointIndices: number[], radius: number) => {
+      commitDoc((draft) => {
+        const obj = draft.objects[objId];
+        if (!obj || obj.locked || obj.type === 'group') return;
+        if (obj.type === 'rect' && pointIndices.length >= 4) {
+          obj.rx = Math.max(0, Math.round(radius));
+          obj.ry = Math.max(0, Math.round(radius));
+          return;
+        }
+        const basePd = obj.pathData ?? shapeToPathData(obj);
+        const rounded = applyCornerRadiusToPath(basePd, pointIndices, radius);
+        const norm = normalizePathToOrigin(rounded);
+        obj.type = 'path';
+        obj.x += norm.offsetX;
+        obj.y += norm.offsetY;
+        obj.width = norm.width;
+        obj.height = norm.height;
+        obj.pathData = norm.normalized;
+      }, `Corner Radius (${Math.round(radius)}px)`);
+      setStatusMessage(`Applied ${Math.round(radius)}px corner radius`);
+    },
+    [commitDoc]
+  );
+
+  const smoothAnchorPoint = useCallback(
+    (objId: string, pointIndices: number[], tension = 0.35) => {
+      commitDoc((draft) => {
+        const obj = draft.objects[objId];
+        if (!obj || obj.locked || obj.type === 'group') return;
+        let pd = obj.pathData ?? shapeToPathData(obj);
+        for (const idx of pointIndices) {
+          pd = applySmoothToAnchor(pd, idx, tension);
+        }
+        const norm = normalizePathToOrigin(pd);
+        obj.type = 'path';
+        obj.x += norm.offsetX;
+        obj.y += norm.offsetY;
+        obj.width = norm.width;
+        obj.height = norm.height;
+        obj.pathData = norm.normalized;
+      }, `Smooth Anchor (${Math.round(tension * 100)}%)`);
+      setStatusMessage(`Smoothed ${pointIndices.length} anchor(s) at ${Math.round(tension * 100)}%`);
+    },
+    [commitDoc]
+  );
+
+  const applyRepeatGrid = useCallback(
+    (rows: number, cols: number, gap: number, radialCount = 0) => {
+      const base = selectedObjects[0];
+      if (!base) {
+        setStatusMessage('Select an object first to create a Repeat Grid or Radial Array.');
+        return;
+      }
+      const clones: VectorObject[] = [];
+      if (radialCount >= 3) {
+        const radius = Math.max(base.width, base.height) * 1.4 + gap;
+        const cx = base.x + base.width / 2;
+        const cy = base.y + base.height / 2;
+        for (let i = 1; i < radialCount; i++) {
+          const angle = (i / radialCount) * Math.PI * 2;
+          const clone = structuredClone(base);
+          clone.id = nextId('obj');
+          clone.name = `${base.name} #${i + 1}`;
+          clone.x = Math.round(cx + Math.cos(angle) * radius - base.width / 2);
+          clone.y = Math.round(cy + Math.sin(angle) * radius - base.height / 2);
+          clone.rotation = Math.round((base.rotation || 0) + (i * 360) / radialCount);
+          clones.push(clone);
+        }
+        addObjects(clones, true, `Radial Array (${radialCount}x)`);
+        setStatusMessage(`Created ${radialCount}-item radial array`);
+        return;
+      }
+
+      const rCount = Math.max(1, Math.min(8, rows));
+      const cCount = Math.max(1, Math.min(8, cols));
+      for (let r = 0; r < rCount; r++) {
+        for (let c = 0; c < cCount; c++) {
+          if (r === 0 && c === 0) continue;
+          const clone = structuredClone(base);
+          clone.id = nextId('obj');
+          clone.name = `${base.name} R${r + 1}C${c + 1}`;
+          clone.x = Math.round(base.x + c * (base.width + gap));
+          clone.y = Math.round(base.y + r * (base.height + gap));
+          clones.push(clone);
+        }
+      }
+      if (clones.length > 0) {
+        addObjects(clones, true, `Repeat Grid ${rCount}×${cCount}`);
+        setStatusMessage(`Created ${rCount}×${cCount} repeat grid`);
+      }
+    },
+    [addObjects, selectedObjects]
+  );
+
   // Artboard operations
   const addArtboard = useCallback(
     (width = 1080, height = 1080, name?: string) => {
@@ -1252,6 +1364,9 @@ export function useVectorEditor() {
       deleteLayer,
       duplicateLayer,
       modifyAnchor,
+      roundAnchorCorners,
+      smoothAnchorPoint,
+      applyRepeatGrid,
       addArtboard,
       saveCurrentProject,
       zoomToFit,
@@ -1313,6 +1428,9 @@ export function useVectorEditor() {
       deleteLayer,
       duplicateLayer,
       modifyAnchor,
+      roundAnchorCorners,
+      smoothAnchorPoint,
+      applyRepeatGrid,
       addArtboard,
       saveCurrentProject,
       zoomToFit,

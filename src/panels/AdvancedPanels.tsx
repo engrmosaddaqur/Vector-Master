@@ -7,6 +7,8 @@ import { ExportOptions, exportDocument } from '../export/exportEngine';
 import {
   AVAILABLE_FONTS,
   COLOR_PALETTE_PRESETS,
+  EXPORT_PRESETS,
+  SHADOW_EFFECT_PRESETS,
   SHAPE_LIBRARY,
   TYPOGRAPHY_PRESETS,
 } from '../presets/presetsData';
@@ -159,6 +161,35 @@ export const AppearancePanel: React.FC<AdvancedPanelProps> = ({ selectedObjects,
             }
           />
         </label>
+        <div className="grid grid-cols-4 gap-1">
+          {SHADOW_EFFECT_PRESETS.map((sp) => (
+            <button
+              key={sp.id}
+              type="button"
+              onClick={() =>
+                onUpdateSelected(
+                  (o) => ({
+                    effects: {
+                      ...o.effects,
+                      dropShadow: {
+                        enabled: sp.enabled,
+                        dx: sp.dx,
+                        dy: sp.dy,
+                        blur: sp.blur,
+                        color: o.effects.dropShadow?.color ?? '#000000',
+                        opacity: sp.opacity,
+                      },
+                    },
+                  }),
+                  `Shadow: ${sp.name}`
+                )
+              }
+              className="px-1 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] hover:border-sky-500 text-[10px] truncate"
+            >
+              {sp.name}
+            </button>
+          ))}
+        </div>
         {obj.effects.dropShadow?.enabled && (
           <div className="grid grid-cols-3 gap-1">
             <input
@@ -687,6 +718,34 @@ export const ExportPanel: React.FC<{
           {exportError}
         </div>
       )}
+
+      <div className="space-y-1">
+        <span className="text-[11px] font-semibold text-[var(--vm-text-secondary)]">Quick Export Presets</span>
+        <div className="flex flex-wrap gap-1">
+          {EXPORT_PRESETS.map((ep) => (
+            <button
+              key={ep.id}
+              type="button"
+              onClick={() =>
+                setOpts((o) => ({
+                  ...o,
+                  format: ep.format,
+                  scope: ep.scope,
+                  scale: ep.scale,
+                  transparentBg: ep.transparentBg,
+                }))
+              }
+              className={`px-2 py-0.5 rounded border text-[10px] whitespace-nowrap ${
+                opts.format === ep.format && opts.scale === ep.scale && opts.transparentBg === ep.transparentBg
+                  ? 'bg-sky-500/20 border-sky-400 text-sky-300'
+                  : 'bg-[var(--vm-bg-elevated)] border-[var(--vm-border)] hover:border-sky-500'
+              }`}
+            >
+              {ep.name}
+            </button>
+          ))}
+        </div>
+      </div>
       <label className="block space-y-1">
         <span className="text-[11px] text-[var(--vm-text-muted)]">File Name</span>
         <input

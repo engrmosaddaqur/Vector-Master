@@ -14,6 +14,7 @@ export type ToolId =
   | 'delete-anchor'
   | 'convert-anchor'
   | 'curvature'
+  | 'corner-radius'
   | 'line'
   | 'arc'
   | 'rect'
@@ -22,6 +23,7 @@ export type ToolId =
   | 'polygon'
   | 'star'
   | 'spiral'
+  | 'preset-shape'
   | 'pencil'
   | 'smooth'
   | 'eraser'
@@ -36,12 +38,16 @@ export type ToolId =
   | 'scale'
   | 'shear'
   | 'free-transform'
+  | 'repeat-grid'
   | 'gradient'
   | 'mesh'
   | 'eyedropper'
   | 'blend'
   | 'symbol'
   | 'graph'
+  | 'callout'
+  | 'measure'
+  | 'perspective-grid'
   | 'artboard'
   | 'hand'
   | 'zoom'
@@ -287,9 +293,26 @@ export type SnapPointType =
   | 'intersection'
   | 'perpendicular'
   | 'vertex'
-  | 'polar';
+  | 'polar'
+  | 'perspective';
 
 export type PolarPreset = '30-45-60-75-90' | '15' | '30' | '45' | '90';
+
+export type PerspectiveMode = 'off' | '1-point' | '2-point' | '3-point';
+export type PerspectivePlane = 'left' | 'right' | 'horizontal' | 'free';
+
+export interface PerspectiveSettings {
+  mode: PerspectiveMode;
+  activePlane: PerspectivePlane;
+  snapToPlane: boolean;
+  horizonRatio: number;
+  vp1XRatio: number;
+  vpLeftXRatio: number;
+  vpRightXRatio: number;
+  vpVerticalXRatio: number;
+  vpVerticalYRatio: number;
+  gridDensity: number;
+}
 
 export interface ViewSettings {
   zoom: number;
@@ -311,6 +334,7 @@ export interface ViewSettings {
   snapVertices?: boolean;
   polarEnabled?: boolean;
   polarPreset?: PolarPreset;
+  perspective?: PerspectiveSettings;
   showEdges: boolean;
   presentationMode: boolean;
 }

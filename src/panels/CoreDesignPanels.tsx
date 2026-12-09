@@ -29,9 +29,14 @@ import {
   rgbToHex,
 } from '../engine/colorEngine';
 import { AlignMode, DistributeMode } from '../engine/documentFactory';
-import { nextId } from '../engine/pathEngine';
+import { applyCornerRadiusToPath, nextId, normalizePathToOrigin, shapeToPathData } from '../engine/pathEngine';
 import { Artboard, GradientDef, VectorDocument, VectorObject } from '../engine/types';
-import { GRADIENT_PRESETS } from '../presets/presetsData';
+import {
+  CORNER_RADIUS_PRESETS,
+  GRADIENT_PRESETS,
+  OBJECT_STYLE_PRESETS,
+  STROKE_PRESETS,
+} from '../presets/presetsData';
 
 interface SharedPanelProps {
   doc: VectorDocument;
@@ -117,6 +122,83 @@ export const PropertiesPanel: React.FC<SharedPanelProps> = ({
             />
           </label>
         )}
+        {(obj.type === 'rect' || obj.type === 'polygon' || obj.type === 'star' || obj.type === 'path') && (
+          <div className="space-y-1">
+            <div className="text-[10px] text-[var(--vm-text-muted)]">Quick Corner Presets</div>
+            <div className="flex flex-wrap gap-1">
+              {CORNER_RADIUS_PRESETS.map((cp) => (
+                <button
+                  key={cp.value}
+                  type="button"
+                  onClick={() => {
+                    onUpdateSelected((o) => {
+                      if (o.type === 'rect') {
+                        return { rx: cp.value, ry: cp.value };
+                      }
+                      const pd = o.pathData ?? shapeToPathData(o);
+                      const rounded = applyCornerRadiusToPath(
+                        pd,
+                        pd.points.map((_, idx) => idx),
+                        cp.value
+                      );
+                      const norm = normalizePathToOrigin(rounded);
+                      return {
+                        type: 'path',
+                        x: o.x + norm.offsetX,
+                        y: o.y + norm.offsetY,
+                        width: norm.width,
+                        height: norm.height,
+                        pathData: norm.normalized,
+                      };
+                    }, `Corner ${cp.label}`);
+                  }}
+                  className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-amber-400 text-[10px] font-mono-tabular"
+                >
+                  {cp.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* 1-Click Quick Style Presets */}
+      <div className="space-y-1.5">
+        <div className="text-[11px] font-semibold text-[var(--vm-text-secondary)]">Style Presets</div>
+        <div className="grid grid-cols-3 gap-1.5">
+          {OBJECT_STYLE_PRESETS.map((sp) => (
+            <button
+              key={sp.id}
+              type="button"
+              onClick={() =>
+                onUpdateSelected(
+                  (o) => ({
+                    fill: { type: sp.fillType, color: sp.fillColor },
+                    stroke: { ...o.stroke, type: sp.strokeType, color: sp.strokeColor, width: sp.strokeWidth },
+                    ...(o.type === 'rect' && sp.cornerRadius !== undefined ? { rx: sp.cornerRadius, ry: sp.cornerRadius } : {}),
+                    effects: {
+                      ...o.effects,
+                      dropShadow: sp.shadow
+                        ? { enabled: true, ...sp.shadow }
+                        : { ...(o.effects.dropShadow ?? { dx: 0, dy: 4, blur: 10, color: '#000000', opacity: 0.2 }), enabled: false },
+                    },
+                  }),
+                  `Style: ${sp.name}`
+                )
+              }
+              className="p-1.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500 text-left space-y-1"
+            >
+              <div
+                className="h-3.5 rounded-sm"
+                style={{
+                  backgroundColor: sp.fillType === 'none' ? 'transparent' : sp.fillColor,
+                  border: `1.5px solid ${sp.strokeColor}`,
+                }}
+              />
+              <div className="text-[10px] truncate">{sp.name}</div>
+            </button>
+          ))}
+        </div>
       </div>
 
       {/* Appearance */}
@@ -758,6 +840,38 @@ export const StrokePanel: React.FC<SharedPanelProps> = ({ selectedObjects, onUpd
           className="w-16 px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] text-right font-mono-tabular"
         />
       </label>
+
+      <div className="space-y-1">
+        <span className="text-[var(--vm-text-secondary)]">Stroke Presets</span>
+        <div className="grid grid-cols-2 gap-1">
+          {STROKE_PRESETS.map((sp) => (
+            <button
+              key={sp.id}
+              type="button"
+              onClick={() =>
+                onUpdateSelected(
+                  (o) => ({
+                    stroke: {
+                      ...o.stroke,
+                      type: 'solid',
+                      width: sp.width,
+                      dashArray: [...sp.dashArray],
+                      lineCap: sp.lineCap,
+                      startArrow: sp.startArrow,
+                      endArrow: sp.endArrow,
+                    },
+                  }),
+                  `Stroke: ${sp.name}`
+                )
+              }
+              className="px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500 text-[10px] flex items-center justify-between"
+            >
+              <span className="truncate">{sp.name}</span>
+              <span className="font-mono-tabular text-[var(--vm-text-muted)]">{sp.width}px</span>
+            </button>
+          ))}
+        </div>
+      </div>
 
       <div className="space-y-1">
         <span className="text-[var(--vm-text-secondary)]">Line Style</span>

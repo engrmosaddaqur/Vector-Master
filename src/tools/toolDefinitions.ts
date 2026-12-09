@@ -37,6 +37,7 @@ export const TOOL_GROUPS: ToolGroup[] = [
       { id: 'delete-anchor', name: 'Delete Anchor Point Tool', shortcut: '-', description: 'Remove an anchor point from a path.', beginnerTip: 'Click an anchor point on a selected path to remove it.' },
       { id: 'convert-anchor', name: 'Anchor Point Conversion Tool', shortcut: 'Shift+C', description: 'Convert anchor points between sharp corners and smooth Bezier curves.', beginnerTip: 'Click any anchor point to toggle between sharp and smooth.' },
       { id: 'curvature', name: 'Curvature Tool', shortcut: 'Shift+~', description: 'Intuitively draw smooth curved paths by clicking points.', beginnerTip: 'Click points and the curve bends smoothly automatically.', standardVisible: true },
+      { id: 'corner-radius', name: 'Corner Radius & Smooth Tool', shortcut: 'K', description: 'Drag corner widgets to round anchor corners or drag anchors to pull smooth Bezier handles with live preview.', beginnerTip: 'Drag corner dots inward to round sharp corners, or drag an anchor to smooth it.', beginnerVisible: true, standardVisible: true },
     ],
   },
   {
@@ -51,6 +52,8 @@ export const TOOL_GROUPS: ToolGroup[] = [
       { id: 'line', name: 'Line Segment Tool', shortcut: '\\', description: 'Draw straight vector line segments.', beginnerTip: 'Drag from start point to end point to draw a straight line.', beginnerVisible: true, standardVisible: true },
       { id: 'arc', name: 'Arc Tool', description: 'Draw curved quarter-arc vector paths.', beginnerTip: 'Drag to create a smooth curved arc segment.' },
       { id: 'spiral', name: 'Spiral Tool', description: 'Draw smooth logarithmic vector spirals.', beginnerTip: 'Drag outward to create a decorative spiral path.' },
+      { id: 'preset-shape', name: 'Preset Shape Tool', shortcut: 'U', description: 'Pick from 45+ ready vector preset shapes (arrows, badges, shields, stars, UI frames) and drag to draw.', beginnerTip: 'Choose a preset shape in the top bar and drag on canvas to draw it instantly.', beginnerVisible: true, standardVisible: true },
+      { id: 'callout', name: 'Arrow & Callout Line Tool', description: 'Drag to draw clean directional arrows and dimension callout lines.', beginnerTip: 'Drag from start to end to create an arrowed leader line.', standardVisible: true },
     ],
   },
   {
@@ -60,7 +63,7 @@ export const TOOL_GROUPS: ToolGroup[] = [
       { id: 'pencil', name: 'Pencil Tool', shortcut: 'N', description: 'Sketch freehand vector paths with automatic smoothing.', beginnerTip: 'Draw freely like a pencil; your stroke becomes an editable vector path.', beginnerVisible: true, standardVisible: true },
       { id: 'paintbrush', name: 'Paintbrush Tool', shortcut: 'B', description: 'Paint expressive stroked vector brush paths.', beginnerTip: 'Paint smooth strokes with customizable thickness and color.', beginnerVisible: true, standardVisible: true },
       { id: 'blob-brush', name: 'Blob Brush Tool', shortcut: 'Shift+B', description: 'Paint filled organic vector strokes.', beginnerTip: 'Draw thick filled brush shapes for illustrations.' },
-      { id: 'smooth', name: 'Smooth Tool', description: 'Click or drag over a path to simplify and smooth curves.', beginnerTip: 'Click a jagged path to smooth out its anchor points.' },
+      { id: 'smooth', name: 'Smooth Tool', description: 'Click or drag an anchor to smooth Bezier curves with live handle previews.', beginnerTip: 'Drag across an anchor point to see live smooth handles and curves.', standardVisible: true },
       { id: 'eraser', name: 'Eraser Tool', shortcut: 'Shift+E', description: 'Click objects to erase or remove them from the artboard.', beginnerTip: 'Click any object to quickly remove it from your design.', beginnerVisible: true, standardVisible: true },
       { id: 'shape-builder', name: 'Shape Builder Tool', shortcut: 'Shift+M', description: 'Click overlapping selected shapes to unite or merge regions.', beginnerTip: 'Select two overlapping shapes and click to merge them into one.', standardVisible: true },
       { id: 'width', name: 'Width Tool', shortcut: 'Shift+W', description: 'Adjust stroke width interactively on selected paths.', beginnerTip: 'Click a selected path to step up or refine its stroke weight.' },
@@ -83,6 +86,7 @@ export const TOOL_GROUPS: ToolGroup[] = [
       { id: 'scale', name: 'Scale Tool', shortcut: 'S', description: 'Scale selected objects proportionally from center.', beginnerTip: 'Drag outward or inward to resize from center.' },
       { id: 'shear', name: 'Shear Tool', description: 'Slant or skew selected objects along X/Y axes.', beginnerTip: 'Drag to create italic or perspective slant effects.' },
       { id: 'free-transform', name: 'Free Transform Tool', shortcut: 'E', description: 'Combined move, scale, and rotate transformation handles.', beginnerTip: 'Use bounding handles to move, scale, or rotate freely.' },
+      { id: 'repeat-grid', name: 'Repeat Grid & Array Tool', description: 'Click or use presets to duplicate selected objects into a clean grid or radial pattern.', beginnerTip: 'Select any shape and click to stamp a clean tiled row/column grid.', standardVisible: true },
     ],
   },
   {
@@ -109,8 +113,10 @@ export const TOOL_GROUPS: ToolGroup[] = [
   },
   {
     id: 'nav',
-    label: 'Artboard & View',
+    label: 'Perspective, Measure & View',
     tools: [
+      { id: 'perspective-grid', name: 'Perspective Grid Tool', shortcut: 'Shift+I', description: 'Toggle 1-point, 2-point, and 3-point perspective planes, drag vanishing points, and lock drawing to planes.', beginnerTip: 'Pick 1pt/2pt/3pt perspective and click Left, Right, or Floor plane to draw in 3D perspective.', beginnerVisible: true, standardVisible: true },
+      { id: 'measure', name: 'Measure & Dimension Tool', shortcut: 'Shift+D', description: 'Measure exact distance, ΔX, ΔY, and angle with OSNAP precision.', beginnerTip: 'Drag between any two points to inspect exact dimensions and angles.', standardVisible: true },
       { id: 'artboard', name: 'Artboard Tool', shortcut: 'Shift+O', description: 'Create, move, or resize artboards directly on the canvas.', beginnerTip: 'Drag on empty workspace to add a new artboard page.', standardVisible: true },
       { id: 'hand', name: 'Hand Tool', shortcut: 'H', description: 'Pan smoothly across the infinite workspace.', beginnerTip: 'Drag anywhere to move around your workspace without moving objects.', beginnerVisible: true, standardVisible: true },
       { id: 'zoom', name: 'Zoom Tool', shortcut: 'Z', description: 'Click to zoom in, Alt+Click to zoom out (1%–6400%).', beginnerTip: 'Click to zoom closer; hold Alt and click to zoom out.', beginnerVisible: true, standardVisible: true },

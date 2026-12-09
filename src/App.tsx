@@ -18,8 +18,9 @@ import { StudioModalType, StudioModals } from './components/StudioModals';
 import { TitleMenuBar } from './components/TitleMenuBar';
 import { ToolsSidebar } from './components/ToolsSidebar';
 import { createDefaultFill, createNewDocument, createVectorObject } from './engine/documentFactory';
-import { nextId } from './engine/pathEngine';
-import { PanelId, PolarPreset, ToolId, VectorDocument } from './engine/types';
+import { nextId, shapeToPathData } from './engine/pathEngine';
+import { DEFAULT_PERSPECTIVE_SETTINGS } from './engine/perspectiveEngine';
+import { PanelId, PerspectiveMode, PolarPreset, ToolId, VectorDocument } from './engine/types';
 import { exportDocument } from './export/exportEngine';
 import {
   importDxfToObjects,
@@ -389,6 +390,9 @@ export default function App() {
             w: 'width',
             s: 'symbol',
             o: 'artboard',
+            u: 'mesh',
+            i: 'perspective-grid',
+            d: 'measure',
           };
           if (shiftMap[key]) {
             editor.setActiveTool(shiftMap[key]);
@@ -408,7 +412,8 @@ export default function App() {
             b: 'paintbrush',
             i: 'eyedropper',
             g: 'gradient',
-            u: 'mesh',
+            u: 'preset-shape',
+            k: 'corner-radius',
             w: 'blend',
             r: 'rotate',
             o: 'reflect',
@@ -894,6 +899,9 @@ export default function App() {
       onUngroup={editor.ungroupSelected}
       onArrange={editor.arrangeSelected}
       onExpandToPaths={editor.expandSelectedToPaths}
+      onRoundAnchorCorners={editor.roundAnchorCorners}
+      onSmoothAnchorPoint={editor.smoothAnchorPoint}
+      onApplyRepeatGrid={editor.applyRepeatGrid}
       onSetStatus={editor.setStatusMessage}
       isTouchLayout={isMobile}
     />
@@ -1039,6 +1047,27 @@ export default function App() {
               isHomeView={isHomeView}
               onToggleHomeView={() => setIsHomeView((v) => !v)}
               onApplyPresetWorkspace={applyPresetWorkspace}
+              onRoundSelectionCorners={(radius) => {
+                if (editor.selectedObjects.length === 0) {
+                  editor.setStatusMessage('Select a shape or path first to round corners.');
+                  return;
+                }
+                editor.selectedObjects.forEach((o) => {
+                  const pts = (o.pathData ?? shapeToPathData(o)).points.map((_, idx) => idx);
+                  editor.roundAnchorCorners(o.id, pts, radius);
+                });
+              }}
+              onSmoothSelection={(tension) => {
+                if (editor.selectedObjects.length === 0) {
+                  editor.setStatusMessage('Select a shape or path first to smooth anchors.');
+                  return;
+                }
+                editor.selectedObjects.forEach((o) => {
+                  const pts = (o.pathData ?? shapeToPathData(o)).points.map((_, idx) => idx);
+                  editor.smoothAnchorPoint(o.id, pts, tension);
+                });
+              }}
+              onApplyRepeatGrid={editor.applyRepeatGrid}
             />
           )}
 
@@ -1466,6 +1495,49 @@ export default function App() {
                         <option value="30">30° Inc</option>
                         <option value="45">45° Inc</option>
                         <option value="90">90° Ortho</option>
+                      </select>
+                    </div>
+
+                    <span className="text-[var(--vm-border)] mx-0.5">|</span>
+
+                    {/* Perspective Grid Quick Toggle + Mode Selector */}
+                    <div className="flex items-center gap-0.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          editor.setView((v) => {
+                            const curr = v.perspective ?? DEFAULT_PERSPECTIVE_SETTINGS;
+                            const nextMode: PerspectiveMode = curr.mode === 'off' ? '2-point' : 'off';
+                            return { ...v, perspective: { ...curr, mode: nextMode } };
+                          })
+                        }
+                        title="Toggle 1-Point / 2-Point / 3-Point Perspective Grid (Shift+I)"
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-mono-tabular border transition-colors ${
+                          (editor.view.perspective?.mode ?? 'off') !== 'off'
+                            ? 'bg-sky-500/20 border-sky-500/50 text-sky-300'
+                            : 'bg-[var(--vm-bg-app)] border-[var(--vm-border)] text-[var(--vm-text-muted)]'
+                        }`}
+                      >
+                        PERSP
+                      </button>
+                      <select
+                        value={editor.view.perspective?.mode ?? 'off'}
+                        onChange={(e) =>
+                          editor.setView((v) => {
+                            const curr = v.perspective ?? DEFAULT_PERSPECTIVE_SETTINGS;
+                            return {
+                              ...v,
+                              perspective: { ...curr, mode: e.target.value as PerspectiveMode },
+                            };
+                          })
+                        }
+                        title="Perspective Grid Mode"
+                        className="bg-[var(--vm-bg-app)] border border-[var(--vm-border)] rounded px-1 py-0.5 text-[10px] font-mono-tabular text-[var(--vm-text-secondary)] focus:outline-none"
+                      >
+                        <option value="off">Off</option>
+                        <option value="1-point">1-Pt</option>
+                        <option value="2-point">2-Pt</option>
+                        <option value="3-point">3-Pt</option>
                       </select>
                     </div>
 

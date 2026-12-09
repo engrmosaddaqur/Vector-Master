@@ -25,6 +25,10 @@ import {
 import { convertTextObjectToGlyphOutlines } from '../src/engine/fontOutlineEngine';
 import {
   addAnchorAtSegment,
+  applyCornerRadiusToPath,
+  applyCustomHandleToAnchor,
+  applySmoothToAnchor,
+  computeAnchorCornerInfo,
   deleteAnchorAt,
   findClosestSegmentOnPath,
   pathDataToSvgD,
@@ -33,6 +37,13 @@ import {
   svgDToPathData,
   toggleAnchorPointType,
 } from '../src/engine/pathEngine';
+import {
+  buildPerspectiveGridGeometry,
+  buildPerspectiveQuadFromDrag,
+  DEFAULT_PERSPECTIVE_SETTINGS,
+  PERSPECTIVE_PRESETS,
+  snapPointToPerspectivePlane,
+} from '../src/engine/perspectiveEngine';
 import { runPathfinderOperation } from '../src/engine/booleanOps';
 import {
   buildSnapGeometryIndex,
@@ -56,6 +67,15 @@ import {
   sanitizeSvgMarkup,
   validateVmpProject,
 } from '../src/import/fileImporter';
+import {
+  CORNER_RADIUS_PRESETS,
+  EXPORT_PRESETS,
+  GRADIENT_PRESETS,
+  OBJECT_STYLE_PRESETS,
+  SHAPE_LIBRARY,
+  SMOOTH_TENSION_PRESETS,
+  STROKE_PRESETS,
+} from '../src/presets/presetsData';
 import { DESIGN_TEMPLATES } from '../src/presets/templatesData';
 
 let passed = 0;
@@ -535,6 +555,83 @@ test('Magnetic Grid, Guide, OSNAP (End/Mid/Intersection/Perpendicular/Vertex), a
     assert.ok(ray, `Expected polar lock for ${deg}°`);
     assert.equal(ray!.angleDeg, deg);
   }
+});
+
+test('1-Point, 2-Point & 3-Point Perspective Grid Overlay, Plane Snapping & Quad Projection', () => {
+  const doc = createNewDocument({ name: 'Persp', width: 1000, height: 800, starterContent: false });
+  const artboard = doc.artboards[0];
+
+  for (const mode of ['1-point', '2-point', '3-point'] as const) {
+    const settings = { ...DEFAULT_PERSPECTIVE_SETTINGS, mode, activePlane: 'left' as const, snapToPlane: true };
+    const geo = buildPerspectiveGridGeometry(artboard, settings);
+    assert.equal(geo.mode, mode);
+    assert.ok(geo.lines.length > 20, `Expected dense perspective rays for ${mode}`);
+    assert.ok(geo.activePlaneIntersections.length > 10, `Expected plane intersections for ${mode}`);
+
+    // Plane grid intersection snap
+    const sampleIpt = geo.activePlaneIntersections[0];
+    const snapped = snapPointToPerspectivePlane(
+      { x: sampleIpt.x + 2, y: sampleIpt.y - 2 },
+      null,
+      artboard,
+      settings,
+      geo,
+      14
+    );
+    assert.ok(snapped, `Expected snap hit near active plane intersection in ${mode}`);
+    assert.ok(Math.hypot(snapped!.point.x - sampleIpt.x, snapped!.point.y - sampleIpt.y) < 0.01);
+
+    // Projected 4-corner quad lying on locked perspective plane
+    const quad = buildPerspectiveQuadFromDrag(
+      { x: artboard.x + 220, y: artboard.y + 340 },
+      { x: artboard.x + 420, y: artboard.y + 520 },
+      artboard,
+      settings
+    );
+    assert.ok(quad && quad.closed && quad.points.length === 4, `Expected 4-point quad in ${mode}`);
+  }
+
+  assert.ok(PERSPECTIVE_PRESETS.length >= 5);
+});
+
+test('Interactive Corner Radius Fillets & Anchor Smoothing Handles', () => {
+  const sq = svgDToPathData('M 0 0 L 100 0 L 100 100 L 0 100 Z');
+  const info = computeAnchorCornerInfo(sq, 0);
+  assert.equal(info.eligible, true);
+  assert.ok(info.maxRadius > 40);
+
+  // Round single corner (index 0) -> 4 vertices become 5 vertices with Bezier fillet handles
+  const roundedOne = applyCornerRadiusToPath(sq, [0], 20);
+  assert.equal(roundedOne.points.length, 5);
+  assert.ok(roundedOne.points[0].outHandle && roundedOne.points[1].inHandle);
+
+  // Round all 4 corners -> 8 points with curved corners
+  const roundedAll = applyCornerRadiusToPath(sq, [0, 1, 2, 3], 15);
+  assert.equal(roundedAll.points.length, 8);
+
+  // Smooth anchor point & custom Bezier handle dragging
+  const smoothed = applySmoothToAnchor(sq, 1, 0.35);
+  assert.equal(smoothed.points[1].pointType, 'smooth');
+  assert.ok(smoothed.points[1].inHandle && smoothed.points[1].outHandle);
+
+  const custom = applyCustomHandleToAnchor(sq, 2, 24, -12, true);
+  assert.equal(custom.points[2].pointType, 'symmetric');
+  assert.deepEqual(custom.points[2].outHandle, { dx: 24, dy: -12 });
+  assert.deepEqual(custom.points[2].inHandle, { dx: -24, dy: 12 });
+});
+
+test('Expanded Preset Shape Library & Studio Design Presets', () => {
+  assert.ok(SHAPE_LIBRARY.length >= 45);
+  for (const item of SHAPE_LIBRARY) {
+    const parsed = svgDToPathData(item.d);
+    assert.ok(parsed.points.length >= 2, `Preset shape ${item.name} must parse to valid path points`);
+  }
+  assert.ok(STROKE_PRESETS.length >= 6);
+  assert.ok(OBJECT_STYLE_PRESETS.length >= 5);
+  assert.ok(CORNER_RADIUS_PRESETS.length >= 5);
+  assert.ok(SMOOTH_TENSION_PRESETS.length >= 4);
+  assert.ok(GRADIENT_PRESETS.length >= 10);
+  assert.ok(EXPORT_PRESETS.length >= 5);
 });
 
 async function runAll() {
