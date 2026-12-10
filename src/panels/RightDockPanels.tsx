@@ -75,8 +75,10 @@ interface RightDockPanelsProps {
   onStatus?: (msg: string) => void;
   defaultFillColor?: string;
   defaultStrokeColor?: string;
+  defaultStrokeWidth?: number;
   onChangeDefaultFill?: (hex: string | null) => void;
   onChangeDefaultStroke?: (hex: string | null) => void;
+  onChangeDefaultStrokeWidth?: (w: number) => void;
 }
 
 const PANEL_META: Record<PanelId, { label: string; icon: React.ReactNode }> = {
@@ -100,9 +102,10 @@ const PANEL_META: Record<PanelId, { label: string; icon: React.ReactNode }> = {
   'ai-assistant': { label: 'AI Studio', icon: <Sparkles className="w-3.5 h-3.5" /> },
 };
 
-const STACK_TOP_TABS: PanelId[] = ['layers', 'artboards', 'doc-info'];
+const STACK_TOP_TABS: PanelId[] = ['layers', 'artboards'];
 const STACK_MID_TABS: PanelId[] = ['swatches', 'appearance', 'stroke', 'pathfinder', 'align', 'gradient'];
-const STACK_BOT_TABS: PanelId[] = ['color', 'properties', 'character', 'export', 'ai-assistant'];
+const STACK_BOT_TABS: PanelId[] = ['color', 'properties', 'character', 'export'];
+const STACK_FOOTER_TABS: PanelId[] = ['doc-info', 'assets', 'history', 'ai-assistant'];
 const ALL_RAIL_PANELS: PanelId[] = [
   'layers',
   'properties',
@@ -124,12 +127,14 @@ const ALL_RAIL_PANELS: PanelId[] = [
 ];
 
 export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
-  const [width, setWidth] = useState(296);
+  const [width, setWidth] = useState(292);
   const [collapsed, setCollapsed] = useState(false);
   const [stackedMode, setStackedMode] = useState(true);
   const [topTab, setTopTab] = useState<PanelId>('layers');
   const [midTab, setMidTab] = useState<PanelId>('appearance');
   const [botTab, setBotTab] = useState<PanelId>('color');
+  const [footerTab, setFooterTab] = useState<PanelId>('doc-info');
+  const [footerExpanded, setFooterExpanded] = useState(false);
 
   const startResize = (e: React.MouseEvent) => {
     const startX = e.clientX;
@@ -151,13 +156,20 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
     setCollapsed(false);
 
     if (STACK_TOP_TABS.includes(pid)) {
+      setStackedMode(true);
       setTopTab(pid);
     } else if (STACK_MID_TABS.includes(pid)) {
+      setStackedMode(true);
       setMidTab(pid);
     } else if (STACK_BOT_TABS.includes(pid)) {
+      setStackedMode(true);
       setBotTab(pid);
+    } else if (STACK_FOOTER_TABS.includes(pid)) {
+      setStackedMode(true);
+      setFooterTab(pid);
+      setFooterExpanded(true);
     } else {
-      // Panels outside the 3 stacks (transform, assets, history, paragraph) open cleanly in single-panel focus
+      // Panels outside the 4 stacks (transform, paragraph) open in single-panel focus
       setStackedMode(false);
     }
   };
@@ -212,14 +224,14 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
 
   if (collapsed) {
     return (
-      <div className="w-10 shrink-0 h-full bg-[var(--vm-bg-panel)] border-l border-[var(--vm-border)] flex flex-col items-center py-2 gap-1 overflow-y-auto">
+      <div className="w-9 shrink-0 h-full bg-[var(--vm-bg-panel)] border-l border-[var(--vm-border)] flex flex-col items-center py-1.5 gap-1 overflow-y-auto select-none">
         <button
           type="button"
           onClick={() => setCollapsed(false)}
           title="Expand Studio Dock"
-          className="p-1.5 rounded hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)]"
+          className="p-1 rounded-xs hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)]"
         >
-          <ChevronRight className="w-4 h-4 rotate-180" />
+          <ChevronRight className="w-3.5 h-3.5 rotate-180" />
         </button>
         {ALL_RAIL_PANELS.map((pid) => (
           <button
@@ -227,9 +239,9 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
             type="button"
             title={PANEL_META[pid].label}
             onClick={() => selectRailPanel(pid)}
-            className={`p-1.5 rounded ${
+            className={`w-7 h-7 rounded-xs flex items-center justify-center ${
               props.activeRightPanel === pid
-                ? 'bg-sky-500/20 text-sky-400'
+                ? 'bg-[var(--vm-bg-app)] text-[var(--vm-accent)] border border-[var(--vm-border-subtle)]'
                 : 'text-[var(--vm-text-secondary)] hover:bg-[var(--vm-bg-elevated)]'
             }`}
           >
@@ -245,8 +257,8 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
     : props.openPanels[0] ?? 'properties';
 
   const renderStackSection = (tabs: PanelId[], activeTab: PanelId, setTab: (p: PanelId) => void, flexClass: string) => (
-    <section className={`${flexClass} min-h-0 flex flex-col border-b border-[var(--vm-border)] last:border-b-0`}>
-      <div className="h-7 px-1 bg-[var(--vm-bg-elevated)] border-b border-[var(--vm-border-subtle)] flex items-center gap-0.5 overflow-x-auto shrink-0">
+    <section className={`${flexClass} min-h-0 flex flex-col border-b border-[var(--vm-border)]`}>
+      <div className="h-6 px-1 bg-[var(--vm-bg-app)] border-b border-[var(--vm-border)] flex items-center gap-0.5 overflow-x-auto shrink-0">
         {tabs.map((pid) => (
           <button
             key={pid}
@@ -255,9 +267,9 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
               setTab(pid);
               props.setActiveRightPanel(pid);
             }}
-            className={`px-2 py-1 text-[11px] font-medium whitespace-nowrap rounded-t transition-colors ${
+            className={`px-2 py-0.5 text-[11px] font-medium whitespace-nowrap rounded-t-xs transition-colors ${
               activeTab === pid
-                ? 'bg-[var(--vm-bg-panel)] text-[var(--vm-text-primary)] border-t border-x border-[var(--vm-border)]'
+                ? 'bg-[var(--vm-bg-panel)] text-[var(--vm-text-primary)] border-t border-x border-[var(--vm-border-subtle)]'
                 : 'text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)]'
             }`}
           >
@@ -265,7 +277,7 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
           </button>
         ))}
       </div>
-      <div className="flex-1 min-h-0 overflow-y-auto">{renderPanelContent(activeTab)}</div>
+      <div className="flex-1 min-h-0 overflow-y-auto bg-[var(--vm-bg-panel)]">{renderPanelContent(activeTab)}</div>
     </section>
   );
 
@@ -274,74 +286,19 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
       className="relative shrink-0 h-full bg-[var(--vm-bg-panel)] border-l border-[var(--vm-border)] flex select-none"
       style={{ width }}
     >
-      {/* Drag Resize Handle */}
-      <div
-        onMouseDown={startResize}
-        className="w-1 h-full cursor-ew-resize hover:bg-sky-500/60 transition-colors shrink-0"
-      />
-
-      {/* Main Docked Panel Content */}
-      <div className="flex-1 min-w-0 flex flex-col h-full">
-        {/* Dock Top Controls */}
-        <div className="h-7 px-2 border-b border-[var(--vm-border)] flex items-center justify-between bg-[var(--vm-bg-app)] shrink-0">
-          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--vm-text-secondary)] truncate">
-            {!stackedMode ? (
-              <>
-                {PANEL_META[activePid].icon}
-                <span>{PANEL_META[activePid].label}</span>
-              </>
-            ) : (
-              <span>Studio Dock</span>
-            )}
-          </div>
-          <div className="flex items-center gap-0.5">
-            <button
-              type="button"
-              onClick={() => setStackedMode((s) => !s)}
-              title={stackedMode ? 'Switch to Single Focused Panel' : 'Switch to Stacked Pro Studio Dock'}
-              className={`p-1 rounded hover:bg-[var(--vm-bg-elevated)] ${
-                stackedMode ? 'text-sky-400' : 'text-[var(--vm-text-secondary)]'
-              }`}
-            >
-              {stackedMode ? <Rows3 className="w-3.5 h-3.5" /> : <Square className="w-3 h-3" />}
-            </button>
-            <button
-              type="button"
-              onClick={() => setCollapsed(true)}
-              title="Collapse Dock"
-              className="p-1 rounded hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)]"
-            >
-              <ChevronRight className="w-3.5 h-3.5" />
-            </button>
-            {!stackedMode && (
-              <button
-                type="button"
-                onClick={() => props.onTogglePanel(activePid)}
-                title="Close Tab"
-                className="p-1 rounded hover:bg-rose-500/20 text-[var(--vm-text-secondary)] hover:text-rose-400"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
-        </div>
-
-        {stackedMode ? (
-          <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-            {renderStackSection(STACK_TOP_TABS, topTab, setTopTab, 'flex-[1]')}
-            {renderStackSection(STACK_MID_TABS, midTab, setMidTab, 'flex-[1]')}
-            {renderStackSection(STACK_BOT_TABS, botTab, setBotTab, 'flex-[1.2]')}
-          </div>
-        ) : (
-          <div className="flex-1 min-h-0 overflow-y-auto">{renderPanelContent(activePid)}</div>
-        )}
-      </div>
-
-      {/* Right Icon Rail Strip (All Studio Panels Accessible Matching Ref 4) */}
-      <div className="w-9 shrink-0 h-full border-l border-[var(--vm-border-subtle)] bg-[var(--vm-bg-app)] flex flex-col items-center py-1.5 gap-1 overflow-y-auto">
+      {/* Inner-Left Quick-Icon Rail Strip (Matching classic workspace boundary strip) */}
+      <div className="w-8 shrink-0 h-full border-r border-[var(--vm-border)] bg-[var(--vm-bg-panel)] flex flex-col items-center py-1 gap-0.5 overflow-y-auto">
+        <button
+          type="button"
+          onClick={() => setCollapsed(true)}
+          title="Collapse Dock"
+          className="w-6 h-5 rounded-xs flex items-center justify-center text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)] mb-0.5"
+        >
+          <ChevronRight className="w-3 h-3" />
+        </button>
         {ALL_RAIL_PANELS.map((pid) => {
           const isCurrent = stackedMode
-            ? topTab === pid || midTab === pid || botTab === pid
+            ? topTab === pid || midTab === pid || botTab === pid || (footerExpanded && footerTab === pid)
             : activePid === pid;
           return (
             <button
@@ -349,9 +306,9 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
               type="button"
               title={PANEL_META[pid].label}
               onClick={() => selectRailPanel(pid)}
-              className={`w-7 h-7 rounded flex items-center justify-center transition-colors shrink-0 ${
+              className={`w-6 h-6 rounded-xs flex items-center justify-center transition-colors shrink-0 ${
                 isCurrent
-                  ? 'bg-sky-600 text-white'
+                  ? 'bg-[var(--vm-bg-app)] text-[var(--vm-accent)] border border-[var(--vm-border-subtle)]'
                   : 'text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]'
               }`}
             >
@@ -359,6 +316,102 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
             </button>
           );
         })}
+      </div>
+
+      {/* Drag Resize Handle */}
+      <div
+        onMouseDown={startResize}
+        className="w-1 h-full cursor-ew-resize hover:bg-sky-500/60 transition-colors shrink-0"
+      />
+
+      {/* Main Docked Panel Column */}
+      <div className="flex-1 min-w-0 flex flex-col h-full">
+        {/* Top Mode Bar */}
+        <div className="h-5 px-2 border-b border-[var(--vm-border)] flex items-center justify-between bg-[var(--vm-bg-app)] shrink-0">
+          <div className="flex items-center gap-1 text-[10px] font-medium text-[var(--vm-text-muted)] truncate">
+            {!stackedMode ? (
+              <>
+                {PANEL_META[activePid].icon}
+                <span className="text-[var(--vm-text-secondary)]">{PANEL_META[activePid].label}</span>
+              </>
+            ) : (
+              <span>Panels</span>
+            )}
+          </div>
+          <div className="flex items-center gap-0.5">
+            <button
+              type="button"
+              onClick={() => setStackedMode((s) => !s)}
+              title={stackedMode ? 'Switch to Single Focused Panel' : 'Switch to Stacked Studio Dock'}
+              className={`p-0.5 rounded-xs hover:bg-[var(--vm-bg-elevated)] ${
+                stackedMode ? 'text-sky-400' : 'text-[var(--vm-text-secondary)]'
+              }`}
+            >
+              {stackedMode ? <Rows3 className="w-3 h-3" /> : <Square className="w-2.5 h-2.5" />}
+            </button>
+            {!stackedMode && (
+              <button
+                type="button"
+                onClick={() => props.onTogglePanel(activePid)}
+                title="Close Tab"
+                className="p-0.5 rounded-xs hover:bg-rose-500/20 text-[var(--vm-text-secondary)] hover:text-rose-400"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {stackedMode ? (
+          <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+            {renderStackSection(STACK_TOP_TABS, topTab, setTopTab, 'flex-[0.9]')}
+            {renderStackSection(STACK_MID_TABS, midTab, setMidTab, 'flex-[1.05]')}
+            {renderStackSection(STACK_BOT_TABS, botTab, setBotTab, 'flex-[1.25]')}
+
+            {/* Collapsible 4th Bottom Drawer: Doc Info | Assets | History | AI Studio */}
+            <section className={`${footerExpanded ? 'flex-[0.95] min-h-0' : 'shrink-0'} flex flex-col bg-[var(--vm-bg-panel)]`}>
+              <div className="h-6 px-1 bg-[var(--vm-bg-app)] border-b border-[var(--vm-border)] flex items-center justify-between gap-0.5 shrink-0">
+                <div className="flex items-center gap-0.5 overflow-x-auto">
+                  {STACK_FOOTER_TABS.map((pid) => (
+                    <button
+                      key={pid}
+                      type="button"
+                      onClick={() => {
+                        if (footerExpanded && footerTab === pid) {
+                          setFooterExpanded(false);
+                        } else {
+                          setFooterTab(pid);
+                          setFooterExpanded(true);
+                          props.setActiveRightPanel(pid);
+                        }
+                      }}
+                      className={`px-1.5 py-0.5 text-[10px] font-medium whitespace-nowrap rounded-t-xs transition-colors ${
+                        footerExpanded && footerTab === pid
+                          ? 'bg-[var(--vm-bg-panel)] text-[var(--vm-text-primary)] border-t border-x border-[var(--vm-border-subtle)]'
+                          : 'text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)]'
+                      }`}
+                    >
+                      {PANEL_META[pid].label}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setFooterExpanded((e) => !e)}
+                  title={footerExpanded ? 'Collapse Bottom Drawer' : 'Expand Bottom Drawer'}
+                  className="p-0.5 text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)] shrink-0"
+                >
+                  <ChevronRight className={`w-3 h-3 transition-transform ${footerExpanded ? 'rotate-90' : '-rotate-90'}`} />
+                </button>
+              </div>
+              {footerExpanded && (
+                <div className="flex-1 min-h-0 overflow-y-auto">{renderPanelContent(footerTab)}</div>
+              )}
+            </section>
+          </div>
+        ) : (
+          <div className="flex-1 min-h-0 overflow-y-auto">{renderPanelContent(activePid)}</div>
+        )}
       </div>
     </aside>
   );

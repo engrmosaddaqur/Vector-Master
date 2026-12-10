@@ -33,6 +33,7 @@ import {
 import {
   AVAILABLE_FONTS,
   CORNER_RADIUS_PRESETS,
+  OBJECT_STYLE_PRESETS,
   SHAPE_LIBRARY,
   SMOOTH_TENSION_PRESETS,
 } from '../presets/presetsData';
@@ -313,14 +314,22 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
   const currentStrokeWidth = firstSel ? firstSel.stroke.width : toolOptions.strokeWidth;
   const currentOpacity = firstSel ? Math.round(firstSel.opacity * 100) : 100;
   const currentDash = firstSel?.stroke.dashArray ?? [];
-  const dashKind = currentDash.length === 0 ? 'uniform' : currentDash[0] <= 3 ? 'dotted' : 'dashed';
+  const currentCap = firstSel?.stroke.lineCap ?? 'round';
+  const dashKind =
+    currentDash.length === 0
+      ? 'uniform'
+      : currentDash.length >= 4
+        ? 'centerline'
+        : currentDash[0] <= 3
+          ? 'dotted'
+          : 'dashed';
 
   return (
     <div className="shrink-0 z-40 select-none">
-      {/* Row 1: App Icon + Top Menus + Workspace Preset + Quick Search + Window Controls (Matching Ref 4) */}
+      {/* Row 1: App Emblem + Top Menus + Workspace Preset + Quick Search + Window Controls */}
       <div
         ref={menuContainerRef}
-        className="h-8 px-2.5 bg-[var(--vm-bg-app)] border-b border-[var(--vm-border)] flex items-center justify-between gap-2"
+        className="h-8 px-2 bg-[var(--vm-bg-app)] border-b border-[var(--vm-border)] flex items-center justify-between gap-2"
       >
         <div className="flex items-center gap-1 min-w-0">
           {/* Original Vector Master Emblem */}
@@ -328,12 +337,11 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
             type="button"
             onClick={onToggleHomeView}
             title="VECTOR MASTER — Toggle Home / Workspace"
-            className="w-6 h-6 rounded bg-sky-500/20 border border-sky-500/40 flex items-center justify-center shrink-0 mr-1 hover:bg-sky-500/30"
+            className="w-6 h-6 rounded-sm bg-[#231910] border border-amber-500/70 flex items-center justify-center shrink-0 mr-1 hover:border-amber-400 transition-colors"
           >
             <svg viewBox="0 0 24 24" className="w-3.5 h-3.5" fill="none">
-              <path d="M5 18L12 4L19 18" stroke="#38BDF8" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
-              <path d="M8 14H16" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
-              <circle cx="12" cy="4" r="2" fill="#38BDF8" />
+              <path d="M4.5 18L10 5.5L14 14L19.5 5.5" stroke="#F59E0B" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+              <circle cx="19.5" cy="5.5" r="1.8" fill="#FBBF24" />
             </svg>
           </button>
 
@@ -556,10 +564,10 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
         </div>
       </div>
 
-      {/* Row 2: Full Contextual Control Bar Matching Ref 4 */}
+      {/* Row 2: Classic Vector Studio Contextual Control Bar */}
       {!isHomeView && (
-        <div className="h-9 px-2.5 bg-[var(--vm-bg-panel)] border-b border-[var(--vm-border)] flex items-center justify-between gap-3 overflow-x-auto text-xs">
-          <div className="flex items-center gap-2.5 shrink-0">
+        <div className="h-9 px-2.5 bg-[var(--vm-bg-panel)] border-b border-[var(--vm-border)] flex items-center justify-between gap-2 overflow-x-auto text-xs">
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={onToggleHomeView}
@@ -569,25 +577,37 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
               <Home className="w-3.5 h-3.5" />
             </button>
 
-            <span className="font-medium text-sky-400 whitespace-nowrap">
-              {hasSelection ? `${selectedObjects.length} Selected` : activeToolDef.name}
+            <span className="text-[11px] font-medium text-[var(--vm-text-secondary)] whitespace-nowrap min-w-[74px]">
+              {hasSelection ? `${selectedObjects.length} Selected` : activeTool === 'select' ? 'No Selection' : activeToolDef.name}
             </span>
-            <span className="text-[var(--vm-border)]">|</span>
+            <span className="h-4 w-px bg-[var(--vm-border-subtle)]" />
 
-            {/* Fill Control */}
+            {/* Fill Swatch Control */}
             <div className="flex items-center gap-1">
-              <span className="text-[11px] text-[var(--vm-text-muted)]">Fill:</span>
-              <input
-                type="color"
-                value={currentFillHex}
-                onChange={(e) => {
-                  const hex = e.target.value;
-                  setToolOptions((p) => ({ ...p, defaultFill: hex, defaultFillNone: false }));
-                  if (hasSelection) onAction(`prop:fill:${hex}`);
-                }}
-                className="w-6 h-5 rounded border border-[var(--vm-border)] bg-transparent cursor-pointer"
-                title="Fill Color"
-              />
+              <label className="relative w-6 h-5 rounded-xs border border-[var(--vm-border)] cursor-pointer overflow-hidden shadow-xs" title="Fill Color">
+                <input
+                  type="color"
+                  value={currentFillHex}
+                  onChange={(e) => {
+                    const hex = e.target.value;
+                    setToolOptions((p) => ({ ...p, defaultFill: hex, defaultFillNone: false }));
+                    if (hasSelection) onAction(`prop:fill:${hex}`);
+                  }}
+                  className="opacity-0 w-full h-full cursor-pointer"
+                />
+                <span
+                  className="absolute inset-0 pointer-events-none"
+                  style={{
+                    backgroundColor: (hasSelection ? firstSel?.fill.type === 'none' : toolOptions.defaultFillNone)
+                      ? '#ffffff'
+                      : currentFillHex,
+                  }}
+                >
+                  {(hasSelection ? firstSel?.fill.type === 'none' : toolOptions.defaultFillNone) && (
+                    <span className="block w-full h-0.5 bg-rose-500 -rotate-45 translate-y-2" />
+                  )}
+                </span>
+              </label>
               <button
                 type="button"
                 title="No Fill"
@@ -601,20 +621,25 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
               </button>
             </div>
 
-            {/* Stroke Color & Weight */}
-            <div className="flex items-center gap-1">
+            {/* Stroke Color, Weight, Profile & Cap */}
+            <div className="flex items-center gap-1.5 border-l border-[var(--vm-border-subtle)] pl-2">
+              <label className="relative w-6 h-5 rounded-xs border border-[var(--vm-border)] cursor-pointer overflow-hidden" title="Stroke Color">
+                <input
+                  type="color"
+                  value={currentStrokeHex}
+                  onChange={(e) => {
+                    const hex = e.target.value;
+                    setToolOptions((p) => ({ ...p, defaultStroke: hex, defaultStrokeNone: false }));
+                    if (hasSelection) onAction(`prop:stroke:${hex}`);
+                  }}
+                  className="opacity-0 w-full h-full cursor-pointer"
+                />
+                <span
+                  className="absolute inset-0 pointer-events-none flex items-center justify-center bg-[var(--vm-bg-app)]"
+                  style={{ border: `3px solid ${currentStrokeHex}` }}
+                />
+              </label>
               <span className="text-[11px] text-[var(--vm-text-muted)]">Stroke:</span>
-              <input
-                type="color"
-                value={currentStrokeHex}
-                onChange={(e) => {
-                  const hex = e.target.value;
-                  setToolOptions((p) => ({ ...p, defaultStroke: hex, defaultStrokeNone: false }));
-                  if (hasSelection) onAction(`prop:stroke:${hex}`);
-                }}
-                className="w-6 h-5 rounded border border-[var(--vm-border)] bg-transparent cursor-pointer"
-                title="Stroke Color"
-              />
               <input
                 type="number"
                 min={0}
@@ -625,23 +650,35 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
                   setToolOptions((p) => ({ ...p, strokeWidth: w, defaultStrokeNone: w === 0 }));
                   if (hasSelection) onAction(`prop:strokeWidth:${w}`);
                 }}
-                className="w-12 px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-center"
-                title="Stroke Weight (px)"
+                className="w-12 px-1 py-0.5 rounded-xs bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-center text-[11px]"
+                title="Stroke Weight (pt)"
               />
+              <span className="text-[10px] text-[var(--vm-text-muted)]">pt</span>
               <select
                 value={dashKind}
                 onChange={(e) => onAction(`prop:dash:${e.target.value}`)}
-                className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-[11px]"
+                className="px-1.5 py-0.5 rounded-xs bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-[11px]"
                 title="Line Dash Style"
               >
                 <option value="uniform">Uniform</option>
                 <option value="dashed">Dashed</option>
                 <option value="dotted">Dotted</option>
+                <option value="centerline">Centerline</option>
+              </select>
+              <select
+                value={currentCap}
+                onChange={(e) => onAction(`prop:cap:${e.target.value}`)}
+                className="hidden lg:block px-1.5 py-0.5 rounded-xs bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-[11px]"
+                title="Stroke Cap Style"
+              >
+                <option value="round">Round Cap</option>
+                <option value="butt">Butt Cap</option>
+                <option value="square">Square Cap</option>
               </select>
             </div>
 
             {/* Opacity */}
-            <label className="flex items-center gap-1 text-[var(--vm-text-muted)]">
+            <label className="flex items-center gap-1 border-l border-[var(--vm-border-subtle)] pl-2 text-[var(--vm-text-muted)]">
               <span className="text-[11px]">Opacity:</span>
               <input
                 type="number"
@@ -652,9 +689,29 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
                   const pct = Math.max(0, Math.min(100, Number(e.target.value) || 0));
                   if (hasSelection) onAction(`prop:opacity:${pct}`);
                 }}
-                className="w-12 px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-[var(--vm-text-primary)] text-center"
+                className="w-11 px-1 py-0.5 rounded-xs bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-[var(--vm-text-primary)] text-center text-[11px]"
               />
               <span className="text-[10px]">%</span>
+            </label>
+
+            {/* Quick Graphic Style Preset Dropdown */}
+            <label className="hidden md:flex items-center gap-1 border-l border-[var(--vm-border-subtle)] pl-2 text-[var(--vm-text-muted)]">
+              <span className="text-[11px]">Style:</span>
+              <select
+                value=""
+                onChange={(e) => {
+                  if (e.target.value) onAction(`prop:stylePreset:${e.target.value}`);
+                }}
+                className="px-1.5 py-0.5 rounded-xs bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-[11px] text-[var(--vm-text-primary)] max-w-[110px]"
+                title="Apply Graphic Style Preset"
+              >
+                <option value="">Default...</option>
+                {OBJECT_STYLE_PRESETS.map((sp) => (
+                  <option key={sp.id} value={sp.id}>
+                    {sp.name}
+                  </option>
+                ))}
+              </select>
             </label>
 
             {/* Tool-specific contextual controls */}
@@ -926,24 +983,24 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
             )}
           </div>
 
-          {/* Right side: Quick Document Setup + Preferences buttons matching Ref 4 */}
+          {/* Right side: Quick Document Setup + Preferences buttons */}
           <div className="flex items-center gap-1.5 shrink-0">
             {hasSelection && (
-              <span className="hidden xl:inline font-mono-tabular text-[11px] text-[var(--vm-text-muted)] mr-1">
+              <span className="hidden xl:inline font-mono-tabular text-[11px] text-[var(--vm-text-muted)] mr-1 whitespace-nowrap">
                 X:{Math.round(firstSel.x)} Y:{Math.round(firstSel.y)} W:{Math.round(firstSel.width)} H:{Math.round(firstSel.height)}
               </span>
             )}
             <button
               type="button"
               onClick={() => onAction('file:doc-setup')}
-              className="px-2.5 py-0.5 rounded bg-[var(--vm-bg-elevated)] hover:border-sky-500 border border-[var(--vm-border)] text-[11px] font-medium whitespace-nowrap"
+              className="px-2.5 py-0.5 rounded-xs bg-[var(--vm-bg-elevated)] hover:border-sky-500 border border-[var(--vm-border-subtle)] text-[11px] font-medium whitespace-nowrap shrink-0"
             >
               Document Setup
             </button>
             <button
               type="button"
               onClick={() => onAction('edit:preferences')}
-              className="px-2.5 py-0.5 rounded bg-[var(--vm-bg-elevated)] hover:border-sky-500 border border-[var(--vm-border)] text-[11px] font-medium whitespace-nowrap"
+              className="px-2.5 py-0.5 rounded-xs bg-[var(--vm-bg-elevated)] hover:border-sky-500 border border-[var(--vm-border-subtle)] text-[11px] font-medium whitespace-nowrap shrink-0"
             >
               Preferences
             </button>

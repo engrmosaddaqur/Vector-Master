@@ -33,6 +33,8 @@ import { AiAssistantPanel } from './panels/AiAssistantPanel';
 import { AssetLibraryPanel, ExportPanel } from './panels/AdvancedPanels';
 import { ColorPanel, LayersPanel, PropertiesPanel } from './panels/CoreDesignPanels';
 import { RightDockPanels } from './panels/RightDockPanels';
+import { GRADIENT_PRESETS, OBJECT_STYLE_PRESETS } from './presets/presetsData';
+import { getToolById } from './tools/toolDefinitions';
 
 declare global {
   interface Window {
@@ -495,11 +497,76 @@ export default function App() {
 
       if (actionId.startsWith('prop:dash:')) {
         const kind = actionId.split(':')[2];
-        const dashArray = kind === 'dashed' ? [10, 6] : kind === 'dotted' ? [2, 6] : [];
+        const dashArray =
+          kind === 'dashed'
+            ? [10, 6]
+            : kind === 'dotted'
+              ? [2, 6]
+              : kind === 'centerline'
+                ? [12, 4, 2, 4]
+                : [];
         editor.updateSelectedObjects(
           (o) => ({ stroke: { ...o.stroke, dashArray, type: o.stroke.type === 'none' ? 'solid' : o.stroke.type } }),
           `Stroke ${kind}`
         );
+        return;
+      }
+
+      if (actionId.startsWith('prop:cap:')) {
+        const cap = actionId.split(':')[2] as 'butt' | 'round' | 'square';
+        editor.updateSelectedObjects(
+          (o) => ({ stroke: { ...o.stroke, lineCap: cap, type: o.stroke.type === 'none' ? 'solid' : o.stroke.type } }),
+          `Stroke Cap ${cap}`
+        );
+        return;
+      }
+
+      if (actionId.startsWith('prop:stylePreset:')) {
+        const presetId = actionId.slice('prop:stylePreset:'.length);
+        const preset = OBJECT_STYLE_PRESETS.find((s) => s.id === presetId);
+        if (!preset) return;
+        editor.setToolOptions((p) => ({
+          ...p,
+          defaultFill: preset.fillColor,
+          defaultFillNone: preset.fillType === 'none',
+          defaultStroke: preset.strokeColor,
+          defaultStrokeNone: preset.strokeType === 'none',
+          strokeWidth: preset.strokeWidth,
+        }));
+        if (editor.selectedObjects.length > 0) {
+          editor.updateSelectedObjects(
+            (o) => ({
+              fill: {
+                type: preset.fillType,
+                color: preset.fillColor,
+              },
+              stroke: {
+                ...o.stroke,
+                type: preset.strokeType,
+                color: preset.strokeColor,
+                width: preset.strokeWidth,
+              },
+              ...(o.type === 'rect' && preset.cornerRadius !== undefined
+                ? { rx: preset.cornerRadius, ry: preset.cornerRadius }
+                : {}),
+              ...(preset.shadow
+                ? {
+                    dropShadow: {
+                      enabled: true,
+                      dx: preset.shadow.dx,
+                      dy: preset.shadow.dy,
+                      blur: preset.shadow.blur,
+                      color: preset.shadow.color,
+                      opacity: preset.shadow.opacity,
+                    },
+                  }
+                : {}),
+            }),
+            `Style: ${preset.name}`
+          );
+        } else {
+          editor.setStatusMessage(`Default Style set to ${preset.name}`);
+        }
         return;
       }
 
@@ -1071,60 +1138,6 @@ export default function App() {
             />
           )}
 
-          {/* Multi-Document Tab Strip (Matching Reference 4) */}
-          {!isHomeView && !editor.view.presentationMode && (
-            <div className="h-7 px-1.5 bg-[var(--vm-bg-app)] border-b border-[var(--vm-border)] flex items-center gap-1 overflow-x-auto shrink-0 select-none">
-              <button
-                type="button"
-                onClick={() => setIsHomeView(true)}
-                title="Home / Start Screen"
-                className="p-1 rounded hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] shrink-0"
-              >
-                <Home className="w-3.5 h-3.5" />
-              </button>
-
-              {tabs.map((tab) => {
-                const isActive = tab.tabId === activeTabId;
-                const d = isActive ? editor.doc : tab.doc;
-                return (
-                  <div
-                    key={tab.tabId}
-                    onClick={() => switchToTab(tab.tabId)}
-                    className={`group flex items-center gap-2 px-2.5 h-6 rounded-t text-[11px] cursor-pointer border-t border-x shrink-0 ${
-                      isActive
-                        ? 'bg-[var(--vm-bg-canvas-void)] border-[var(--vm-border)] text-[var(--vm-text-primary)] font-medium'
-                        : 'bg-[var(--vm-bg-panel)] border-transparent text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]'
-                    }`}
-                  >
-                    <span className="truncate max-w-[200px]">
-                      {d.name} @ {isActive ? Math.round(editor.view.zoom * 100) : 100}% ({d.colorMode} Preview)
-                    </span>
-                    <button
-                      type="button"
-                      title="Close Tab"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        closeTab(tab.tabId);
-                      }}
-                      className="p-0.5 rounded opacity-60 group-hover:opacity-100 hover:bg-rose-500/20 hover:text-rose-400"
-                    >
-                      <X className="w-3 h-3" />
-                    </button>
-                  </div>
-                );
-              })}
-
-              <button
-                type="button"
-                onClick={() => setPresetModal({ open: true, tab: 'documents' })}
-                title="New Document Tab (Ctrl+N)"
-                className="p-1 rounded hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)] shrink-0"
-              >
-                <Plus className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          )}
-
           {/* Main View: Home Start Screen (Ref 1/2) OR Full Studio Workspace (Ref 4) */}
           {isHomeView ? (
             <StartWorkspace
@@ -1171,6 +1184,15 @@ export default function App() {
                     onSwapColors={swapDefaultOrSelectionColors}
                     onResetDefaultColors={resetDefaultColors}
                     onSetNoneColor={setNoneColor}
+                    onOpenColorPanel={() => {
+                      if (!editor.openPanels.includes('color')) editor.togglePanel('color');
+                      editor.setActiveRightPanel('color');
+                    }}
+                    onApplyQuickGradient={() => {
+                      if (GRADIENT_PRESETS[0]) editor.applyGradientPreset(GRADIENT_PRESETS[0]);
+                      if (!editor.openPanels.includes('gradient')) editor.togglePanel('gradient');
+                      editor.setActiveRightPanel('gradient');
+                    }}
                     onChangeFill={(color) => {
                       editor.setToolOptions((p) => ({ ...p, defaultFill: color, defaultFillNone: false }));
                       if (editor.selectedIds.length > 0) {
@@ -1189,10 +1211,63 @@ export default function App() {
                   />
                 )}
 
-                {/* Central Infinite Canvas */}
+                {/* Central Document Viewport: Tabs above Infinite Pasteboard Canvas */}
                 <div className="flex-1 min-w-0 h-full relative flex flex-col">
+                  {!editor.view.presentationMode && (
+                    <div className="h-[26px] px-1 bg-[var(--vm-bg-app)] border-b border-[var(--vm-border)] flex items-end gap-0.5 overflow-x-auto shrink-0 select-none">
+                      <button
+                        type="button"
+                        onClick={() => setIsHomeView(true)}
+                        title="Home / Start Screen"
+                        className="p-1 mb-0.5 rounded-xs hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] shrink-0"
+                      >
+                        <Home className="w-3 h-3" />
+                      </button>
+
+                      {tabs.map((tab) => {
+                        const isActive = tab.tabId === activeTabId;
+                        const d = isActive ? editor.doc : tab.doc;
+                        return (
+                          <div
+                            key={tab.tabId}
+                            onClick={() => switchToTab(tab.tabId)}
+                            className={`group flex items-center gap-2 px-2.5 h-[23px] rounded-t-xs text-[11px] cursor-pointer border-t border-x shrink-0 transition-colors ${
+                              isActive
+                                ? 'bg-[var(--vm-bg-canvas-void)] border-[var(--vm-border)] text-[var(--vm-text-primary)] font-medium'
+                                : 'bg-[var(--vm-bg-panel)] border-transparent text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]'
+                            }`}
+                          >
+                            <span className="truncate max-w-[230px]">
+                              {d.name} @ {isActive ? Math.round(editor.view.zoom * 100) : 100}% ({d.colorMode}/GPU Preview)
+                            </span>
+                            <button
+                              type="button"
+                              title="Close Tab"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                closeTab(tab.tabId);
+                              }}
+                              className="p-0.5 rounded-xs opacity-60 group-hover:opacity-100 hover:bg-rose-500/20 hover:text-rose-400"
+                            >
+                              <X className="w-2.5 h-2.5" />
+                            </button>
+                          </div>
+                        );
+                      })}
+
+                      <button
+                        type="button"
+                        onClick={() => setPresetModal({ open: true, tab: 'documents' })}
+                        title="New Document Tab (Ctrl+N)"
+                        className="p-1 mb-0.5 rounded-xs hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)] shrink-0"
+                      >
+                        <Plus className="w-3 h-3" />
+                      </button>
+                    </div>
+                  )}
+
                   {editor.preferences.workspaceMode === 'beginner' && !editor.preferences.onboardingDismissed && (
-                    <div className="px-4 py-2 bg-sky-500/10 border-b border-sky-500/25 flex items-center justify-between text-xs">
+                    <div className="px-4 py-1.5 bg-sky-500/10 border-b border-sky-500/25 flex items-center justify-between text-xs shrink-0">
                       <span>
                         <strong className="text-sky-400">Beginner Mode:</strong> Pick a ready-made design in{' '}
                         <button
@@ -1247,6 +1322,7 @@ export default function App() {
                     onStatus={editor.setStatusMessage}
                     defaultFillColor={editor.toolOptions.defaultFill}
                     defaultStrokeColor={editor.toolOptions.defaultStroke}
+                    defaultStrokeWidth={editor.toolOptions.strokeWidth}
                     onChangeDefaultFill={(hex) =>
                       editor.setToolOptions((p) =>
                         hex === null ? { ...p, defaultFillNone: true } : { ...p, defaultFill: hex, defaultFillNone: false }
@@ -1257,13 +1333,16 @@ export default function App() {
                         hex === null ? { ...p, defaultStrokeNone: true } : { ...p, defaultStroke: hex, defaultStrokeNone: false }
                       )
                     }
+                    onChangeDefaultStrokeWidth={(w) =>
+                      editor.setToolOptions((p) => ({ ...p, strokeWidth: w, defaultStrokeNone: w === 0 }))
+                    }
                   />
                 )}
               </div>
 
-              {/* Bottom Status Bar with Precision CAD Controls */}
+              {/* Bottom Status Bar with Active Tool & Precision CAD Controls */}
               {!editor.view.presentationMode && (
-                <footer className="h-7 px-2 bg-[var(--vm-bg-panel)] border-t border-[var(--vm-border)] flex items-center justify-between gap-2 text-[11px] text-[var(--vm-text-secondary)] select-none shrink-0 overflow-x-auto">
+                <footer className="h-6 px-2 bg-[var(--vm-bg-app)] border-t border-[var(--vm-border)] flex items-center justify-between gap-2 text-[11px] text-[var(--vm-text-secondary)] select-none shrink-0 overflow-x-auto">
                   <div className="flex items-center gap-1.5 min-w-0">
                     {/* Zoom Preset Selector + +/- */}
                     <div className="flex items-center gap-0.5 shrink-0">
@@ -1363,7 +1442,13 @@ export default function App() {
                     </div>
 
                     <span className="text-[var(--vm-border)]">|</span>
-                    <span className="truncate max-w-[200px]">{editor.statusMessage}</span>
+                    <span className="font-medium text-[var(--vm-text-primary)] whitespace-nowrap">
+                      {getToolById(editor.activeTool).name}
+                    </span>
+                    <span className="text-[var(--vm-border)] hidden md:inline">·</span>
+                    <span className="truncate max-w-[180px] text-[var(--vm-text-muted)] hidden md:inline">
+                      {editor.statusMessage}
+                    </span>
                   </div>
 
                   {/* CAD Precision Controls: Rulers, Grid, Magnetic Snap, OSNAP Sub-modes, Polar Tracking */}

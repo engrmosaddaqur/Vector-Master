@@ -52,15 +52,15 @@
   }
 
   .dark {
-    --vm-bg-app: #262626;
-    --vm-bg-panel: #323232;
-    --vm-bg-elevated: #3c3c3f;
-    --vm-bg-canvas-void: #4a4a4d;
-    --vm-border: #48484c;
-    --vm-border-subtle: #3b3b3f;
-    --vm-text-primary: #f1f5f9;
-    --vm-text-secondary: #c4c9d1;
-    --vm-text-muted: #8b929e;
+    --vm-bg-app: #2b2b2b;
+    --vm-bg-panel: #363636;
+    --vm-bg-elevated: #424242;
+    --vm-bg-canvas-void: #535353;
+    --vm-border: #242424;
+    --vm-border-subtle: #454545;
+    --vm-text-primary: #ebebeb;
+    --vm-text-secondary: #c2c2c2;
+    --vm-text-muted: #8f8f8f;
     --vm-accent: #38bdf8;
     --vm-accent-hover: #0ea5e9;
     --vm-accent-soft: rgba(56, 189, 248, 0.16);
@@ -127,6 +127,39 @@
     linear-gradient(-45deg, #282c34 25%, transparent 25%),
     linear-gradient(45deg, transparent 75%, #282c34 75%),
     linear-gradient(-45deg, transparent 75%, #282c34 75%);
+}
+
+/* Custom precision color channel range sliders */
+.vm-color-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 10px;
+  border-radius: 2px;
+  border: 1px solid rgba(0, 0, 0, 0.35);
+  outline: none;
+  cursor: pointer;
+}
+
+.vm-color-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 9px;
+  height: 14px;
+  border-radius: 2px;
+  background: #f1f5f9;
+  border: 1px solid #1e293b;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
+  cursor: ew-resize;
+}
+
+.vm-color-slider::-moz-range-thumb {
+  width: 9px;
+  height: 14px;
+  border-radius: 2px;
+  background: #f1f5f9;
+  border: 1px solid #1e293b;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
+  cursor: ew-resize;
 }
 
 @media (prefers-reduced-motion: reduce) {

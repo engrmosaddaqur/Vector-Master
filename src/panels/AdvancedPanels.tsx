@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Download, Plus, Trash2 } from 'lucide-react';
+import { normalizeHex } from '../engine/colorEngine';
 import { createDefaultFill, createDefaultStroke, createVectorObject } from '../engine/documentFactory';
 import { nextId, normalizePathToOrigin, svgDToPathData } from '../engine/pathEngine';
 import { Artboard, HistoryEntry, VectorDocument, VectorObject } from '../engine/types';
@@ -27,6 +28,12 @@ interface AdvancedPanelProps {
   onAddArtboard: (w?: number, h?: number, name?: string) => void;
   onApplyPalette: (colors: string[]) => void;
   onExpandToPaths: () => void;
+  defaultFillColor?: string;
+  defaultStrokeColor?: string;
+  defaultStrokeWidth?: number;
+  onChangeDefaultFill?: (hex: string | null) => void;
+  onChangeDefaultStroke?: (hex: string | null) => void;
+  onChangeDefaultStrokeWidth?: (w: number) => void;
 }
 
 export const TransformPanel: React.FC<AdvancedPanelProps> = ({ selectedObjects, onUpdateSelected }) => {
@@ -115,167 +122,295 @@ export const TransformPanel: React.FC<AdvancedPanelProps> = ({ selectedObjects, 
   );
 };
 
-export const AppearancePanel: React.FC<AdvancedPanelProps> = ({ selectedObjects, onUpdateSelected }) => {
+export const AppearancePanel: React.FC<AdvancedPanelProps> = ({
+  selectedObjects,
+  onUpdateSelected,
+  defaultFillColor = '#FFFFFF',
+  defaultStrokeColor = '#0F172A',
+  defaultStrokeWidth = 1,
+  onChangeDefaultFill,
+  onChangeDefaultStroke,
+  onChangeDefaultStrokeWidth,
+}) => {
+  const [showFx, setShowFx] = useState(false);
   const obj = selectedObjects[0];
-  if (!obj) return <div className="p-3 text-xs text-[var(--vm-text-muted)]">Select an object to manage multiple appearances and effects.</div>;
+  const strokeColor = normalizeHex(obj?.stroke.color ?? defaultStrokeColor);
+  const strokeWidth = obj ? obj.stroke.width : defaultStrokeWidth;
+  const fillColor = normalizeHex(obj?.fill.color ?? defaultFillColor);
+  const fillNone = obj ? obj.fill.type === 'none' : false;
+  const strokeNone = obj ? obj.stroke.type === 'none' : strokeWidth === 0;
 
   return (
-    <div className="p-3 space-y-3 text-xs">
-      <label className="flex items-center justify-between gap-2">
-        <span className="text-[var(--vm-text-secondary)]">Blend Mode</span>
-        <select
-          value={obj.blendMode}
-          onChange={(e) => onUpdateSelected({ blendMode: e.target.value as VectorObject['blendMode'] }, 'Blend Mode')}
-          className="px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)]"
-        >
-          {['normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten'].map((bm) => (
-            <option key={bm} value={bm}>{bm}</option>
-          ))}
-        </select>
-      </label>
-
-      {/* Drop Shadow Effect */}
-      <div className="p-2 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] space-y-2">
-        <label className="flex items-center justify-between font-medium">
-          <span>Drop Shadow</span>
-          <input
-            type="checkbox"
-            checked={Boolean(obj.effects.dropShadow?.enabled)}
-            onChange={(e) =>
-              onUpdateSelected(
-                (o) => ({
-                  effects: {
-                    ...o.effects,
-                    dropShadow: {
-                      enabled: e.target.checked,
-                      dx: o.effects.dropShadow?.dx ?? 4,
-                      dy: o.effects.dropShadow?.dy ?? 8,
-                      blur: o.effects.dropShadow?.blur ?? 10,
-                      color: o.effects.dropShadow?.color ?? '#000000',
-                      opacity: o.effects.dropShadow?.opacity ?? 0.35,
-                    },
-                  },
-                }),
-                'Toggle Drop Shadow'
-              )
-            }
+    <div className="flex flex-col h-full text-xs">
+      {/* Header Row matching Classic Appearance Stack */}
+      <div className="px-2.5 py-1.5 border-b border-[var(--vm-border-subtle)] flex items-center justify-between bg-[var(--vm-bg-panel)]">
+        <div className="flex items-center gap-2 min-w-0">
+          <span
+            className="w-4 h-4 rounded-[1px] border border-[var(--vm-border)] shrink-0"
+            style={{ backgroundColor: fillNone ? '#ffffff' : fillColor }}
           />
-        </label>
-        <div className="grid grid-cols-4 gap-1">
-          {SHADOW_EFFECT_PRESETS.map((sp) => (
-            <button
-              key={sp.id}
-              type="button"
-              onClick={() =>
-                onUpdateSelected(
-                  (o) => ({
-                    effects: {
-                      ...o.effects,
-                      dropShadow: {
-                        enabled: sp.enabled,
-                        dx: sp.dx,
-                        dy: sp.dy,
-                        blur: sp.blur,
-                        color: o.effects.dropShadow?.color ?? '#000000',
-                        opacity: sp.opacity,
-                      },
-                    },
-                  }),
-                  `Shadow: ${sp.name}`
-                )
-              }
-              className="px-1 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] hover:border-sky-500 text-[10px] truncate"
-            >
-              {sp.name}
-            </button>
-          ))}
+          <span className="font-medium truncate text-[var(--vm-text-primary)]">
+            {obj ? obj.name : 'No Selection (Default)'}
+          </span>
         </div>
-        {obj.effects.dropShadow?.enabled && (
-          <div className="grid grid-cols-3 gap-1">
-            <input
-              type="number"
-              value={obj.effects.dropShadow.dx}
-              onChange={(e) =>
-                onUpdateSelected((o) => ({ effects: { ...o.effects, dropShadow: { ...o.effects.dropShadow!, dx: Number(e.target.value) || 0 } } }), 'Shadow X')
-              }
-              className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] font-mono-tabular"
-              title="Offset X"
-            />
-            <input
-              type="number"
-              value={obj.effects.dropShadow.dy}
-              onChange={(e) =>
-                onUpdateSelected((o) => ({ effects: { ...o.effects, dropShadow: { ...o.effects.dropShadow!, dy: Number(e.target.value) || 0 } } }), 'Shadow Y')
-              }
-              className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] font-mono-tabular"
-              title="Offset Y"
-            />
+        {obj && (
+          <select
+            value={obj.blendMode}
+            onChange={(e) => onUpdateSelected({ blendMode: e.target.value as VectorObject['blendMode'] }, 'Blend Mode')}
+            className="px-1 py-0.5 rounded-xs bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-[10px] capitalize"
+          >
+            {['normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten'].map((bm) => (
+              <option key={bm} value={bm}>{bm}</option>
+            ))}
+          </select>
+        )}
+      </div>
+
+      {/* Main Stacked Rows */}
+      <div className="flex-1 overflow-y-auto divide-y divide-[var(--vm-border-subtle)]">
+        {/* Stroke Row */}
+        <div className="px-2.5 py-1.5 flex items-center justify-between gap-2 hover:bg-[var(--vm-bg-elevated)]/40">
+          <span className="text-[var(--vm-text-secondary)]">Stroke</span>
+          <div className="flex items-center gap-1.5">
+            <label className="relative w-5 h-4 rounded-[1px] border border-[var(--vm-border)] cursor-pointer overflow-hidden">
+              <input
+                type="color"
+                value={strokeColor}
+                onChange={(e) => {
+                  const hex = e.target.value;
+                  if (obj) {
+                    onUpdateSelected(
+                      (o) => ({ stroke: { ...o.stroke, type: 'solid', color: hex, width: Math.max(1, o.stroke.width) } }),
+                      'Stroke Color'
+                    );
+                  } else {
+                    onChangeDefaultStroke?.(hex);
+                  }
+                }}
+                className="opacity-0 w-full h-full cursor-pointer"
+              />
+              <span
+                className="absolute inset-0 pointer-events-none"
+                style={{ backgroundColor: strokeNone ? '#ffffff' : strokeColor }}
+              />
+            </label>
             <input
               type="number"
               min={0}
-              value={obj.effects.dropShadow.blur}
-              onChange={(e) =>
-                onUpdateSelected((o) => ({ effects: { ...o.effects, dropShadow: { ...o.effects.dropShadow!, blur: Math.max(0, Number(e.target.value) || 0) } } }), 'Shadow Blur')
-              }
-              className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] font-mono-tabular"
-              title="Blur"
+              max={64}
+              value={strokeWidth}
+              onChange={(e) => {
+                const w = Math.max(0, Number(e.target.value) || 0);
+                if (obj) {
+                  onUpdateSelected((o) => ({ stroke: { ...o.stroke, type: w === 0 ? 'none' : 'solid', width: w } }), 'Stroke Width');
+                } else {
+                  onChangeDefaultStrokeWidth?.(w);
+                }
+              }}
+              className="w-11 px-1 py-0.5 rounded-xs bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-right font-mono-tabular text-[11px]"
             />
+            <span className="text-[10px] text-[var(--vm-text-muted)]">pt</span>
+          </div>
+        </div>
+
+        {/* Fill Row */}
+        <div className="px-2.5 py-1.5 flex items-center justify-between gap-2 hover:bg-[var(--vm-bg-elevated)]/40">
+          <span className="text-[var(--vm-text-secondary)]">Fill</span>
+          <div className="flex items-center gap-1.5">
+            <label className="relative w-5 h-4 rounded-[1px] border border-[var(--vm-border)] cursor-pointer overflow-hidden">
+              <input
+                type="color"
+                value={fillColor}
+                onChange={(e) => {
+                  const hex = e.target.value;
+                  if (obj) {
+                    onUpdateSelected({ fill: { type: 'solid', color: hex } }, 'Fill Color');
+                  } else {
+                    onChangeDefaultFill?.(hex);
+                  }
+                }}
+                className="opacity-0 w-full h-full cursor-pointer"
+              />
+              <span
+                className="absolute inset-0 pointer-events-none"
+                style={{ backgroundColor: fillNone ? '#ffffff' : fillColor }}
+              >
+                {fillNone && <span className="block w-full h-0.5 bg-rose-500 -rotate-45 translate-y-1.5" />}
+              </span>
+            </label>
+            <button
+              type="button"
+              onClick={() => {
+                if (obj) {
+                  onUpdateSelected({ fill: { type: 'none', color: fillColor } }, 'No Fill');
+                } else {
+                  onChangeDefaultFill?.(null);
+                }
+              }}
+              className="px-1.5 py-0.5 rounded-xs bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-[10px] hover:border-rose-400"
+            >
+              None
+            </button>
+          </div>
+        </div>
+
+        {/* Opacity Row */}
+        <div className="px-2.5 py-1.5 flex items-center justify-between gap-2 hover:bg-[var(--vm-bg-elevated)]/40">
+          <span className="text-[var(--vm-text-secondary)]">Opacity</span>
+          <div className="flex items-center gap-1.5">
+            {obj ? (
+              <>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={Math.round(obj.opacity * 100)}
+                  onChange={(e) =>
+                    onUpdateSelected({ opacity: Math.max(0, Math.min(1, (Number(e.target.value) || 0) / 100)) }, 'Opacity')
+                  }
+                  className="w-12 px-1 py-0.5 rounded-xs bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-right font-mono-tabular text-[11px]"
+                />
+                <span className="text-[10px] text-[var(--vm-text-muted)]">%</span>
+              </>
+            ) : (
+              <span className="text-[11px] text-[var(--vm-text-muted)]">Default (100%)</span>
+            )}
+          </div>
+        </div>
+
+        {/* FX Expandable Section (Drop Shadow & Gaussian Blur) */}
+        {(showFx || (obj && (obj.effects.dropShadow?.enabled || obj.effects.blur?.enabled))) && obj && (
+          <div className="p-2 space-y-2 bg-[var(--vm-bg-app)]/50">
+            <div className="space-y-1.5">
+              <label className="flex items-center justify-between font-medium">
+                <span>Drop Shadow</span>
+                <input
+                  type="checkbox"
+                  checked={Boolean(obj.effects.dropShadow?.enabled)}
+                  onChange={(e) =>
+                    onUpdateSelected(
+                      (o) => ({
+                        effects: {
+                          ...o.effects,
+                          dropShadow: {
+                            enabled: e.target.checked,
+                            dx: o.effects.dropShadow?.dx ?? 4,
+                            dy: o.effects.dropShadow?.dy ?? 8,
+                            blur: o.effects.dropShadow?.blur ?? 10,
+                            color: o.effects.dropShadow?.color ?? '#000000',
+                            opacity: o.effects.dropShadow?.opacity ?? 0.35,
+                          },
+                        },
+                      }),
+                      'Toggle Drop Shadow'
+                    )
+                  }
+                />
+              </label>
+              <div className="grid grid-cols-4 gap-1">
+                {SHADOW_EFFECT_PRESETS.map((sp) => (
+                  <button
+                    key={sp.id}
+                    type="button"
+                    onClick={() =>
+                      onUpdateSelected(
+                        (o) => ({
+                          effects: {
+                            ...o.effects,
+                            dropShadow: {
+                              enabled: sp.enabled,
+                              dx: sp.dx,
+                              dy: sp.dy,
+                              blur: sp.blur,
+                              color: o.effects.dropShadow?.color ?? '#000000',
+                              opacity: sp.opacity,
+                            },
+                          },
+                        }),
+                        `Shadow: ${sp.name}`
+                      )
+                    }
+                    className="px-1 py-0.5 rounded-xs bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] hover:border-sky-500 text-[10px] truncate"
+                  >
+                    {sp.name}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <label className="flex items-center justify-between font-medium pt-1">
+              <span>Gaussian Blur</span>
+              <input
+                type="checkbox"
+                checked={Boolean(obj.effects.blur?.enabled)}
+                onChange={(e) =>
+                  onUpdateSelected(
+                    (o) => ({
+                      effects: {
+                        ...o.effects,
+                        blur: { enabled: e.target.checked, radius: o.effects.blur?.radius ?? 4 },
+                      },
+                    }),
+                    'Toggle Blur'
+                  )
+                }
+              />
+            </label>
+            {obj.effects.blur?.enabled && (
+              <input
+                type="range"
+                min={0}
+                max={24}
+                value={obj.effects.blur.radius}
+                onChange={(e) =>
+                  onUpdateSelected((o) => ({ effects: { ...o.effects, blur: { enabled: true, radius: Number(e.target.value) } } }), 'Blur Radius')
+                }
+                className="w-full accent-sky-500"
+              />
+            )}
           </div>
         )}
       </div>
 
-      {/* Blur Effect */}
-      <div className="p-2 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] space-y-2">
-        <label className="flex items-center justify-between font-medium">
-          <span>Gaussian Blur</span>
-          <input
-            type="checkbox"
-            checked={Boolean(obj.effects.blur?.enabled)}
-            onChange={(e) =>
+      {/* Bottom Appearance Toolbar Footer (+Stroke, +Fill, fx.) */}
+      <div className="h-6 px-2 border-t border-[var(--vm-border)] bg-[var(--vm-bg-app)] flex items-center justify-between shrink-0">
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            disabled={!obj}
+            onClick={() =>
+              obj &&
               onUpdateSelected(
                 (o) => ({
-                  effects: {
-                    ...o.effects,
-                    blur: { enabled: e.target.checked, radius: o.effects.blur?.radius ?? 4 },
-                  },
+                  extraStrokes: [
+                    ...(o.extraStrokes ?? []),
+                    { id: nextId('xs'), stroke: createDefaultStroke({ color: '#38BDF8', width: 4 }), opacity: 0.7 },
+                  ],
                 }),
-                'Toggle Blur'
+                'Add Secondary Stroke'
               )
             }
-          />
-        </label>
-        {obj.effects.blur?.enabled && (
-          <input
-            type="range"
-            min={0}
-            max={24}
-            value={obj.effects.blur.radius}
-            onChange={(e) =>
-              onUpdateSelected((o) => ({ effects: { ...o.effects, blur: { enabled: true, radius: Number(e.target.value) } } }), 'Blur Radius')
-            }
-            className="w-full accent-sky-500"
-          />
+            title="Add New Stroke Appearance"
+            className="px-1.5 py-0.5 rounded-xs text-[10px] text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)] disabled:opacity-40"
+          >
+            + Stroke
+          </button>
+          <button
+            type="button"
+            disabled={!obj}
+            onClick={() => setShowFx((s) => !s)}
+            title="Add / Toggle Effects (Drop Shadow & Blur)"
+            className="px-1.5 py-0.5 rounded-xs text-[10px] italic font-serif text-[var(--vm-text-secondary)] hover:text-sky-400 hover:bg-[var(--vm-bg-elevated)] disabled:opacity-40"
+          >
+            fx.
+          </button>
+        </div>
+        {obj && obj.extraStrokes && obj.extraStrokes.length > 0 && (
+          <span className="text-[10px] text-[var(--vm-text-muted)] font-mono-tabular">
+            +{obj.extraStrokes.length} extra
+          </span>
         )}
       </div>
-
-      {/* Extra Stroke Layer */}
-      <button
-        type="button"
-        onClick={() =>
-          onUpdateSelected(
-            (o) => ({
-              extraStrokes: [
-                ...(o.extraStrokes ?? []),
-                { id: nextId('xs'), stroke: createDefaultStroke({ color: '#38BDF8', width: 4 }), opacity: 0.7 },
-              ],
-            }),
-            'Add Extra Stroke'
-          )
-        }
-        className="w-full px-2 py-1.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500 flex items-center justify-center gap-1"
-      >
-        <Plus className="w-3.5 h-3.5" /> Add Secondary Stroke Appearance
-      </button>
     </div>
   );
 };

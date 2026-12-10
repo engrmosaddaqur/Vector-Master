@@ -66,6 +66,8 @@ interface ToolsSidebarProps {
   onSetNoneColor: (target: 'fill' | 'stroke') => void;
   onChangeFill: (color: string) => void;
   onChangeStroke: (color: string) => void;
+  onOpenColorPanel?: () => void;
+  onApplyQuickGradient?: () => void;
 }
 
 const TOOL_ICONS: Record<ToolId, React.ReactNode> = {
@@ -135,6 +137,8 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
   onSetNoneColor,
   onChangeFill,
   onChangeStroke,
+  onOpenColorPanel,
+  onApplyQuickGradient,
 }) => {
   const [twoCol, setTwoCol] = useState(false);
   const [activeSwatchTarget, setActiveSwatchTarget] = useState<'fill' | 'stroke'>('fill');
@@ -184,17 +188,17 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
     return Math.max(8, Math.min(rect.top, window.innerHeight - estHeight - 12));
   };
 
-  const flyoutLeft = twoCol ? 80 : 52;
+  const flyoutLeft = twoCol ? 70 : 46;
 
   return (
     <aside
       ref={sidebarRef}
       className={`relative z-30 shrink-0 h-full bg-[var(--vm-bg-panel)] border-r border-[var(--vm-border)] flex flex-col items-center justify-between select-none transition-[width] duration-150 ${
-        twoCol ? 'w-[76px]' : 'w-12'
+        twoCol ? 'w-[66px]' : 'w-[42px]'
       }`}
     >
-      {/* Top Column Toggle Bar Matching Ref 4 */}
-      <div className="w-full h-5 border-b border-[var(--vm-border-subtle)] bg-[var(--vm-bg-app)] flex items-center justify-between px-1.5 shrink-0">
+      {/* Top Column Toggle Bar */}
+      <div className="w-full h-5 border-b border-[var(--vm-border)] bg-[var(--vm-bg-app)] flex items-center justify-between px-1.5 shrink-0">
         <button
           type="button"
           onClick={() => setTwoCol((v) => !v)}
@@ -207,8 +211,8 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
 
       {/* Tool Buttons */}
       <div
-        className={`flex-1 w-full overflow-y-auto py-1.5 px-1 ${
-          twoCol ? 'grid grid-cols-2 gap-1 auto-rows-min content-start' : 'flex flex-col items-center gap-1'
+        className={`flex-1 w-full overflow-y-auto py-1 px-1 ${
+          twoCol ? 'grid grid-cols-2 gap-0.5 auto-rows-min content-start' : 'flex flex-col items-center gap-0.5'
         }`}
       >
         {visibleGroups.map((group) => {
@@ -240,17 +244,19 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
                     );
                   }
                 }}
-                className={`relative rounded flex items-center justify-center transition-colors ${
-                  twoCol ? 'w-8 h-8' : 'w-9 h-9'
+                className={`relative rounded-xs flex items-center justify-center transition-colors ${
+                  twoCol ? 'w-[27px] h-[27px]' : 'w-8 h-7'
                 } ${
                   isGroupActive
-                    ? 'bg-sky-500/20 text-sky-400 border border-sky-500/50'
+                    ? 'bg-[var(--vm-bg-app)] text-[var(--vm-accent)] border border-[var(--vm-border-subtle)] shadow-inner'
                     : 'text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)] border border-transparent'
                 }`}
               >
                 {TOOL_ICONS[primary.id]}
                 {hasFlyout && (
-                  <ChevronRight className="w-2.5 h-2.5 absolute bottom-0.5 right-0.5 opacity-60 rotate-45" />
+                  <span
+                    className="absolute bottom-[2px] right-[2px] w-0 h-0 border-l-[4px] border-l-transparent border-b-[4px] border-b-current opacity-65 pointer-events-none"
+                  />
                 )}
               </button>
 
@@ -295,15 +301,36 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
         })}
       </div>
 
-      {/* Bottom Fill / Stroke Overlapping Widget + Default (D) + None (/) */}
-      <div className="py-2 border-t border-[var(--vm-border-subtle)] flex flex-col items-center gap-1.5 w-full px-1 shrink-0">
-        <div className="relative w-10 h-10">
-          {/* Stroke Square */}
+      {/* Bottom Overlapping Fill / Stroke Widget + Default/Swap + Color/Gradient/None Micro Bar */}
+      <div className="py-2 border-t border-[var(--vm-border)] bg-[var(--vm-bg-panel)] flex flex-col items-center gap-1.5 w-full px-1 shrink-0">
+        <div className="relative w-9 h-9">
+          {/* Swap Fill & Stroke (Top-Right corner) */}
+          <button
+            type="button"
+            onClick={onSwapColors}
+            title="Swap Fill & Stroke (Shift+X)"
+            className="absolute top-0 right-0 z-10 p-0.5 rounded-xs text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)]"
+          >
+            <ArrowLeftRight className="w-2.5 h-2.5" />
+          </button>
+
+          {/* Default White Fill / Black Stroke (Bottom-Left corner) */}
+          <button
+            type="button"
+            onClick={onResetDefaultColors}
+            title="Default White Fill & Black Stroke (D)"
+            className="absolute bottom-0 left-0 z-10 w-3.5 h-3.5 hover:opacity-90"
+          >
+            <span className="absolute bottom-0 right-0 w-2 h-2 bg-black border border-white/70 block" />
+            <span className="absolute top-0 left-0 w-2 h-2 bg-white border border-slate-700 block" />
+          </button>
+
+          {/* Stroke Square (Hollow Frame) */}
           <label
             title="Stroke Color"
             onClick={() => setActiveSwatchTarget('stroke')}
-            className={`absolute bottom-0 right-0 w-6 h-6 rounded-xs border-2 cursor-pointer overflow-hidden shadow ${
-              activeSwatchTarget === 'stroke' ? 'border-sky-400' : 'border-[var(--vm-bg-panel)]'
+            className={`absolute bottom-0 right-0 w-5 h-5 rounded-[1px] border cursor-pointer overflow-hidden shadow-xs ${
+              activeSwatchTarget === 'stroke' ? 'border-sky-400 z-[5]' : 'border-[#1A1A1A] z-[2]'
             }`}
           >
             <input
@@ -313,18 +340,19 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
               className="opacity-0 w-full h-full cursor-pointer"
             />
             <span
-              className="flex items-center justify-center w-full h-full border-2 border-white/60"
-              style={{ backgroundColor: strokeNone ? '#ffffff' : safeStroke }}
+              className="absolute inset-0 pointer-events-none flex items-center justify-center bg-[var(--vm-bg-panel)]"
+              style={{ border: strokeNone ? '3px solid #FFFFFF' : `4px solid ${safeStroke}` }}
             >
               {strokeNone && <span className="w-full h-0.5 bg-rose-500 -rotate-45 block" />}
             </span>
           </label>
+
           {/* Fill Square */}
           <label
             title="Fill Color"
             onClick={() => setActiveSwatchTarget('fill')}
-            className={`absolute top-0 left-0 w-6 h-6 rounded-xs border-2 cursor-pointer overflow-hidden shadow ${
-              activeSwatchTarget === 'fill' ? 'border-sky-400' : 'border-[var(--vm-bg-panel)]'
+            className={`absolute top-0 left-0 w-5 h-5 rounded-[1px] border cursor-pointer overflow-hidden shadow-xs ${
+              activeSwatchTarget === 'fill' ? 'border-sky-400 z-[6]' : 'border-[#1A1A1A] z-[4]'
             }`}
           >
             <input
@@ -334,7 +362,7 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
               className="opacity-0 w-full h-full cursor-pointer"
             />
             <span
-              className="flex items-center justify-center w-full h-full"
+              className="flex items-center justify-center w-full h-full pointer-events-none"
               style={{ backgroundColor: fillNone ? '#ffffff' : safeFill }}
             >
               {fillNone && <span className="w-full h-0.5 bg-rose-500 -rotate-45 block" />}
@@ -342,32 +370,29 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
           </label>
         </div>
 
-        {/* Mini Action Row: Swap (Shift+X), Default (D), None (/) */}
-        <div className="flex items-center justify-center gap-1 flex-wrap">
+        {/* Classic 3 Paint-Mode Micro Buttons: Solid Color / Gradient / None */}
+        <div className="flex items-center justify-center gap-0.5">
           <button
             type="button"
-            onClick={onSwapColors}
-            title="Swap Fill & Stroke (Shift+X)"
-            className="p-1 rounded text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]"
-          >
-            <ArrowLeftRight className="w-3 h-3" />
-          </button>
+            onClick={() => onOpenColorPanel?.()}
+            title="Open Solid Color Panel"
+            className="w-3.5 h-3.5 rounded-[1px] border border-[var(--vm-border)] hover:border-sky-400 flex items-center justify-center"
+            style={{ backgroundColor: safeFill }}
+          />
           <button
             type="button"
-            onClick={onResetDefaultColors}
-            title="Default White Fill & Black Stroke (D)"
-            className="w-4 h-4 rounded-xs relative hover:opacity-90"
-          >
-            <span className="absolute bottom-0 right-0 w-2.5 h-2.5 bg-black border border-white/70 block" />
-            <span className="absolute top-0 left-0 w-2.5 h-2.5 bg-white border border-slate-700 block" />
-          </button>
+            onClick={() => onApplyQuickGradient?.()}
+            title="Apply Gradient Fill"
+            className="w-3.5 h-3.5 rounded-[1px] border border-[var(--vm-border)] hover:border-sky-400"
+            style={{ background: 'linear-gradient(135deg, #F8FAFC 0%, #38BDF8 55%, #0F172A 100%)' }}
+          />
           <button
             type="button"
             onClick={() => onSetNoneColor(activeSwatchTarget)}
-            title={`Clear ${activeSwatchTarget === 'fill' ? 'Fill' : 'Stroke'} (None /)`}
-            className="p-1 rounded text-rose-400 hover:bg-rose-500/15"
+            title={`Clear ${activeSwatchTarget === 'fill' ? 'Fill' : 'Stroke'} (/)`}
+            className="w-3.5 h-3.5 rounded-[1px] border border-[var(--vm-border)] bg-white hover:border-rose-400 relative overflow-hidden"
           >
-            <Ban className="w-3 h-3" />
+            <span className="absolute inset-0 bg-[linear-gradient(to_top_right,transparent_44%,#EF4444_47%,#EF4444_53%,transparent_56%)]" />
           </button>
         </div>
       </div>

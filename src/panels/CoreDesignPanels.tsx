@@ -467,14 +467,12 @@ export const ColorPanel: React.FC<SharedPanelProps> = ({
   const [mode, setMode] = useState<'RGB' | 'HSL' | 'CMYK'>('RGB');
   const [pickingSpectrum, setPickingSpectrum] = useState(false);
   const obj = selectedObjects[0];
-  const activeHex =
-    target === 'fill'
-      ? obj?.fill.color ?? defaultFillColor
-      : obj?.stroke.color ?? defaultStrokeColor;
-  const isNone =
-    target === 'fill'
-      ? obj?.fill.type === 'none'
-      : obj?.stroke.type === 'none';
+  const fillHex = normalizeHex(obj?.fill.color ?? defaultFillColor);
+  const strokeHex = normalizeHex(obj?.stroke.color ?? defaultStrokeColor);
+  const activeHex = target === 'fill' ? fillHex : strokeHex;
+  const fillNone = obj ? obj.fill.type === 'none' : false;
+  const strokeNone = obj ? obj.stroke.type === 'none' : false;
+  const isNone = target === 'fill' ? fillNone : strokeNone;
 
   const applyHex = (hex: string) => {
     const clean = normalizeHex(hex);
@@ -508,7 +506,6 @@ export const ColorPanel: React.FC<SharedPanelProps> = ({
     const rx = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
     const ry = Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height)));
     const hue = Math.round(rx * 360);
-    // Top is bright tint (l=85), middle is pure saturated hue (l=50), bottom is deep shade (l=15)
     const lightness = Math.round(85 - ry * 70);
     applyHex(hslToHex({ h: hue, s: 92, l: lightness }));
   };
@@ -518,74 +515,236 @@ export const ColorPanel: React.FC<SharedPanelProps> = ({
   const cmyk = hexToCmyk(activeHex);
 
   return (
-    <div className="p-2.5 space-y-2.5 text-xs">
+    <div className="p-2.5 space-y-2 text-xs">
+      {/* Top Row: Classic Fill/Stroke overlapping switcher + Mode Tabs + None/Black/White chips */}
       <div className="flex items-center justify-between gap-2">
-        <div className="flex rounded bg-[var(--vm-bg-elevated)] p-0.5 border border-[var(--vm-border)]">
-          {(['fill', 'stroke'] as const).map((t) => (
+        <div className="flex items-center gap-2">
+          <div className="relative w-8 h-8 shrink-0">
             <button
-              key={t}
               type="button"
-              onClick={() => setTarget(t)}
-              className={`px-2.5 py-0.5 rounded capitalize text-[11px] font-medium ${
-                target === t ? 'bg-sky-600 text-white' : 'text-[var(--vm-text-secondary)]'
+              onClick={() => setTarget('stroke')}
+              title="Edit Stroke Color"
+              className={`absolute bottom-0 right-0 w-5 h-5 rounded-[1px] border cursor-pointer bg-[var(--vm-bg-panel)] ${
+                target === 'stroke' ? 'border-sky-400 z-10' : 'border-[var(--vm-border)] z-0'
+              }`}
+              style={{ borderWidth: strokeNone ? '2px' : '4px', borderColor: target === 'stroke' ? '#38BDF8' : strokeHex }}
+            />
+            <button
+              type="button"
+              onClick={() => setTarget('fill')}
+              title="Edit Fill Color"
+              className={`absolute top-0 left-0 w-5 h-5 rounded-[1px] border cursor-pointer ${
+                target === 'fill' ? 'ring-1 ring-sky-400 border-white z-20' : 'border-[var(--vm-border)] z-10'
+              }`}
+              style={{ backgroundColor: fillNone ? '#ffffff' : fillHex }}
+            />
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              if (!obj) return;
+              onUpdateSelected(
+                (o) => ({
+                  fill: { type: o.stroke.type, color: o.stroke.color },
+                  stroke: { ...o.stroke, type: o.fill.type, color: o.fill.color, width: Math.max(1, o.stroke.width) },
+                }),
+                'Swap Fill & Stroke'
+              );
+            }}
+            title="Swap Fill & Stroke"
+            className="p-1 rounded-xs bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500"
+          >
+            <ArrowLeftRight className="w-3 h-3" />
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1">
+          {(['RGB', 'HSL', 'CMYK'] as const).map((m) => (
+            <button
+              key={m}
+              type="button"
+              onClick={() => setMode(m)}
+              className={`px-1.5 py-0.5 rounded-xs text-[10px] font-semibold ${
+                mode === m ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40' : 'text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)]'
               }`}
             >
-              {t}
+              {m}
             </button>
           ))}
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            if (!obj) return;
-            onUpdateSelected(
-              (o) => ({
-                fill: { type: o.stroke.type, color: o.stroke.color },
-                stroke: { ...o.stroke, type: o.fill.type, color: o.fill.color, width: Math.max(1, o.stroke.width) },
-              }),
-              'Swap Fill & Stroke'
-            );
-          }}
-          title="Swap Fill & Stroke"
-          className="p-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500"
-        >
-          <ArrowLeftRight className="w-3.5 h-3.5" />
-        </button>
+      </div>
+
+      {/* Gradient-Tinted Channel Sliders with Numerical Input Boxes */}
+      {mode === 'RGB' && (
+        <div className="space-y-1.5">
+          {(
+            [
+              [
+                'R',
+                rgb.r,
+                `linear-gradient(to right, rgb(0,${rgb.g},${rgb.b}), rgb(255,${rgb.g},${rgb.b}))`,
+                (v: number) => applyHex(rgbToHex({ ...rgb, r: Math.max(0, Math.min(255, v)) })),
+              ],
+              [
+                'G',
+                rgb.g,
+                `linear-gradient(to right, rgb(${rgb.r},0,${rgb.b}), rgb(${rgb.r},255,${rgb.b}))`,
+                (v: number) => applyHex(rgbToHex({ ...rgb, g: Math.max(0, Math.min(255, v)) })),
+              ],
+              [
+                'B',
+                rgb.b,
+                `linear-gradient(to right, rgb(${rgb.r},${rgb.g},0), rgb(${rgb.r},${rgb.g},255))`,
+                (v: number) => applyHex(rgbToHex({ ...rgb, b: Math.max(0, Math.min(255, v)) })),
+              ],
+            ] as Array<[string, number, string, (v: number) => void]>
+          ).map(([lbl, val, grad, fn]) => (
+            <div key={lbl} className="flex items-center gap-1.5">
+              <span className="w-3 font-mono-tabular text-[11px] text-[var(--vm-text-secondary)]">{lbl}</span>
+              <input
+                type="range"
+                min={0}
+                max={255}
+                value={val}
+                onChange={(e) => fn(Number(e.target.value))}
+                className="flex-1 vm-color-slider"
+                style={{ background: grad }}
+              />
+              <input
+                type="number"
+                min={0}
+                max={255}
+                value={val}
+                onChange={(e) => fn(Number(e.target.value) || 0)}
+                className="w-11 px-1 py-0.5 rounded-xs bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-right font-mono-tabular text-[11px]"
+              />
+            </div>
+          ))}
+        </div>
+      )}
+
+      {mode === 'HSL' && (
+        <div className="space-y-1.5">
+          {(
+            [
+              [
+                'H',
+                hsl.h,
+                360,
+                'linear-gradient(to right, #FF0000 0%, #FFFF00 17%, #00FF00 33%, #00FFFF 50%, #0000FF 67%, #FF00FF 83%, #FF0000 100%)',
+                (v: number) => applyHex(hslToHex({ ...hsl, h: Math.max(0, Math.min(360, v)) })),
+              ],
+              [
+                'S',
+                hsl.s,
+                100,
+                `linear-gradient(to right, hsl(${hsl.h},0%,${hsl.l}%), hsl(${hsl.h},100%,${hsl.l}%))`,
+                (v: number) => applyHex(hslToHex({ ...hsl, s: Math.max(0, Math.min(100, v)) })),
+              ],
+              [
+                'L',
+                hsl.l,
+                100,
+                `linear-gradient(to right, #000000, hsl(${hsl.h},${hsl.s}%,50%), #FFFFFF)`,
+                (v: number) => applyHex(hslToHex({ ...hsl, l: Math.max(0, Math.min(100, v)) })),
+              ],
+            ] as Array<[string, number, number, string, (v: number) => void]>
+          ).map(([lbl, val, max, grad, fn]) => (
+            <div key={lbl} className="flex items-center gap-1.5">
+              <span className="w-3 font-mono-tabular text-[11px] text-[var(--vm-text-secondary)]">{lbl}</span>
+              <input
+                type="range"
+                min={0}
+                max={max}
+                value={val}
+                onChange={(e) => fn(Number(e.target.value))}
+                className="flex-1 vm-color-slider"
+                style={{ background: grad }}
+              />
+              <input
+                type="number"
+                min={0}
+                max={max}
+                value={val}
+                onChange={(e) => fn(Number(e.target.value) || 0)}
+                className="w-11 px-1 py-0.5 rounded-xs bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-right font-mono-tabular text-[11px]"
+              />
+            </div>
+          ))}
+        </div>
+      )}
+
+      {mode === 'CMYK' && (
+        <div className="space-y-1.5">
+          {(
+            [
+              ['C', cmyk.c, 'linear-gradient(to right, #FFFFFF, #00B4D8)', (v: number) => applyHex(cmykToHex({ ...cmyk, c: Math.max(0, Math.min(100, v)) }))],
+              ['M', cmyk.m, 'linear-gradient(to right, #FFFFFF, #EC4899)', (v: number) => applyHex(cmykToHex({ ...cmyk, m: Math.max(0, Math.min(100, v)) }))],
+              ['Y', cmyk.y, 'linear-gradient(to right, #FFFFFF, #FACC15)', (v: number) => applyHex(cmykToHex({ ...cmyk, y: Math.max(0, Math.min(100, v)) }))],
+              ['K', cmyk.k, 'linear-gradient(to right, #FFFFFF, #111827)', (v: number) => applyHex(cmykToHex({ ...cmyk, k: Math.max(0, Math.min(100, v)) }))],
+            ] as Array<[string, number, string, (v: number) => void]>
+          ).map(([lbl, val, grad, fn]) => (
+            <div key={lbl} className="flex items-center gap-1.5">
+              <span className="w-3 font-mono-tabular text-[11px] text-[var(--vm-text-secondary)]">{lbl}</span>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                value={val}
+                onChange={(e) => fn(Number(e.target.value))}
+                className="flex-1 vm-color-slider"
+                style={{ background: grad }}
+              />
+              <input
+                type="number"
+                min={0}
+                max={100}
+                value={val}
+                onChange={(e) => fn(Number(e.target.value) || 0)}
+                className="w-11 px-1 py-0.5 rounded-xs bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-right font-mono-tabular text-[11px]"
+              />
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* None / Black / White chips + #HEX Input Row */}
+      <div className="flex items-center justify-between gap-2 pt-0.5">
         <div className="flex items-center gap-1">
           <button
             type="button"
             onClick={applyNone}
             title="None"
-            className={`w-5 h-5 rounded border border-[var(--vm-border)] bg-[var(--vm-bg-app)] relative overflow-hidden ${
+            className={`w-4 h-4 rounded-[1px] border border-[var(--vm-border)] bg-white relative overflow-hidden ${
               isNone ? 'ring-1 ring-sky-500' : ''
             }`}
           >
-            <span className="absolute inset-0 bg-[linear-gradient(to_top_right,transparent_45%,#EF4444_48%,#EF4444_52%,transparent_55%)]" />
+            <span className="absolute inset-0 bg-[linear-gradient(to_top_right,transparent_44%,#EF4444_47%,#EF4444_53%,transparent_56%)]" />
           </button>
           <button
             type="button"
             onClick={() => applyHex('#000000')}
             title="Pure Black (#000000)"
-            className="w-5 h-5 rounded border border-[var(--vm-border)] bg-black"
+            className="w-4 h-4 rounded-[1px] border border-[var(--vm-border)] bg-black"
           />
           <button
             type="button"
             onClick={() => applyHex('#FFFFFF')}
             title="Pure White (#FFFFFF)"
-            className="w-5 h-5 rounded border border-[var(--vm-border)] bg-white"
+            className="w-4 h-4 rounded-[1px] border border-[var(--vm-border)] bg-white"
+          />
+          <input
+            type="color"
+            value={normalizeHex(activeHex)}
+            onChange={(e) => applyHex(e.target.value)}
+            title="Native Color Picker"
+            className="w-5 h-4 rounded-[1px] border border-[var(--vm-border)] bg-transparent cursor-pointer"
           />
         </div>
-      </div>
 
-      <div className="flex items-center gap-2">
-        <input
-          type="color"
-          value={normalizeHex(activeHex)}
-          onChange={(e) => applyHex(e.target.value)}
-          className="w-9 h-7 rounded border border-[var(--vm-border)] bg-transparent cursor-pointer shrink-0"
-        />
-        <div className="flex-1 flex items-center rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] px-2 py-1">
-          <span className="text-[var(--vm-text-muted)] mr-1 font-mono-tabular">#</span>
+        <div className="flex items-center rounded-xs bg-[var(--vm-bg-app)] border border-[var(--vm-border)] px-1.5 py-0.5 w-24">
+          <span className="text-[var(--vm-text-muted)] mr-1 font-mono-tabular text-[10px]">#</span>
           <input
             type="text"
             value={normalizeHex(activeHex).replace('#', '')}
@@ -598,104 +757,28 @@ export const ColorPanel: React.FC<SharedPanelProps> = ({
         </div>
       </div>
 
-      <div className="flex gap-1 border-b border-[var(--vm-border-subtle)] pb-1">
-        {(['RGB', 'HSL', 'CMYK'] as const).map((m) => (
-          <button
-            key={m}
-            type="button"
-            onClick={() => setMode(m)}
-            className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
-              mode === m ? 'bg-sky-500/20 text-sky-400' : 'text-[var(--vm-text-muted)]'
-            }`}
-          >
-            {m}
-          </button>
-        ))}
-      </div>
-
-      {mode === 'RGB' && (
-        <div className="space-y-1.5">
-          {(
-            [
-              ['R', rgb.r, (v: number) => applyHex(rgbToHex({ ...rgb, r: v }))],
-              ['G', rgb.g, (v: number) => applyHex(rgbToHex({ ...rgb, g: v }))],
-              ['B', rgb.b, (v: number) => applyHex(rgbToHex({ ...rgb, b: v }))],
-            ] as Array<[string, number, (v: number) => void]>
-          ).map(([lbl, val, fn]) => (
-            <label key={lbl} className="flex items-center gap-2">
-              <span className="w-3 font-mono-tabular text-[var(--vm-text-muted)]">{lbl}</span>
-              <input type="range" min={0} max={255} value={val} onChange={(e) => fn(Number(e.target.value))} className="flex-1 accent-sky-500" />
-              <span className="w-7 text-right font-mono-tabular text-[11px]">{val}</span>
-            </label>
-          ))}
-        </div>
-      )}
-
-      {mode === 'HSL' && (
-        <div className="space-y-1.5">
-          {(
-            [
-              ['H', hsl.h, 360, (v: number) => applyHex(hslToHex({ ...hsl, h: v }))],
-              ['S', hsl.s, 100, (v: number) => applyHex(hslToHex({ ...hsl, s: v }))],
-              ['L', hsl.l, 100, (v: number) => applyHex(hslToHex({ ...hsl, l: v }))],
-            ] as Array<[string, number, number, (v: number) => void]>
-          ).map(([lbl, val, max, fn]) => (
-            <label key={lbl} className="flex items-center gap-2">
-              <span className="w-3 font-mono-tabular text-[var(--vm-text-muted)]">{lbl}</span>
-              <input type="range" min={0} max={max} value={val} onChange={(e) => fn(Number(e.target.value))} className="flex-1 accent-sky-500" />
-              <span className="w-7 text-right font-mono-tabular text-[11px]">{val}</span>
-            </label>
-          ))}
-        </div>
-      )}
-
-      {mode === 'CMYK' && (
-        <div className="space-y-1.5">
-          {(
-            [
-              ['C', cmyk.c, (v: number) => applyHex(cmykToHex({ ...cmyk, c: v }))],
-              ['M', cmyk.m, (v: number) => applyHex(cmykToHex({ ...cmyk, m: v }))],
-              ['Y', cmyk.y, (v: number) => applyHex(cmykToHex({ ...cmyk, y: v }))],
-              ['K', cmyk.k, (v: number) => applyHex(cmykToHex({ ...cmyk, k: v }))],
-            ] as Array<[string, number, (v: number) => void]>
-          ).map(([lbl, val, fn]) => (
-            <label key={lbl} className="flex items-center gap-2">
-              <span className="w-3 font-mono-tabular text-[var(--vm-text-muted)]">{lbl}</span>
-              <input type="range" min={0} max={100} value={val} onChange={(e) => fn(Number(e.target.value))} className="flex-1 accent-sky-500" />
-              <span className="w-8 text-right font-mono-tabular text-[11px]">{val}%</span>
-            </label>
-          ))}
-        </div>
-      )}
-
-      {/* Interactive Rainbow HSB Color Spectrum Bar (Matching Reference 4) */}
-      <div className="space-y-1">
-        <div
-          role="slider"
-          aria-label="Color Spectrum"
-          aria-valuenow={hsl.h}
-          tabIndex={0}
-          onPointerDown={(e) => {
-            e.currentTarget.setPointerCapture(e.pointerId);
-            setPickingSpectrum(true);
-            pickFromSpectrumEvent(e);
-          }}
-          onPointerMove={(e) => {
-            if (pickingSpectrum) pickFromSpectrumEvent(e);
-          }}
-          onPointerUp={() => setPickingSpectrum(false)}
-          onPointerCancel={() => setPickingSpectrum(false)}
-          className="h-10 w-full rounded border border-[var(--vm-border)] cursor-crosshair relative overflow-hidden"
-          style={{
-            background:
-              'linear-gradient(to bottom, rgba(255,255,255,0.75) 0%, rgba(255,255,255,0) 45%, rgba(0,0,0,0) 55%, rgba(0,0,0,0.85) 100%), linear-gradient(to right, #FF0000 0%, #FFFF00 17%, #00FF00 33%, #00FFFF 50%, #0000FF 67%, #FF00FF 83%, #FF0000 100%)',
-          }}
-        />
-        <div className="text-[10px] text-[var(--vm-text-muted)] flex justify-between">
-          <span>Spectrum Picker</span>
-          <span className="font-mono-tabular">{obj ? obj.name : 'Default Draw Paint'}</span>
-        </div>
-      </div>
+      {/* Interactive Rainbow HSB Color Spectrum Bar */}
+      <div
+        role="slider"
+        aria-label="Color Spectrum"
+        aria-valuenow={hsl.h}
+        tabIndex={0}
+        onPointerDown={(e) => {
+          e.currentTarget.setPointerCapture(e.pointerId);
+          setPickingSpectrum(true);
+          pickFromSpectrumEvent(e);
+        }}
+        onPointerMove={(e) => {
+          if (pickingSpectrum) pickFromSpectrumEvent(e);
+        }}
+        onPointerUp={() => setPickingSpectrum(false)}
+        onPointerCancel={() => setPickingSpectrum(false)}
+        className="h-9 w-full rounded-[2px] border border-[var(--vm-border)] cursor-crosshair relative overflow-hidden"
+        style={{
+          background:
+            'linear-gradient(to bottom, rgba(255,255,255,0.75) 0%, rgba(255,255,255,0) 45%, rgba(0,0,0,0) 55%, rgba(0,0,0,0.85) 100%), linear-gradient(to right, #FF0000 0%, #FFFF00 17%, #00FF00 33%, #00FFFF 50%, #0000FF 67%, #FF00FF 83%, #FF0000 100%)',
+        }}
+      />
     </div>
   );
 };
