@@ -29,8 +29,15 @@ import {
   rgbToHex,
 } from '../engine/colorEngine';
 import { AlignMode, DistributeMode } from '../engine/documentFactory';
-import { applyCornerRadiusToPath, nextId, normalizePathToOrigin, shapeToPathData } from '../engine/pathEngine';
-import { Artboard, GradientDef, VectorDocument, VectorObject } from '../engine/types';
+import { traceImageObjectToVectors, ImageTraceMode } from '../engine/imageTraceEngine';
+import {
+  applyCornerRadiusToPath,
+  nextId,
+  normalizePathToOrigin,
+  shapeToPathData,
+  WIDTH_PROFILE_PRESETS,
+} from '../engine/pathEngine';
+import { Artboard, GradientDef, MeshGradientNode, VectorDocument, VectorObject } from '../engine/types';
 import {
   CORNER_RADIUS_PRESETS,
   GRADIENT_PRESETS,
@@ -53,6 +60,8 @@ interface SharedPanelProps {
   onAddLayer: () => void;
   onDeleteLayer: (id: string) => void;
   onDuplicateLayer: (id: string) => void;
+  onAddObjects?: (items: VectorObject[], selectNew?: boolean, label?: string) => void;
+  onStatus?: (msg: string) => void;
   defaultFillColor?: string;
   defaultStrokeColor?: string;
   onChangeDefaultFill?: (hex: string | null) => void;
@@ -60,10 +69,14 @@ interface SharedPanelProps {
 }
 
 export const PropertiesPanel: React.FC<SharedPanelProps> = ({
+  doc,
   selectedObjects,
   onUpdateSelected,
   onAlign,
+  onAddObjects,
+  onStatus,
 }) => {
+  const [tracing, setTracing] = useState(false);
   const obj = selectedObjects[0];
   if (!obj) {
     return (
@@ -250,6 +263,50 @@ export const PropertiesPanel: React.FC<SharedPanelProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Raster Image Trace */}
+      {obj.type === 'image' && obj.src && onAddObjects && (
+        <div className="p-2 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-semibold text-sky-400">Image Trace (Raster → Vector)</span>
+            {tracing && <span className="text-[10px] text-[var(--vm-text-muted)]">Tracing...</span>}
+          </div>
+          <div className="grid grid-cols-3 gap-1">
+            {(
+              [
+                ['bw-logo', 'BW Logo'],
+                ['color-6', '6-Color'],
+                ['line-art', 'Line Art'],
+              ] as Array<[ImageTraceMode, string]>
+            ).map(([mode, label]) => (
+              <button
+                key={mode}
+                type="button"
+                disabled={tracing}
+                onClick={async () => {
+                  setTracing(true);
+                  try {
+                    const traced = await traceImageObjectToVectors(obj, doc.activeLayerId, { mode });
+                    if (traced.length > 0) {
+                      onAddObjects(traced, true, `Image Trace (${label})`);
+                      onStatus?.(`Traced ${traced.length} vector path(s) (${label})`);
+                    } else {
+                      onStatus?.('No distinct contours detected to trace.');
+                    }
+                  } catch (err) {
+                    onStatus?.(err instanceof Error ? err.message : 'Image Trace failed.');
+                  } finally {
+                    setTracing(false);
+                  }
+                }}
+                className="px-1.5 py-1 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] hover:border-sky-500 text-[10px] font-medium disabled:opacity-50"
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Quick Align */}
       <div className="space-y-1.5">
@@ -546,8 +603,14 @@ export const ColorPanel: React.FC<SharedPanelProps> = ({
               if (!obj) return;
               onUpdateSelected(
                 (o) => ({
-                  fill: { type: o.stroke.type, color: o.stroke.color },
-                  stroke: { ...o.stroke, type: o.fill.type, color: o.fill.color, width: Math.max(1, o.stroke.width) },
+                  fill: { type: o.stroke.type, color: o.stroke.color, gradientId: o.stroke.gradientId },
+                  stroke: {
+                    ...o.stroke,
+                    type: o.fill.type === 'mesh' ? 'solid' : o.fill.type,
+                    color: o.fill.color,
+                    gradientId: o.fill.type === 'gradient' ? o.fill.gradientId : undefined,
+                    width: Math.max(1, o.stroke.width),
+                  },
                 }),
                 'Swap Fill & Stroke'
               );
@@ -1043,6 +1106,43 @@ export const StrokePanel: React.FC<SharedPanelProps> = ({ selectedObjects, onUpd
           </select>
         </label>
       </div>
+
+      <div className="space-y-1 pt-1 border-t border-[var(--vm-border-subtle)]">
+        <span className="text-[var(--vm-text-secondary)]">Variable Width Profile</span>
+        <div className="grid grid-cols-2 gap-1">
+          {WIDTH_PROFILE_PRESETS.map((wp) => {
+            const isActive =
+              (wp.profile.length === 0 && (!obj.stroke.widthProfile || obj.stroke.widthProfile.length === 0)) ||
+              (wp.profile.length > 0 && obj.stroke.widthProfile?.length === wp.profile.length);
+            return (
+              <button
+                key={wp.id}
+                type="button"
+                onClick={() =>
+                  onUpdateSelected(
+                    (o) => ({
+                      stroke: {
+                        ...o.stroke,
+                        type: o.stroke.type === 'none' ? 'solid' : o.stroke.type,
+                        width: Math.max(2, o.stroke.width),
+                        widthProfile: wp.profile.length > 0 ? structuredClone(wp.profile) : undefined,
+                      },
+                    }),
+                    `Width Profile: ${wp.name}`
+                  )
+                }
+                className={`px-2 py-1 rounded border text-[10px] ${
+                  isActive
+                    ? 'bg-sky-600/25 border-sky-500 text-sky-300'
+                    : 'bg-[var(--vm-bg-elevated)] border-[var(--vm-border)] hover:border-sky-500'
+                }`}
+              >
+                {wp.name}
+              </button>
+            );
+          })}
+        </div>
+      </div>
     </div>
   );
 };
@@ -1141,10 +1241,36 @@ export const PathfinderPanel: React.FC<SharedPanelProps> = ({ selectedObjects, o
   );
 };
 
-export const GradientPanel: React.FC<SharedPanelProps> = ({ doc, selectedObjects, onCommitDoc, onApplyGradient }) => {
+export const GradientPanel: React.FC<SharedPanelProps> = ({
+  doc,
+  selectedObjects,
+  onCommitDoc,
+  onUpdateSelected,
+  onApplyGradient,
+}) => {
   const obj = selectedObjects[0];
   const activeGrad =
     obj?.fill.type === 'gradient' && obj.fill.gradientId ? doc.gradients[obj.fill.gradientId] : undefined;
+
+  const applyMeshPreset = (colors: [string, string, string, string]) => {
+    if (!obj) return;
+    const nodes: MeshGradientNode[] = [
+      { id: nextId('mn'), row: 0, col: 0, xRatio: 0.15, yRatio: 0.15, color: colors[0], opacity: 0.95 },
+      { id: nextId('mn'), row: 0, col: 1, xRatio: 0.85, yRatio: 0.15, color: colors[1], opacity: 0.95 },
+      { id: nextId('mn'), row: 1, col: 0, xRatio: 0.15, yRatio: 0.85, color: colors[2], opacity: 0.95 },
+      { id: nextId('mn'), row: 1, col: 1, xRatio: 0.85, yRatio: 0.85, color: colors[3], opacity: 0.95 },
+    ];
+    onUpdateSelected(
+      {
+        fill: {
+          type: 'mesh',
+          color: colors[0],
+          mesh: { rows: 2, cols: 2, nodes },
+        },
+      },
+      'Apply Gradient Mesh'
+    );
+  };
 
   return (
     <div className="p-3 space-y-3 text-xs">
@@ -1169,6 +1295,46 @@ export const GradientPanel: React.FC<SharedPanelProps> = ({ doc, selectedObjects
             );
           })}
         </div>
+      </div>
+
+      {/* Gradient Mesh Fill */}
+      <div className="pt-2 border-t border-[var(--vm-border-subtle)] space-y-2">
+        <div className="flex items-center justify-between">
+          <span className="text-[11px] font-semibold text-[var(--vm-text-secondary)]">2×2 Mesh Gradient</span>
+          <button
+            type="button"
+            disabled={!obj}
+            onClick={() => applyMeshPreset(['#38BDF8', '#A855F7', '#10B981', '#F59E0B'])}
+            className="px-2 py-0.5 rounded bg-sky-600/20 border border-sky-500/40 text-sky-300 text-[10px] disabled:opacity-40"
+          >
+            Create Mesh
+          </button>
+        </div>
+        {obj?.fill.type === 'mesh' && obj.fill.mesh && (
+          <div className="grid grid-cols-2 gap-1.5">
+            {obj.fill.mesh.nodes.map((node, idx) => (
+              <label
+                key={node.id}
+                className="flex items-center justify-between px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)]"
+              >
+                <span className="text-[10px] text-[var(--vm-text-muted)]">Node {idx + 1}</span>
+                <input
+                  type="color"
+                  value={normalizeHex(node.color)}
+                  onChange={(e) => {
+                    const col = e.target.value;
+                    onUpdateSelected((o) => {
+                      if (!o.fill.mesh) return {};
+                      const nodes = o.fill.mesh.nodes.map((n, nIdx) => (nIdx === idx ? { ...n, color: col } : n));
+                      return { fill: { ...o.fill, mesh: { ...o.fill.mesh, nodes } } };
+                    }, 'Mesh Node Color');
+                  }}
+                  className="w-6 h-5 rounded border border-[var(--vm-border)] bg-transparent cursor-pointer"
+                />
+              </label>
+            ))}
+          </div>
+        )}
       </div>
 
       {activeGrad && (

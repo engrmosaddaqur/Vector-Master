@@ -386,6 +386,42 @@ export function useVectorEditor() {
     setStatusMessage(`Opened "${snap.name}"`);
   }, []);
 
+  const hydrateTabState = useCallback(
+    (tabState: {
+      doc: VectorDocument;
+      history: HistoryEntry[];
+      historyIndex: number;
+      selectedIds: string[];
+      view: ViewSettings;
+    }) => {
+      const snapDoc = structuredClone(tabState.doc);
+      const snapHist = tabState.history.length
+        ? tabState.history
+        : [
+            {
+              id: nextId('hist'),
+              label: snapDoc.name,
+              timestamp: Date.now(),
+              snapshot: structuredClone(snapDoc),
+            },
+          ];
+      const clampedIdx = Math.max(0, Math.min(snapHist.length - 1, tabState.historyIndex));
+      docRef.current = snapDoc;
+      historyRef.current = snapHist;
+      historyIndexRef.current = clampedIdx;
+      setDoc(snapDoc);
+      setHistory(snapHist);
+      setHistoryIndex(clampedIdx);
+      setSelectedIds(tabState.selectedIds);
+      setSelectedAnchor(null);
+      setSelectedAnchors([]);
+      setView(tabState.view);
+      saveAutosaveRecovery(snapDoc);
+      setStatusMessage(`Switched to "${snapDoc.name}"`);
+    },
+    []
+  );
+
   const addObjects = useCallback(
     (items: VectorObject[], selectNew = true, label = 'Add Object') => {
       if (items.length === 0) return;
@@ -1305,6 +1341,7 @@ export function useVectorEditor() {
       mutateDocSilent,
       pushCurrentSnapshotToHistory,
       replaceDocument,
+      hydrateTabState,
       history,
       historyIndex,
       undo,
@@ -1379,6 +1416,7 @@ export function useVectorEditor() {
       mutateDocSilent,
       pushCurrentSnapshotToHistory,
       replaceDocument,
+      hydrateTabState,
       history,
       historyIndex,
       undo,

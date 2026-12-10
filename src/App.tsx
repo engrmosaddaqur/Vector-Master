@@ -20,7 +20,15 @@ import { ToolsSidebar } from './components/ToolsSidebar';
 import { createDefaultFill, createNewDocument, createVectorObject } from './engine/documentFactory';
 import { nextId, shapeToPathData } from './engine/pathEngine';
 import { DEFAULT_PERSPECTIVE_SETTINGS } from './engine/perspectiveEngine';
-import { PanelId, PerspectiveMode, PolarPreset, ToolId, VectorDocument } from './engine/types';
+import {
+  HistoryEntry,
+  PanelId,
+  PerspectiveMode,
+  PolarPreset,
+  ToolId,
+  VectorDocument,
+  ViewSettings,
+} from './engine/types';
 import { exportDocument } from './export/exportEngine';
 import {
   importDxfToObjects,
@@ -43,6 +51,7 @@ declare global {
       maximize?: () => void;
       close?: () => void;
       saveVmpFile?: (defaultName: string, content: string) => Promise<boolean>;
+      saveExportFile?: (defaultName: string, base64Data: string, mimeType?: string) => Promise<boolean>;
       onOpenFile?: (cb: (content: string, fileName: string) => void) => (() => void) | void;
     };
   }
@@ -51,13 +60,31 @@ declare global {
 interface DocumentTab {
   tabId: string;
   doc: VectorDocument;
+  history: HistoryEntry[];
+  historyIndex: number;
+  selectedIds: string[];
+  view: ViewSettings;
+  isolatedGroupId: string | null;
 }
 
 export default function App() {
   const editor = useVectorEditor();
   const [isMobile, setIsMobile] = useState<boolean>(() => typeof window !== 'undefined' && window.innerWidth < 768);
   const [isHomeView, setIsHomeView] = useState<boolean>(false);
-  const [tabs, setTabs] = useState<DocumentTab[]>(() => [{ tabId: editor.doc.id, doc: editor.doc }]);
+  const [isolatedGroupId, setIsolatedGroupId] = useState<string | null>(null);
+  const [virtualShift, setVirtualShift] = useState<boolean>(false);
+  const [virtualAlt, setVirtualAlt] = useState<boolean>(false);
+  const [tabs, setTabs] = useState<DocumentTab[]>(() => [
+    {
+      tabId: editor.doc.id,
+      doc: editor.doc,
+      history: editor.history,
+      historyIndex: editor.historyIndex,
+      selectedIds: editor.selectedIds,
+      view: editor.view,
+      isolatedGroupId: null,
+    },
+  ]);
   const [activeTabId, setActiveTabId] = useState<string>(editor.doc.id);
 
   const [presetModal, setPresetModal] = useState<{ open: boolean; tab: 'templates' | 'documents' | 'projects' }>({
@@ -75,40 +102,124 @@ export default function App() {
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  // Keep active tab snapshot synchronized with editor.doc edits
+  // Keep active tab snapshot synchronized with editor state (doc, history, selection, view, isolation)
   useEffect(() => {
     setTabs((prev) => {
       const idx = prev.findIndex((t) => t.tabId === activeTabId);
       if (idx === -1) return prev;
       const updated = [...prev];
-      updated[idx] = { ...updated[idx], doc: editor.doc };
+      updated[idx] = {
+        ...updated[idx],
+        doc: editor.doc,
+        history: editor.history,
+        historyIndex: editor.historyIndex,
+        selectedIds: editor.selectedIds,
+        view: editor.view,
+        isolatedGroupId,
+      };
       return updated;
     });
-  }, [activeTabId, editor.doc]);
+  }, [activeTabId, editor.doc, editor.history, editor.historyIndex, editor.selectedIds, editor.view, isolatedGroupId]);
 
-  const { replaceDocument, setStatusMessage } = editor;
+  // Clear isolation mode automatically if the isolated group was deleted or undone
+  useEffect(() => {
+    if (isolatedGroupId && !editor.doc.objects[isolatedGroupId]) {
+      setIsolatedGroupId(null);
+    }
+  }, [editor.doc.objects, isolatedGroupId]);
+
+  const { hydrateTabState, setStatusMessage } = editor;
 
   const openDocumentInTab = useCallback(
     (newDoc: VectorDocument, label?: string) => {
       const existing = tabs.find((t) => t.doc.id === newDoc.id);
       if (existing) {
         setTabs((prev) =>
-          prev.map((t) => (t.tabId === activeTabId ? { ...t, doc: editor.doc } : t))
+          prev.map((t) =>
+            t.tabId === activeTabId
+              ? {
+                  ...t,
+                  doc: editor.doc,
+                  history: editor.history,
+                  historyIndex: editor.historyIndex,
+                  selectedIds: editor.selectedIds,
+                  view: editor.view,
+                  isolatedGroupId,
+                }
+              : t
+          )
         );
         setActiveTabId(existing.tabId);
-        replaceDocument(existing.tabId === activeTabId ? newDoc : existing.doc, label ?? `Open ${newDoc.name}`);
+        const docToLoad = existing.tabId === activeTabId ? newDoc : existing.doc;
+        hydrateTabState({
+          doc: docToLoad,
+          history: existing.history,
+          historyIndex: existing.historyIndex,
+          selectedIds: existing.selectedIds,
+          view: existing.view,
+        });
+        setIsolatedGroupId(existing.isolatedGroupId ?? null);
+        setStatusMessage(label ?? `Opened "${docToLoad.name}"`);
       } else {
         const newTabId = nextId('tab');
+        const initHist: HistoryEntry[] = [
+          {
+            id: nextId('hist'),
+            label: label ?? newDoc.name,
+            timestamp: Date.now(),
+            snapshot: structuredClone(newDoc),
+          },
+        ];
+        const freshView: ViewSettings = { ...editor.view, zoom: 1, panX: 0, panY: 0 };
         setTabs((prev) => [
-          ...prev.map((t) => (t.tabId === activeTabId ? { ...t, doc: editor.doc } : t)),
-          { tabId: newTabId, doc: newDoc },
+          ...prev.map((t) =>
+            t.tabId === activeTabId
+              ? {
+                  ...t,
+                  doc: editor.doc,
+                  history: editor.history,
+                  historyIndex: editor.historyIndex,
+                  selectedIds: editor.selectedIds,
+                  view: editor.view,
+                  isolatedGroupId,
+                }
+              : t
+          ),
+          {
+            tabId: newTabId,
+            doc: newDoc,
+            history: initHist,
+            historyIndex: 0,
+            selectedIds: [],
+            view: freshView,
+            isolatedGroupId: null,
+          },
         ]);
         setActiveTabId(newTabId);
-        replaceDocument(newDoc, label ?? `Open ${newDoc.name}`);
+        hydrateTabState({
+          doc: newDoc,
+          history: initHist,
+          historyIndex: 0,
+          selectedIds: [],
+          view: freshView,
+        });
+        setIsolatedGroupId(null);
+        setStatusMessage(label ?? `Opened "${newDoc.name}"`);
       }
       setIsHomeView(false);
     },
-    [activeTabId, editor.doc, replaceDocument, tabs]
+    [
+      activeTabId,
+      editor.doc,
+      editor.history,
+      editor.historyIndex,
+      editor.selectedIds,
+      editor.view,
+      hydrateTabState,
+      isolatedGroupId,
+      setStatusMessage,
+      tabs,
+    ]
   );
 
   const switchToTab = useCallback(
@@ -120,13 +231,42 @@ export default function App() {
       const target = tabs.find((t) => t.tabId === targetTabId);
       if (!target) return;
       setTabs((prev) =>
-        prev.map((t) => (t.tabId === activeTabId ? { ...t, doc: editor.doc } : t))
+        prev.map((t) =>
+          t.tabId === activeTabId
+            ? {
+                ...t,
+                doc: editor.doc,
+                history: editor.history,
+                historyIndex: editor.historyIndex,
+                selectedIds: editor.selectedIds,
+                view: editor.view,
+                isolatedGroupId,
+              }
+            : t
+        )
       );
       setActiveTabId(targetTabId);
-      replaceDocument(target.doc, `Switch to ${target.doc.name}`);
+      hydrateTabState({
+        doc: target.doc,
+        history: target.history,
+        historyIndex: target.historyIndex,
+        selectedIds: target.selectedIds,
+        view: target.view,
+      });
+      setIsolatedGroupId(target.isolatedGroupId ?? null);
       setIsHomeView(false);
     },
-    [activeTabId, editor.doc, replaceDocument, tabs]
+    [
+      activeTabId,
+      editor.doc,
+      editor.history,
+      editor.historyIndex,
+      editor.selectedIds,
+      editor.view,
+      hydrateTabState,
+      isolatedGroupId,
+      tabs,
+    ]
   );
 
   const closeTab = useCallback(
@@ -134,6 +274,7 @@ export default function App() {
       const remaining = tabs.filter((t) => t.tabId !== targetTabId);
       if (remaining.length === 0) {
         setTabs([]);
+        setIsolatedGroupId(null);
         setIsHomeView(true);
         return;
       }
@@ -141,10 +282,17 @@ export default function App() {
       if (targetTabId === activeTabId) {
         const nextTab = remaining[remaining.length - 1];
         setActiveTabId(nextTab.tabId);
-        replaceDocument(nextTab.doc, `Switch to ${nextTab.doc.name}`);
+        hydrateTabState({
+          doc: nextTab.doc,
+          history: nextTab.history,
+          historyIndex: nextTab.historyIndex,
+          selectedIds: nextTab.selectedIds,
+          view: nextTab.view,
+        });
+        setIsolatedGroupId(nextTab.isolatedGroupId ?? null);
       }
     },
-    [activeTabId, replaceDocument, tabs]
+    [activeTabId, hydrateTabState, tabs]
   );
 
   // Listen for Windows Explorer .vmp file open via Electron IPC if present
@@ -166,8 +314,14 @@ export default function App() {
     if (editor.selectedObjects.length > 0) {
       editor.updateSelectedObjects(
         (o) => ({
-          fill: { type: o.stroke.type, color: o.stroke.color },
-          stroke: { ...o.stroke, type: o.fill.type, color: o.fill.color, width: Math.max(1, o.stroke.width) },
+          fill: { type: o.stroke.type, color: o.stroke.color, gradientId: o.stroke.gradientId },
+          stroke: {
+            ...o.stroke,
+            type: o.fill.type === 'mesh' ? 'solid' : o.fill.type,
+            color: o.fill.color,
+            gradientId: o.fill.type === 'gradient' ? o.fill.gradientId : undefined,
+            width: Math.max(1, o.stroke.width),
+          },
         }),
         'Swap Fill & Stroke'
       );
@@ -882,58 +1036,65 @@ export default function App() {
     }
   };
 
+  const importFileObject = useCallback(
+    async (file: File) => {
+      const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
+      const layer = editor.doc.layers.find((l) => l.id === editor.doc.activeLayerId) ?? editor.doc.layers[0];
+
+      try {
+        if (ext === 'vmp') {
+          const parsed = validateVmpProject(await file.text());
+          openDocumentInTab(parsed, `Import ${file.name}`);
+        } else if (ext === 'svg') {
+          const pkg = importSvgPackage(await file.text(), layer.id);
+          if (pkg.objects.length === 0) {
+            editor.setStatusMessage('No vector elements found in SVG.');
+            return;
+          }
+          if (Object.keys(pkg.gradients).length > 0) {
+            editor.commitDoc((draft) => {
+              Object.assign(draft.gradients, pkg.gradients);
+            }, 'Import SVG Gradients');
+          }
+          editor.addObjects(pkg.objects, true, `Import SVG (${pkg.rootIds.length} root item(s))`);
+          if (pkg.rootIds.length > 0) {
+            editor.setSelectedIds(pkg.rootIds);
+          }
+          setIsHomeView(false);
+          editor.setStatusMessage(`Imported ${pkg.objects.length} editable SVG element(s)`);
+        } else if (ext === 'dxf') {
+          const objs = importDxfToObjects(await file.text(), layer.id);
+          editor.addObjects(objs, true, `Import DXF (${objs.length} items)`);
+          setIsHomeView(false);
+        } else if (['png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif'].includes(ext)) {
+          const imgObj = await readImageFileAsVectorObject(file, layer.id);
+          editor.addObjects([imgObj], true, `Import Image: ${file.name}`);
+          setIsHomeView(false);
+        } else if (ext === 'pdf') {
+          editor.setStatusMessage('Extracting editable vector paths from PDF...');
+          const pdfObjs = await importPdfToObjects(await file.arrayBuffer(), layer.id);
+          if (pdfObjs.length === 0) {
+            editor.setStatusMessage('No vector paths detected in this PDF.');
+            return;
+          }
+          editor.addObjects(pdfObjs, true, `Import PDF (${pdfObjs.length} paths)`);
+          setIsHomeView(false);
+          editor.setStatusMessage(`Imported ${pdfObjs.length} editable vector path(s) from PDF`);
+        } else {
+          editor.setStatusMessage(`Unsupported file format: .${ext}`);
+        }
+      } catch (err) {
+        editor.setStatusMessage(err instanceof Error ? err.message : 'Import failed.');
+      }
+    },
+    [editor, openDocumentInTab]
+  );
+
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
-    const layer = editor.doc.layers.find((l) => l.id === editor.doc.activeLayerId) ?? editor.doc.layers[0];
-
-    try {
-      if (ext === 'vmp') {
-        const parsed = validateVmpProject(await file.text());
-        openDocumentInTab(parsed, `Import ${file.name}`);
-      } else if (ext === 'svg') {
-        const pkg = importSvgPackage(await file.text(), layer.id);
-        if (pkg.objects.length === 0) {
-          editor.setStatusMessage('No vector elements found in SVG.');
-          return;
-        }
-        if (Object.keys(pkg.gradients).length > 0) {
-          editor.commitDoc((draft) => {
-            Object.assign(draft.gradients, pkg.gradients);
-          }, 'Import SVG Gradients');
-        }
-        editor.addObjects(pkg.objects, true, `Import SVG (${pkg.rootIds.length} root item(s))`);
-        if (pkg.rootIds.length > 0) {
-          editor.setSelectedIds(pkg.rootIds);
-        }
-        setIsHomeView(false);
-        editor.setStatusMessage(`Imported ${pkg.objects.length} editable SVG element(s)`);
-      } else if (ext === 'dxf') {
-        const objs = importDxfToObjects(await file.text(), layer.id);
-        editor.addObjects(objs, true, `Import DXF (${objs.length} items)`);
-        setIsHomeView(false);
-      } else if (['png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif'].includes(ext)) {
-        const imgObj = await readImageFileAsVectorObject(file, layer.id);
-        editor.addObjects([imgObj], true, `Import Image: ${file.name}`);
-        setIsHomeView(false);
-      } else if (ext === 'pdf') {
-        editor.setStatusMessage('Extracting editable vector paths from PDF...');
-        const pdfObjs = await importPdfToObjects(await file.arrayBuffer(), layer.id);
-        if (pdfObjs.length === 0) {
-          editor.setStatusMessage('No vector paths detected in this PDF.');
-          return;
-        }
-        editor.addObjects(pdfObjs, true, `Import PDF (${pdfObjs.length} paths)`);
-        setIsHomeView(false);
-        editor.setStatusMessage(`Imported ${pdfObjs.length} editable vector path(s) from PDF`);
-      } else {
-        editor.setStatusMessage(`Unsupported file format: .${ext}`);
-      }
-    } catch (err) {
-      editor.setStatusMessage(err instanceof Error ? err.message : 'Import failed.');
-    }
+    await importFileObject(file);
   };
 
   const canvasElement = (
@@ -957,6 +1118,11 @@ export default function App() {
       onAddObjects={editor.addObjects}
       onModifyAnchor={editor.modifyAnchor}
       onApplyPathfinderUnite={(ids) => editor.applyPathfinder('unite', ids)}
+      onApplyPathfinderOp={editor.applyPathfinder}
+      isolatedGroupId={isolatedGroupId}
+      onSetIsolatedGroupId={setIsolatedGroupId}
+      virtualShift={virtualShift}
+      virtualAlt={virtualAlt}
       onDeleteSelected={editor.deleteSelected}
       onCopy={editor.copySelected}
       onCut={editor.cutSelected}
@@ -1071,13 +1237,34 @@ export default function App() {
           onUngroup={editor.ungroupSelected}
           onOpenTemplates={() => setPresetModal({ open: true, tab: 'templates' })}
           view={editor.view}
+          setView={editor.setView}
+          virtualShift={virtualShift}
+          onToggleVirtualShift={() => setVirtualShift((v) => !v)}
+          virtualAlt={virtualAlt}
+          onToggleVirtualAlt={() => setVirtualAlt((v) => !v)}
+          isolatedGroupId={isolatedGroupId}
+          onExitIsolation={() => setIsolatedGroupId(null)}
           onZoomFit={editor.zoomToFit}
           renderPanelContent={renderMobilePanel}
         >
           {canvasElement}
         </MobileWorkspace>
       ) : (
-        <div className="h-screen w-screen flex flex-col bg-[var(--vm-bg-app)] text-[var(--vm-text-primary)] overflow-hidden">
+        <div
+          className="h-screen w-screen flex flex-col bg-[var(--vm-bg-app)] text-[var(--vm-text-primary)] overflow-hidden"
+          onDragOver={(e) => {
+            if (e.dataTransfer?.types?.includes('Files')) {
+              e.preventDefault();
+            }
+          }}
+          onDrop={(e) => {
+            const file = e.dataTransfer?.files?.[0];
+            if (file) {
+              e.preventDefault();
+              void importFileObject(file);
+            }
+          }}
+        >
           {!editor.view.presentationMode && (
             <TitleMenuBar
               doc={editor.doc}
@@ -1238,7 +1425,7 @@ export default function App() {
                             }`}
                           >
                             <span className="truncate max-w-[230px]">
-                              {d.name} @ {isActive ? Math.round(editor.view.zoom * 100) : 100}% ({d.colorMode}/GPU Preview)
+                              {d.name} @ {Math.round((isActive ? editor.view.zoom : tab.view.zoom) * 100)}% ({d.colorMode}/GPU Preview)
                             </span>
                             <button
                               type="button"

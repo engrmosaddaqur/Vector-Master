@@ -1,7 +1,8 @@
 import opentype from 'opentype.js';
-import { computePathBoundingBox, nextId } from './pathEngine';
+import { computePathBoundingBox, nextId, svgDToPathData } from './pathEngine';
 import { AnchorPoint, PathData, VectorObject } from './types';
 
+const fontBufferCache = new Map<string, ArrayBuffer>();
 const fontCache = new Map<string, opentype.Font>();
 
 function resolveBundledFontPath(fontFamily = 'Plus Jakarta Sans', weight: number | string = 400): string {
@@ -19,10 +20,10 @@ function resolveBundledFontPath(fontFamily = 'Plus Jakarta Sans', weight: number
   return isBold ? '/fonts/NotoSans-Bold.ttf' : '/fonts/NotoSans-Regular.ttf';
 }
 
-export async function loadOpentypeFont(fontFamily?: string, weight?: number | string): Promise<opentype.Font> {
+export async function loadFontBuffer(fontFamily?: string, weight?: number | string): Promise<{ urlPath: string; buffer: ArrayBuffer }> {
   const urlPath = resolveBundledFontPath(fontFamily, weight);
-  const cached = fontCache.get(urlPath);
-  if (cached) return cached;
+  const cached = fontBufferCache.get(urlPath);
+  if (cached) return { urlPath, buffer: cached };
 
   let buffer: ArrayBuffer;
   if (typeof window !== 'undefined' && typeof fetch !== 'undefined') {
@@ -30,13 +31,21 @@ export async function loadOpentypeFont(fontFamily?: string, weight?: number | st
     if (!res.ok) throw new Error(`Font asset ${urlPath} unavailable`);
     buffer = await res.arrayBuffer();
   } else {
-    // Node.js test runtime fallback
     const fs = await import('node:fs/promises');
     const path = await import('node:path');
     const diskPath = path.resolve(process.cwd(), 'public', urlPath.replace(/^\//, ''));
     const nodeBuf = await fs.readFile(diskPath);
     buffer = nodeBuf.buffer.slice(nodeBuf.byteOffset, nodeBuf.byteOffset + nodeBuf.byteLength);
   }
+
+  fontBufferCache.set(urlPath, buffer);
+  return { urlPath, buffer };
+}
+
+export async function loadOpentypeFont(fontFamily?: string, weight?: number | string): Promise<opentype.Font> {
+  const { urlPath, buffer } = await loadFontBuffer(fontFamily, weight);
+  const cached = fontCache.get(urlPath);
+  if (cached) return cached;
 
   const font = opentype.parse(buffer);
   fontCache.set(urlPath, font);
@@ -76,7 +85,6 @@ function opentypeCommandsToSubpaths(commands: opentype.PathCommand[]): PathData[
       cx = cmd.x;
       cy = cmd.y;
     } else if (cmd.type === 'Q') {
-      // Elevate quadratic Bezier to exact cubic Bezier
       const prev = currentPoints[currentPoints.length - 1];
       const p0x = prev?.x ?? cx;
       const p0y = prev?.y ?? cy;
@@ -106,9 +114,91 @@ function opentypeCommandsToSubpaths(commands: opentype.PathCommand[]): PathData[
   return subpaths;
 }
 
+function splitHarfBuzzGlyphSvgToSubpaths(
+  svgD: string,
+  originX: number,
+  baselineY: number,
+  scale: number
+): PathData[] {
+  if (!svgD || !svgD.trim()) return [];
+  // HarfBuzz glyphToPath emits closed contours separated by M commands in Y-up font coordinates.
+  const chunks = svgD.split(/(?=[Mm])/).filter((c) => c.trim().length > 0);
+  const subpaths: PathData[] = [];
+
+  for (const chunk of chunks) {
+    const raw = svgDToPathData(chunk);
+    if (raw.points.length < 2) continue;
+    const mapped: AnchorPoint[] = raw.points.map((pt) => ({
+      ...pt,
+      x: originX + pt.x * scale,
+      y: baselineY - pt.y * scale,
+      inHandle: pt.inHandle
+        ? { dx: pt.inHandle.dx * scale, dy: -pt.inHandle.dy * scale }
+        : undefined,
+      outHandle: pt.outHandle
+        ? { dx: pt.outHandle.dx * scale, dy: -pt.outHandle.dy * scale }
+        : undefined,
+    }));
+    subpaths.push({ closed: raw.closed, points: mapped });
+  }
+  return subpaths;
+}
+
+async function shapeLineWithHarfBuzz(
+  buffer: ArrayBuffer,
+  line: string,
+  startX: number,
+  baselineY: number,
+  fontSize: number,
+  letterSpacingPx: number,
+  align: 'left' | 'center' | 'right',
+  boxWidth: number
+): Promise<{ subpaths: PathData[]; glyphCount: number } | null> {
+  const hb = await import('harfbuzzjs');
+  const blob = new hb.Blob(new Uint8Array(buffer));
+  const face = new hb.Face(blob, 0);
+  const upem = face.upem || 1000;
+  const font = new hb.Font(face);
+  font.setScale(upem, upem);
+
+  const hbBuf = new hb.Buffer();
+  hbBuf.addText(line);
+  hbBuf.guessSegmentProperties();
+  hb.shape(font, hbBuf);
+  const shaped = hbBuf.getGlyphInfosAndPositions();
+
+  if (!shaped || shaped.length === 0) return null;
+
+  const scale = fontSize / upem;
+  const totalAdvance =
+    shaped.reduce((sum, g) => sum + (g.xAdvance ?? 0) * scale, 0) +
+    Math.max(0, shaped.length - 1) * letterSpacingPx;
+
+  let cursorX = startX;
+  if (align === 'center') cursorX = startX + (boxWidth - totalAdvance) / 2;
+  else if (align === 'right') cursorX = startX + boxWidth - totalAdvance;
+
+  let cursorY = baselineY;
+  const subpaths: PathData[] = [];
+
+  for (const g of shaped) {
+    const gx = cursorX + (g.xOffset ?? 0) * scale;
+    const gy = cursorY - (g.yOffset ?? 0) * scale;
+    const d = font.glyphToPath(g.codepoint);
+    if (d) {
+      subpaths.push(...splitHarfBuzzGlyphSvgToSubpaths(d, gx, gy, scale));
+    }
+    cursorX += (g.xAdvance ?? 0) * scale + letterSpacingPx;
+    cursorY -= (g.yAdvance ?? 0) * scale;
+  }
+
+  return { subpaths, glyphCount: shaped.length };
+}
+
 /**
- * Convert a VectorObject text element into real cubic Bezier glyph outlines
- * (preserving multi-contour letter holes like O, A, B, ক, etc. via compoundPaths).
+ * Converts a VectorObject text element into cubic Bezier glyph outlines.
+ * Uses HarfBuzz WASM OpenType GSUB/GPOS shaping (accurate Bangla conjuncts & vowel marks)
+ * and automatically falls back to opentype.js if WASM is unavailable.
  */
 export async function convertTextObjectToGlyphOutlines(obj: VectorObject): Promise<{
   x: number;
@@ -117,27 +207,63 @@ export async function convertTextObjectToGlyphOutlines(obj: VectorObject): Promi
   height: number;
   pathData: PathData;
   compoundPaths: PathData[];
+  shaper: 'harfbuzz' | 'opentype';
+  shapedGlyphCount: number;
 }> {
-  const font = await loadOpentypeFont(obj.fontFamily, obj.fontWeight);
+  const { buffer } = await loadFontBuffer(obj.fontFamily, obj.fontWeight);
   const text = obj.text || 'TEXT';
   const fontSize = obj.fontSize ?? 24;
   const lineHeight = fontSize * (obj.lineHeight ?? 1.3);
   const lines = text.split('\n');
+  const align = obj.textAlign ?? 'left';
+  const tracking = obj.letterSpacing ?? 0;
 
-  const allSubpaths: PathData[] = [];
+  let allSubpaths: PathData[] = [];
+  let shaper: 'harfbuzz' | 'opentype' = 'harfbuzz';
+  let shapedGlyphCount = 0;
 
-  lines.forEach((line, lineIdx) => {
-    const baselineY = obj.y + fontSize + lineIdx * lineHeight;
-    let startX = obj.x;
-    const rawAdvance = font.getAdvanceWidth(line, fontSize);
-    if (obj.textAlign === 'center') startX = obj.x + (obj.width - rawAdvance) / 2;
-    else if (obj.textAlign === 'right') startX = obj.x + obj.width - rawAdvance;
+  try {
+    for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
+      const line = lines[lineIdx];
+      if (!line.trim()) continue;
+      const baselineY = obj.y + fontSize + lineIdx * lineHeight;
+      const res = await shapeLineWithHarfBuzz(
+        buffer,
+        line,
+        obj.x,
+        baselineY,
+        fontSize,
+        tracking,
+        align,
+        obj.width
+      );
+      if (res) {
+        allSubpaths.push(...res.subpaths);
+        shapedGlyphCount += res.glyphCount;
+      }
+    }
+  } catch {
+    allSubpaths = [];
+  }
 
-    const glyphPath = font.getPath(line, startX, baselineY, fontSize, {
-      letterSpacing: (obj.letterSpacing ?? 0) / Math.max(1, fontSize),
+  if (allSubpaths.length === 0) {
+    shaper = 'opentype';
+    const font = await loadOpentypeFont(obj.fontFamily, obj.fontWeight);
+    lines.forEach((line, lineIdx) => {
+      const baselineY = obj.y + fontSize + lineIdx * lineHeight;
+      let startX = obj.x;
+      const rawAdvance = font.getAdvanceWidth(line, fontSize);
+      if (align === 'center') startX = obj.x + (obj.width - rawAdvance) / 2;
+      else if (align === 'right') startX = obj.x + obj.width - rawAdvance;
+
+      const glyphPath = font.getPath(line, startX, baselineY, fontSize, {
+        letterSpacing: tracking / Math.max(1, fontSize),
+      });
+      const sub = opentypeCommandsToSubpaths(glyphPath.commands);
+      allSubpaths.push(...sub);
+      shapedGlyphCount += line.length;
     });
-    allSubpaths.push(...opentypeCommandsToSubpaths(glyphPath.commands));
-  });
+  }
 
   if (allSubpaths.length === 0) {
     throw new Error('No glyph outlines generated for text.');
@@ -162,5 +288,7 @@ export async function convertTextObjectToGlyphOutlines(obj: VectorObject): Promi
     height: bbox.height,
     pathData: normalizedSubpaths[0],
     compoundPaths: normalizedSubpaths,
+    shaper,
+    shapedGlyphCount,
   };
 }

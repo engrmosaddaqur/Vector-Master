@@ -36,6 +36,7 @@ function createWindow(initialFilePath) {
   mainWindow.webContents.on('did-finish-load', () => {
     if (initialFilePath && fs.existsSync(initialFilePath)) {
       try {
+        app.addRecentDocument(initialFilePath);
         const content = fs.readFileSync(initialFilePath, 'utf-8');
         mainWindow?.webContents.send('vm:open-file', content, path.basename(initialFilePath));
       } catch (err) {
@@ -63,10 +64,44 @@ ipcMain.handle('vm:save-vmp', async (_event, defaultName, content) => {
   if (canceled || !filePath) return false;
   try {
     fs.writeFileSync(filePath, content, 'utf-8');
+    app.addRecentDocument(filePath);
     return true;
   } catch (err) {
     console.error('Failed to write .vmp file:', err);
     return false;
+  }
+});
+
+ipcMain.handle('vm:save-export', async (_event, defaultName, base64Data) => {
+  if (!mainWindow || typeof base64Data !== 'string') return false;
+  const safeName = typeof defaultName === 'string' && defaultName ? defaultName : 'export.svg';
+  const ext = path.extname(safeName).replace('.', '').toLowerCase() || 'svg';
+  const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
+    title: 'Export Design',
+    defaultPath: safeName,
+    filters: [{ name: `${ext.toUpperCase()} File`, extensions: [ext] }],
+  });
+  if (canceled || !filePath) return false;
+  try {
+    const buffer = Buffer.from(base64Data, 'base64');
+    fs.writeFileSync(filePath, buffer);
+    return true;
+  } catch (err) {
+    console.error('Failed to write export file:', err);
+    return false;
+  }
+});
+
+app.on('open-file', (event, filePath) => {
+  event.preventDefault();
+  if (mainWindow && fs.existsSync(filePath)) {
+    try {
+      app.addRecentDocument(filePath);
+      const content = fs.readFileSync(filePath, 'utf-8');
+      mainWindow.webContents.send('vm:open-file', content, path.basename(filePath));
+    } catch (err) {
+      console.error('Failed to open file:', err);
+    }
   }
 });
 

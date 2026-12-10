@@ -37,6 +37,13 @@ interface MobileWorkspaceProps {
   onUngroup: () => void;
   onOpenTemplates: () => void;
   view: ViewSettings;
+  setView?: React.Dispatch<React.SetStateAction<ViewSettings>>;
+  virtualShift?: boolean;
+  onToggleVirtualShift?: () => void;
+  virtualAlt?: boolean;
+  onToggleVirtualAlt?: () => void;
+  isolatedGroupId?: string | null;
+  onExitIsolation?: () => void;
   onZoomFit: () => void;
   renderPanelContent: (pid: PanelId) => React.ReactNode;
   children: React.ReactNode; // The VectorCanvas
@@ -59,6 +66,13 @@ export const MobileWorkspace: React.FC<MobileWorkspaceProps> = ({
   onUngroup,
   onOpenTemplates,
   view,
+  setView,
+  virtualShift = false,
+  onToggleVirtualShift,
+  virtualAlt = false,
+  onToggleVirtualAlt,
+  isolatedGroupId = null,
+  onExitIsolation,
   onZoomFit,
   renderPanelContent,
   children,
@@ -74,12 +88,22 @@ export const MobileWorkspace: React.FC<MobileWorkspaceProps> = ({
       'rounded-rect',
       'ellipse',
       'star',
+      'preset-shape',
+      'corner-radius',
+      'smooth',
+      'shape-builder',
+      'width',
       'pencil',
       'paintbrush',
       'eraser',
       'text',
       'eyedropper',
       'gradient',
+      'mesh',
+      'repeat-grid',
+      'perspective-grid',
+      'measure',
+      'callout',
       'hand',
       'zoom',
     ].includes(t.id)
@@ -151,14 +175,83 @@ export const MobileWorkspace: React.FC<MobileWorkspaceProps> = ({
       <main className="relative flex-1 min-h-0 overflow-hidden">
         {children}
 
-        {/* Floating Quick Zoom Badge */}
-        <button
-          type="button"
-          onClick={onZoomFit}
-          className="absolute top-3 right-3 z-20 px-2.5 py-1.5 rounded-lg bg-[var(--vm-bg-panel)]/90 backdrop-blur border border-[var(--vm-border)] text-[11px] font-mono-tabular shadow"
-        >
-          {Math.round(view.zoom * 100)}% · Fit
-        </button>
+        {/* Floating Quick Zoom + CAD Toggles */}
+        <div className="absolute top-3 right-3 z-20 flex items-center gap-1">
+          {setView && (
+            <>
+              <button
+                type="button"
+                onClick={() => setView((v) => ({ ...v, showGrid: !v.showGrid, snapToGrid: !v.showGrid }))}
+                className={`min-h-[34px] px-2 py-1 rounded-lg border text-[10px] font-mono-tabular shadow backdrop-blur ${
+                  view.showGrid
+                    ? 'bg-sky-600/90 border-sky-400 text-white'
+                    : 'bg-[var(--vm-bg-panel)]/90 border-[var(--vm-border)] text-[var(--vm-text-secondary)]'
+                }`}
+              >
+                Grid
+              </button>
+              <button
+                type="button"
+                onClick={() => setView((v) => ({ ...v, snapToPoint: !v.snapToPoint, snapToObject: !v.snapToPoint }))}
+                className={`min-h-[34px] px-2 py-1 rounded-lg border text-[10px] font-mono-tabular shadow backdrop-blur ${
+                  view.snapToPoint
+                    ? 'bg-emerald-600/90 border-emerald-400 text-white'
+                    : 'bg-[var(--vm-bg-panel)]/90 border-[var(--vm-border)] text-[var(--vm-text-secondary)]'
+                }`}
+              >
+                Snap
+              </button>
+            </>
+          )}
+          <button
+            type="button"
+            onClick={onZoomFit}
+            className="min-h-[34px] px-2.5 py-1 rounded-lg bg-[var(--vm-bg-panel)]/90 backdrop-blur border border-[var(--vm-border)] text-[11px] font-mono-tabular shadow"
+          >
+            {Math.round(view.zoom * 100)}% · Fit
+          </button>
+        </div>
+
+        {/* Virtual Modifier Hold Keys (Shift / Alt) + Isolation Exit for Stylus/Touch Parity */}
+        <div className="absolute right-3 bottom-16 z-20 flex flex-col gap-1.5">
+          {isolatedGroupId && onExitIsolation && (
+            <button
+              type="button"
+              onClick={onExitIsolation}
+              className="min-w-[44px] min-h-[36px] px-2 rounded-lg bg-amber-600 text-white border border-amber-400 text-[10px] font-semibold shadow-lg"
+            >
+              Exit Group
+            </button>
+          )}
+          {onToggleVirtualShift && (
+            <button
+              type="button"
+              onClick={onToggleVirtualShift}
+              aria-pressed={virtualShift}
+              className={`min-w-[44px] min-h-[44px] px-2 rounded-xl border text-[11px] font-semibold shadow-lg backdrop-blur ${
+                virtualShift
+                  ? 'bg-sky-600 border-sky-400 text-white'
+                  : 'bg-[var(--vm-bg-panel)]/90 border-[var(--vm-border)] text-[var(--vm-text-secondary)]'
+              }`}
+            >
+              Shift
+            </button>
+          )}
+          {onToggleVirtualAlt && (
+            <button
+              type="button"
+              onClick={onToggleVirtualAlt}
+              aria-pressed={virtualAlt}
+              className={`min-w-[44px] min-h-[44px] px-2 rounded-xl border text-[11px] font-semibold shadow-lg backdrop-blur ${
+                virtualAlt
+                  ? 'bg-rose-600 border-rose-400 text-white'
+                  : 'bg-[var(--vm-bg-panel)]/90 border-[var(--vm-border)] text-[var(--vm-text-secondary)]'
+              }`}
+            >
+              Alt
+            </button>
+          )}
+        </div>
 
         {/* Quick Touch Selection Action Bar */}
         {selectedObjects.length > 0 && (

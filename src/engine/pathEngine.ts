@@ -1,4 +1,4 @@
-import { AnchorPoint, PathData, Point2D, VectorObject } from './types';
+import { AnchorPoint, PathData, Point2D, VectorObject, WidthProfileNode } from './types';
 
 let uidCounter = 1;
 export function nextId(prefix = 'pt'): string {
@@ -877,3 +877,107 @@ export function applyCustomHandleToAnchor(
   pt.pointType = symmetric ? 'symmetric' : 'smooth';
   return next;
 }
+
+export const WIDTH_PROFILE_PRESETS: Array<{ id: string; name: string; profile: WidthProfileNode[] }> = [
+  { id: 'uniform', name: 'Uniform', profile: [] },
+  {
+    id: 'taper-both',
+    name: 'Classic Taper',
+    profile: [
+      { t: 0, scale: 0.15 },
+      { t: 0.5, scale: 1.5 },
+      { t: 1, scale: 0.15 },
+    ],
+  },
+  {
+    id: 'brush-flare',
+    name: 'Brush Flare',
+    profile: [
+      { t: 0, scale: 1.45 },
+      { t: 0.35, scale: 0.9 },
+      { t: 1, scale: 0.12 },
+    ],
+  },
+  {
+    id: 'double-bulge',
+    name: 'Ribbon Wave',
+    profile: [
+      { t: 0, scale: 0.2 },
+      { t: 0.25, scale: 1.55 },
+      { t: 0.5, scale: 0.45 },
+      { t: 0.75, scale: 1.55 },
+      { t: 1, scale: 0.2 },
+    ],
+  },
+];
+
+export function interpolateWidthProfileScale(profile: WidthProfileNode[] | undefined, t: number): number {
+  if (!profile || profile.length === 0) return 1;
+  const sorted = [...profile].sort((a, b) => a.t - b.t);
+  if (t <= sorted[0].t) return sorted[0].scale;
+  if (t >= sorted[sorted.length - 1].t) return sorted[sorted.length - 1].scale;
+  for (let i = 0; i < sorted.length - 1; i++) {
+    const a = sorted[i];
+    const b = sorted[i + 1];
+    if (t >= a.t && t <= b.t) {
+      const span = Math.max(1e-5, b.t - a.t);
+      const u = (t - a.t) / span;
+      // Smoothstep easing for organic calligraphic stroke transitions
+      const smooth = u * u * (3 - 2 * u);
+      return a.scale + (b.scale - a.scale) * smooth;
+    }
+  }
+  return 1;
+}
+
+/**
+ * Expands a path + base strokeWidth + WidthProfileNode[] into a closed polygon
+ * PathData contour representing the variable-width stroke outline.
+ */
+export function buildVariableWidthOutlinePathData(
+  pathData: PathData,
+  baseWidth: number,
+  profile: WidthProfileNode[]
+): PathData | null {
+  const pts = samplePathToPolyline(pathData, 18);
+  if (pts.length < 2 || baseWidth <= 0 || !profile || profile.length === 0) return null;
+
+  const cumulative: number[] = [0];
+  let totalLen = 0;
+  for (let i = 1; i < pts.length; i++) {
+    totalLen += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+    cumulative.push(totalLen);
+  }
+  if (totalLen < 1e-4) return null;
+
+  const leftSide: Point2D[] = [];
+  const rightSide: Point2D[] = [];
+
+  for (let i = 0; i < pts.length; i++) {
+    const prev = pts[Math.max(0, i - 1)];
+    const next = pts[Math.min(pts.length - 1, i + 1)];
+    const tx = next.x - prev.x;
+    const ty = next.y - prev.y;
+    const tLen = Math.hypot(tx, ty) || 1;
+    const nx = -ty / tLen;
+    const ny = tx / tLen;
+
+    const u = cumulative[i] / totalLen;
+    const halfW = Math.max(0.25, (baseWidth * interpolateWidthProfileScale(profile, u)) / 2);
+
+    leftSide.push({ x: pts[i].x + nx * halfW, y: pts[i].y + ny * halfW });
+    rightSide.push({ x: pts[i].x - nx * halfW, y: pts[i].y - ny * halfW });
+  }
+
+  const ring = [...leftSide, ...rightSide.reverse()];
+  return {
+    closed: true,
+    points: ring.map((p) => ({
+      id: nextId(),
+      x: Number(p.x.toFixed(2)),
+      y: Number(p.y.toFixed(2)),
+      pointType: 'corner',
+    })),
+  };
+}
+

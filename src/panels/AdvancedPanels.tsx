@@ -1,10 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Download, Plus, Trash2 } from 'lucide-react';
 import { normalizeHex } from '../engine/colorEngine';
 import { createDefaultFill, createDefaultStroke, createVectorObject } from '../engine/documentFactory';
 import { nextId, normalizePathToOrigin, svgDToPathData } from '../engine/pathEngine';
 import { Artboard, HistoryEntry, VectorDocument, VectorObject } from '../engine/types';
-import { ExportOptions, exportDocument } from '../export/exportEngine';
+import { ExportOptions, PrintMarksOptions, exportDocument, runPrintPreflight } from '../export/exportEngine';
 import {
   AVAILABLE_FONTS,
   COLOR_PALETTE_PRESETS,
@@ -823,6 +823,13 @@ export const ExportPanel: React.FC<{
     backgroundColor: '#FFFFFF',
     quality: 0.92,
     filename: toSlug(doc.name),
+    printMarks: {
+      cropMarks: false,
+      bleedBox: false,
+      registrationMarks: false,
+      colorBars: false,
+      outlineTextForPrint: false,
+    },
   });
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
@@ -830,6 +837,18 @@ export const ExportPanel: React.FC<{
   useEffect(() => {
     setOpts((prev) => ({ ...prev, filename: toSlug(doc.name) }));
   }, [doc.id, doc.name]);
+
+  const updatePrintMark = (key: keyof PrintMarksOptions, val: boolean) => {
+    setOpts((o) => ({
+      ...o,
+      printMarks: { ...(o.printMarks ?? {}), [key]: val },
+    }));
+  };
+
+  const preflightIssues = useMemo(
+    () => runPrintPreflight(doc, selectedIds, opts.scope === 'selection'),
+    [doc, selectedIds, opts.scope]
+  );
 
   const runExport = async () => {
     setExporting(true);
@@ -945,6 +964,72 @@ export const ExportPanel: React.FC<{
           <span>Transparent BG</span>
         </label>
       </div>
+
+      {(opts.format === 'pdf' || opts.format === 'svg') && (
+        <div className="p-2 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] space-y-1.5">
+          <div className="text-[11px] font-semibold text-[var(--vm-text-secondary)]">Print Production Marks</div>
+          <div className="grid grid-cols-2 gap-1 text-[11px]">
+            <label className="flex items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={Boolean(opts.printMarks?.cropMarks)}
+                onChange={(e) => updatePrintMark('cropMarks', e.target.checked)}
+              />
+              <span>Crop Marks</span>
+            </label>
+            <label className="flex items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={Boolean(opts.printMarks?.bleedBox)}
+                onChange={(e) => updatePrintMark('bleedBox', e.target.checked)}
+              />
+              <span>Bleed Box</span>
+            </label>
+            <label className="flex items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={Boolean(opts.printMarks?.registrationMarks)}
+                onChange={(e) => updatePrintMark('registrationMarks', e.target.checked)}
+              />
+              <span>Reg Targets</span>
+            </label>
+            <label className="flex items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={Boolean(opts.printMarks?.colorBars)}
+                onChange={(e) => updatePrintMark('colorBars', e.target.checked)}
+              />
+              <span>CMYK Bars</span>
+            </label>
+          </div>
+          <label className="flex items-center gap-1.5 pt-1 border-t border-[var(--vm-border-subtle)] text-[11px]">
+            <input
+              type="checkbox"
+              checked={Boolean(opts.printMarks?.outlineTextForPrint)}
+              onChange={(e) => updatePrintMark('outlineTextForPrint', e.target.checked)}
+            />
+            <span>Outline Text for Print (Press-Safe)</span>
+          </label>
+        </div>
+      )}
+
+      {preflightIssues.length > 0 && (
+        <div className="p-2 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] space-y-1">
+          <div className="text-[10px] font-semibold uppercase tracking-wide text-[var(--vm-text-muted)]">
+            Print Preflight ({preflightIssues.length})
+          </div>
+          {preflightIssues.map((issue) => (
+            <div
+              key={issue.id}
+              className={`text-[10px] leading-snug ${
+                issue.severity === 'warning' ? 'text-amber-300' : 'text-[var(--vm-text-secondary)]'
+              }`}
+            >
+              • {issue.message}
+            </div>
+          ))}
+        </div>
+      )}
 
       <button
         type="button"

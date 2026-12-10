@@ -118,13 +118,35 @@ export interface GradientDef {
   stops: GradientStop[];
 }
 
+export interface MeshGradientNode {
+  id: string;
+  row: number;
+  col: number;
+  xRatio: number; // 0..1 within object bounds
+  yRatio: number; // 0..1 within object bounds
+  color: string;
+  opacity?: number;
+}
+
+export interface MeshGradientDef {
+  rows: number;
+  cols: number;
+  nodes: MeshGradientNode[];
+}
+
 export interface PaintStyle {
-  type: 'none' | 'solid' | 'gradient';
+  type: 'none' | 'solid' | 'gradient' | 'mesh';
   color: string;
   gradientId?: string;
+  mesh?: MeshGradientDef;
 }
 
 export type ArrowHeadType = 'none' | 'arrow' | 'circle' | 'diamond';
+
+export interface WidthProfileNode {
+  t: number; // 0..1 normalized position along path
+  scale: number; // multiplier around stroke.width (0.1..4)
+}
 
 export interface StrokeStyle {
   type: 'none' | 'solid' | 'gradient';
@@ -137,6 +159,7 @@ export interface StrokeStyle {
   miterLimit: number;
   startArrow: ArrowHeadType;
   endArrow: ArrowHeadType;
+  widthProfile?: WidthProfileNode[];
 }
 
 export interface ObjectEffects {

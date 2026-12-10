@@ -23,11 +23,14 @@ import {
   unitToPx,
 } from '../src/engine/documentFactory';
 import { convertTextObjectToGlyphOutlines } from '../src/engine/fontOutlineEngine';
+import { traceBitmapToVectorPaths } from '../src/engine/imageTraceEngine';
 import {
+  WIDTH_PROFILE_PRESETS,
   addAnchorAtSegment,
   applyCornerRadiusToPath,
   applyCustomHandleToAnchor,
   applySmoothToAnchor,
+  buildVariableWidthOutlinePathData,
   computeAnchorCornerInfo,
   deleteAnchorAt,
   findClosestSegmentOnPath,
@@ -45,6 +48,7 @@ import {
   snapPointToPerspectivePlane,
 } from '../src/engine/perspectiveEngine';
 import { runPathfinderOperation } from '../src/engine/booleanOps';
+import { computeDynamicSmartGuides } from '../src/engine/smartGuides';
 import {
   buildSnapGeometryIndex,
   computePolarSnap,
@@ -53,11 +57,13 @@ import {
   segmentIntersection,
   snapPointToGrid,
 } from '../src/engine/snapEngine';
+import { buildSpatialIndexFromBounds } from '../src/engine/spatialIndex';
 import { ViewSettings } from '../src/engine/types';
 import {
   buildNativePdfBytes,
   canExportNativePdfVectors,
   renderDocumentThumbnailSvg,
+  runPrintPreflight,
   serializeArtboardToSvg,
   serializeDocumentToDxf,
 } from '../src/export/exportEngine';
@@ -632,6 +638,192 @@ test('Expanded Preset Shape Library & Studio Design Presets', () => {
   assert.ok(SMOOTH_TENSION_PRESETS.length >= 4);
   assert.ok(GRADIENT_PRESETS.length >= 10);
   assert.ok(EXPORT_PRESETS.length >= 5);
+});
+
+test('SpatialQuadtree O(log N) Hit-Testing & Range Queries', () => {
+  const entries = [];
+  for (let row = 0; row < 8; row++) {
+    for (let col = 0; col < 8; col++) {
+      entries.push({
+        id: `cell_${row}_${col}`,
+        bounds: { x: col * 100, y: row * 100, width: 60, height: 60 },
+      });
+    }
+  }
+  const tree = buildSpatialIndexFromBounds(entries);
+  const ptHits = tree.queryPoint(325, 425, 4);
+  assert.equal(ptHits.length, 1);
+  assert.equal(ptHits[0].id, 'cell_4_3');
+
+  const rectHits = tree.queryRect({ x: 95, y: 95, width: 170, height: 170 });
+  const ids = new Set(rectHits.map((h) => h.id));
+  assert.ok(ids.has('cell_1_1') && ids.has('cell_1_2') && ids.has('cell_2_1') && ids.has('cell_2_2'));
+  assert.equal(ids.has('cell_7_7'), false);
+});
+
+test('Dynamic Smart Guides (Alignment + Equal-Spacing Gap Indicators)', () => {
+  const doc = createNewDocument({ name: 'Smart Guides', width: 1000, height: 800, starterContent: false });
+  const lyr = doc.layers[0].id;
+  const b1 = createVectorObject('rect', lyr, { x: 100, y: 200, width: 80, height: 60 });
+  const b2 = createVectorObject('rect', lyr, { x: 220, y: 200, width: 80, height: 60 });
+  const moving = createVectorObject('rect', lyr, { x: 342, y: 202, width: 80, height: 60 });
+  doc.objects[b1.id] = b1;
+  doc.objects[b2.id] = b2;
+  doc.objects[moving.id] = moving;
+  doc.layers[0].objectIds.push(b1.id, b2.id, moving.id);
+
+  const res = computeDynamicSmartGuides(
+    { x: moving.x, y: moving.y, width: moving.width, height: moving.height },
+    doc,
+    doc.artboards[0],
+    [moving.id],
+    6
+  );
+
+  // Aligns top Y to 200 and snaps horizontal gap to 40px -> x = 340
+  assert.equal(res.snappedY, 200);
+  assert.equal(res.snappedX, 340);
+  assert.ok(res.guides.some((g) => g.axis === 'y' && g.position === 200));
+  assert.ok(res.spacing.some((s) => s.axis === 'x' && s.gap === 40));
+});
+
+test('Raster-to-Vector Image Trace (BW Logo, Line Art, Multi-Color)', () => {
+  const w = 32;
+  const h = 32;
+  const rgba = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const idx = (y * w + x) * 4;
+      const inLeftRed = x >= 3 && x <= 12 && y >= 5 && y <= 24;
+      const inRightBlue = x >= 18 && x <= 28 && y >= 6 && y <= 25;
+      if (inLeftRed) {
+        rgba[idx] = 220;
+        rgba[idx + 1] = 38;
+        rgba[idx + 2] = 38;
+        rgba[idx + 3] = 255;
+      } else if (inRightBlue) {
+        rgba[idx] = 14;
+        rgba[idx + 1] = 116;
+        rgba[idx + 2] = 230;
+        rgba[idx + 3] = 255;
+      } else {
+        rgba[idx] = 255;
+        rgba[idx + 1] = 255;
+        rgba[idx + 2] = 255;
+        rgba[idx + 3] = 255;
+      }
+    }
+  }
+
+  const bwRes = traceBitmapToVectorPaths({ width: w, height: h, data: rgba }, 10, 20, 160, 160, 'lyr_1', {
+    mode: 'bw-logo',
+  });
+  assert.equal(bwRes.length, 1);
+  assert.equal(bwRes[0].isCompoundPath, true);
+  assert.ok((bwRes[0].compoundPaths?.length ?? 0) >= 2);
+
+  const lineRes = traceBitmapToVectorPaths({ width: w, height: h, data: rgba }, 0, 0, 160, 160, 'lyr_1', {
+    mode: 'line-art',
+  });
+  assert.equal(lineRes.length, 1);
+  assert.equal(lineRes[0].fill.type, 'none');
+  assert.equal(lineRes[0].stroke.type, 'solid');
+
+  const colorRes = traceBitmapToVectorPaths({ width: w, height: h, data: rgba }, 0, 0, 160, 160, 'lyr_1', {
+    mode: 'color-6',
+    colorCount: 2,
+  });
+  assert.ok(colorRes.length >= 2, 'Expected distinct color vector paths for red and blue regions');
+});
+
+test('Variable Width Stroke Profiles & Ribbon Outline Expansion', () => {
+  const taper = WIDTH_PROFILE_PRESETS.find((p) => p.id === 'taper-both');
+  assert.ok(taper && taper.profile.length >= 3);
+  const pd = svgDToPathData('M 0 50 C 40 0, 120 100, 180 50');
+  const outline = buildVariableWidthOutlinePathData(pd, 16, taper!.profile);
+  assert.ok(outline && outline.closed && outline.points.length >= 20);
+});
+
+test('HarfBuzz WASM OpenType Bangla Conjunct Shaping', async () => {
+  const rawString = 'বাংলা যুক্তবর্ণ';
+  const bnConjunct = createVectorObject('text', 'l1', {
+    x: 20,
+    y: 40,
+    width: 400,
+    height: 80,
+    text: rawString,
+    fontFamily: 'Noto Sans Bengali',
+    fontSize: 48,
+    fontWeight: 400,
+  });
+  const outlined = await convertTextObjectToGlyphOutlines(bnConjunct);
+  assert.equal(outlined.shaper, 'harfbuzz', 'HarfBuzz WASM should shape Noto Sans Bengali');
+  assert.ok(
+    outlined.shapedGlyphCount < Array.from(rawString).length,
+    'OpenType GSUB conjunct/ligature shaping should combine virama sequences into fewer glyphs'
+  );
+  assert.ok(outlined.compoundPaths.length >= 5);
+});
+
+test('Mesh Gradient Fills, Print Preflight & Crop/Bleed/Registration Export (SVG & PDF)', () => {
+  const doc = createNewDocument({ name: 'Press Job', width: 600, height: 400, starterContent: false });
+  doc.bleed = 12;
+  const layerId = doc.layers[0].id;
+
+  const meshBox = createVectorObject('rect', layerId, {
+    x: 40,
+    y: 40,
+    width: 240,
+    height: 180,
+    fill: {
+      type: 'mesh',
+      color: '#38BDF8',
+      mesh: {
+        rows: 2,
+        cols: 2,
+        nodes: [
+          { id: 'mn_00', row: 0, col: 0, xRatio: 0, yRatio: 0, color: '#38BDF8' },
+          { id: 'mn_01', row: 0, col: 1, xRatio: 1, yRatio: 0, color: '#818CF8' },
+          { id: 'mn_10', row: 1, col: 0, xRatio: 0, yRatio: 1, color: '#EC4899' },
+          { id: 'mn_11', row: 1, col: 1, xRatio: 1, yRatio: 1, color: '#F59E0B' },
+        ],
+      },
+    },
+    stroke: {
+      ...createDefaultStroke({ color: '#0F172A', width: 0.25 }),
+    },
+  });
+  const liveTxt = createVectorObject('text', layerId, {
+    x: 60,
+    y: 260,
+    width: 200,
+    height: 40,
+    text: 'Proof Text',
+  });
+  doc.objects[meshBox.id] = meshBox;
+  doc.objects[liveTxt.id] = liveTxt;
+  doc.layers[0].objectIds.push(meshBox.id, liveTxt.id);
+
+  const preflight = runPrintPreflight(doc, [], false);
+  assert.ok(preflight.some((i) => i.id === 'pf_live_text'));
+  assert.ok(preflight.some((i) => i.id === 'pf_hairline'));
+  assert.ok(preflight.some((i) => i.id === 'pf_color_mode'));
+
+  const printMarks = { cropMarks: true, bleedBox: true, registrationMarks: true, colorBars: true };
+  const svgPrint = serializeArtboardToSvg(doc, doc.artboards[0], [], false, undefined, printMarks);
+  assert.ok(svgPrint.includes(`id="mesh_pat_${meshBox.id}"`));
+  assert.ok(svgPrint.includes('id="__print_marks__"'));
+
+  // Mesh gradients trigger high-res SVG->PDF raster path while flat vector docs export native PDF + print marks
+  assert.equal(canExportNativePdfVectors(doc, [], false), false);
+  const flatDoc = createNewDocument({ name: 'Flat Press', width: 600, height: 400, starterContent: false });
+  const flatRect = createVectorObject('rect', flatDoc.layers[0].id, { x: 40, y: 40, width: 120, height: 90 });
+  flatDoc.objects[flatRect.id] = flatRect;
+  flatDoc.layers[0].objectIds.push(flatRect.id);
+  assert.equal(canExportNativePdfVectors(flatDoc, [], false), true);
+  const pdfPlain = buildNativePdfBytes(flatDoc, [], false);
+  const pdfWithMarks = buildNativePdfBytes(flatDoc, [], false, printMarks);
+  assert.ok(pdfWithMarks.length > pdfPlain.length, 'PDF with print marks should include crop/bleed/color bar streams');
 });
 
 async function runAll() {
