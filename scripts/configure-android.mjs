@@ -54,6 +54,17 @@ function encodePng(w, h, rgba) {
 
 // 1. Write adaptive launcher mipmaps
 if (renderVectorMasterIconRgba) {
+  const legacyDrawables = [
+    path.join(androidResDir, 'drawable', 'ic_launcher_background.xml'),
+    path.join(androidResDir, 'drawable', 'ic_launcher_foreground.xml'),
+    path.join(androidResDir, 'drawable-v24', 'ic_launcher_foreground.xml'),
+  ];
+  for (const filePath of legacyDrawables) {
+    if (fs.existsSync(filePath)) {
+      fs.unlinkSync(filePath);
+    }
+  }
+
   const densities = [
     { dir: 'mipmap-mdpi', size: 48, fgSize: 108 },
     { dir: 'mipmap-hdpi', size: 72, fgSize: 162 },

@@ -66,6 +66,9 @@ export interface ToolOptions {
   defaultStroke: string;
   defaultFillNone?: boolean;
   defaultStrokeNone?: boolean;
+  defaultDashArray: number[];
+  defaultLineCap: 'butt' | 'round' | 'square';
+  defaultOpacity: number;
   drawMode: DrawMode;
 }
 
@@ -186,6 +189,9 @@ export function useVectorEditor() {
     defaultStroke: '#0F172A',
     defaultFillNone: false,
     defaultStrokeNone: false,
+    defaultDashArray: [],
+    defaultLineCap: 'round',
+    defaultOpacity: 1,
     drawMode: 'normal',
   });
   const drawModeRef = useRef<DrawMode>('normal');
@@ -230,6 +236,7 @@ export function useVectorEditor() {
     'gradient',
   ]);
   const [activeRightPanel, setActiveRightPanel] = useState<PanelId>('properties');
+  const [panelFocusNonce, setPanelFocusNonce] = useState<number>(0);
   const [statusMessage, setStatusMessage] = useState<string>('Ready');
 
   // Apply theme class on documentElement
@@ -1156,7 +1163,7 @@ export function useVectorEditor() {
     (action: 'add' | 'delete' | 'convert' | 'smooth' | 'split', objId: string, pointOrSegIndex: number, tParam = 0.5) => {
       commitDoc((draft) => {
         const obj = draft.objects[objId];
-        if (!obj || obj.locked || obj.type === 'group') return;
+        if (!obj || obj.locked || obj.type === 'group' || obj.type === 'image' || obj.type === 'text') return;
 
         if (obj.isCompoundPath && obj.compoundPaths?.length) {
           if (action === 'smooth') {
@@ -1242,7 +1249,7 @@ export function useVectorEditor() {
     (objId: string, pointIndices: number[], radius: number) => {
       commitDoc((draft) => {
         const obj = draft.objects[objId];
-        if (!obj || obj.locked || obj.type === 'group') return;
+        if (!obj || obj.locked || obj.type === 'group' || obj.type === 'image' || obj.type === 'text') return;
         if (obj.type === 'rect' && pointIndices.length >= 4) {
           obj.rx = Math.max(0, Math.round(radius));
           obj.ry = Math.max(0, Math.round(radius));
@@ -1267,7 +1274,7 @@ export function useVectorEditor() {
     (objId: string, pointIndices: number[], tension = 0.35) => {
       commitDoc((draft) => {
         const obj = draft.objects[objId];
-        if (!obj || obj.locked || obj.type === 'group') return;
+        if (!obj || obj.locked || obj.type === 'group' || obj.type === 'image' || obj.type === 'text') return;
         let pd = obj.pathData ?? shapeToPathData(obj);
         for (const idx of pointIndices) {
           pd = applySmoothToAnchor(pd, idx, tension);
@@ -1366,15 +1373,24 @@ export function useVectorEditor() {
   }, []);
 
   const togglePanel = useCallback((panelId: PanelId) => {
-    setOpenPanels((prev) =>
-      prev.includes(panelId) ? prev.filter((p) => p !== panelId) : [...prev, panelId]
-    );
+    setOpenPanels((prev) => {
+      if (prev.includes(panelId)) return prev.filter((p) => p !== panelId);
+      setPanelFocusNonce((n) => n + 1);
+      return [...prev, panelId];
+    });
     setActiveRightPanel(panelId);
+  }, []);
+
+  const focusPanel = useCallback((panelId: PanelId) => {
+    setOpenPanels((prev) => (prev.includes(panelId) ? prev : [...prev, panelId]));
+    setActiveRightPanel(panelId);
+    setPanelFocusNonce((n) => n + 1);
   }, []);
 
   const resetWorkspace = useCallback(() => {
     setOpenPanels(['properties', 'layers', 'color', 'swatches', 'stroke', 'align', 'pathfinder', 'gradient']);
     setActiveRightPanel('properties');
+    setPanelFocusNonce((n) => n + 1);
     setPreferences((p) => ({ ...p, workspaceMode: 'standard' }));
     setView((v) => ({ ...v, zoom: 0.62, panX: 0, panY: 0, presentationMode: false }));
   }, []);
@@ -1382,8 +1398,9 @@ export function useVectorEditor() {
   const zoomToFit = useCallback(() => {
     const ab = activeArtboard;
     if (!ab) return;
-    const availW = Math.max(300, window.innerWidth - (preferences.workspaceMode === 'beginner' ? 320 : 420));
-    const availH = Math.max(300, window.innerHeight - 160);
+    const isMobileViewport = window.innerWidth < 768;
+    const availW = Math.max(240, window.innerWidth - (isMobileViewport ? 96 : preferences.workspaceMode === 'beginner' ? 320 : 420));
+    const availH = Math.max(240, window.innerHeight - (isMobileViewport ? 130 : 160));
     const z = Math.min(availW / ab.width, availH / ab.height) * 0.85;
     setView((v) => ({ ...v, zoom: Math.max(0.05, Math.min(8, Number(z.toFixed(2)))), panX: 0, panY: 0 }));
   }, [activeArtboard, preferences.workspaceMode]);
@@ -1394,8 +1411,9 @@ export function useVectorEditor() {
       zoomToFit();
       return;
     }
-    const availW = Math.max(300, window.innerWidth - 440);
-    const availH = Math.max(300, window.innerHeight - 200);
+    const isMobileViewport = window.innerWidth < 768;
+    const availW = Math.max(240, window.innerWidth - (isMobileViewport ? 96 : 440));
+    const availH = Math.max(240, window.innerHeight - (isMobileViewport ? 130 : 200));
     const z = Math.min(availW / bounds.width, availH / bounds.height) * 0.7;
     setView((v) => ({ ...v, zoom: Math.max(0.1, Math.min(16, Number(z.toFixed(2)))) }));
   }, [selectedObjects, zoomToFit]);
@@ -1435,7 +1453,9 @@ export function useVectorEditor() {
       setOpenPanels,
       activeRightPanel,
       setActiveRightPanel,
+      panelFocusNonce,
       togglePanel,
+      focusPanel,
       resetWorkspace,
       statusMessage,
       setStatusMessage,
@@ -1501,7 +1521,9 @@ export function useVectorEditor() {
       view,
       openPanels,
       activeRightPanel,
+      panelFocusNonce,
       togglePanel,
+      focusPanel,
       resetWorkspace,
       statusMessage,
       activeArtboard,

@@ -23,7 +23,7 @@ import {
 } from 'lucide-react';
 import { DrawMode } from '../app/useVectorEditor';
 import { normalizeHex } from '../engine/colorEngine';
-import { PanelId, ToolId, VectorDocument, VectorObject, ViewSettings } from '../engine/types';
+import { PanelId, ToolId, UnitType, VectorDocument, VectorObject, ViewSettings } from '../engine/types';
 import { ALL_TOOLS, TOOL_GROUPS, ToolDef } from '../tools/toolDefinitions';
 import { DrawModeIcon, TOOL_ICONS } from './toolIcons';
 
@@ -65,6 +65,7 @@ interface MobileWorkspaceProps {
   onSetNoneColor?: (target: 'fill' | 'stroke') => void;
   onChangeFill?: (color: string) => void;
   onChangeStroke?: (color: string) => void;
+  onChangeUnits?: (u: UnitType) => void;
   onOpenColorPanel?: () => void;
   onApplyQuickGradient?: () => void;
   drawMode?: DrawMode;
@@ -109,12 +110,14 @@ export const MobileWorkspace: React.FC<MobileWorkspaceProps> = ({
   onSetNoneColor,
   onChangeFill,
   onChangeStroke,
+  onChangeUnits,
   onOpenColorPanel,
   onApplyQuickGradient,
   drawMode = 'normal',
   onChangeDrawMode,
 }) => {
   const [sheet, setSheet] = useState<null | 'tools' | 'properties' | 'layers' | 'assets' | 'ai' | 'export'>(null);
+  const [propSubTab, setPropSubTab] = useState<'properties' | 'color' | 'gradient' | 'stroke' | 'align' | 'pathfinder' | 'character'>('properties');
   const [railTwoCol, setRailTwoCol] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 560 : false
   );
@@ -423,8 +426,9 @@ export const MobileWorkspace: React.FC<MobileWorkspaceProps> = ({
                 type="button"
                 aria-label="Open Color Panel"
                 onClick={() => {
-                  if (onOpenColorPanel) onOpenColorPanel();
-                  else setSheet('properties');
+                  setPropSubTab('color');
+                  setSheet('properties');
+                  onOpenColorPanel?.();
                 }}
                 className="w-3.5 h-3.5 rounded-[2px] border border-[var(--vm-border)]"
                 style={{ backgroundColor: activeSwatchTarget === 'fill' ? safeFill : safeStroke }}
@@ -432,7 +436,11 @@ export const MobileWorkspace: React.FC<MobileWorkspaceProps> = ({
               <button
                 type="button"
                 aria-label="Apply Gradient"
-                onClick={() => onApplyQuickGradient?.()}
+                onClick={() => {
+                  onApplyQuickGradient?.();
+                  setPropSubTab('gradient');
+                  setSheet('properties');
+                }}
                 className="w-3.5 h-3.5 rounded-[2px] border border-[var(--vm-border)]"
                 style={{ background: 'linear-gradient(135deg, #F8FAFC 0%, #38BDF8 55%, #0F172A 100%)' }}
               />
@@ -473,13 +481,59 @@ export const MobileWorkspace: React.FC<MobileWorkspaceProps> = ({
           {children}
 
           {/* Floating Quick Zoom + CAD Toggles */}
-          <div className="absolute top-3 right-3 z-20 flex items-center gap-1">
+          <div className="absolute top-2.5 right-2.5 z-20 flex flex-wrap items-center justify-end gap-1 max-w-[calc(100%-16px)]">
             {setView && (
               <>
                 <button
                   type="button"
+                  onClick={() => setView((v) => ({ ...v, showRulers: !v.showRulers }))}
+                  className={`min-h-[30px] px-1.5 py-0.5 rounded-lg border text-[10px] font-mono-tabular shadow backdrop-blur ${
+                    view.showRulers
+                      ? 'bg-sky-600/90 border-sky-400 text-white'
+                      : 'bg-[var(--vm-bg-panel)]/90 border-[var(--vm-border)] text-[var(--vm-text-secondary)]'
+                  }`}
+                >
+                  Ruler
+                </button>
+                {onChangeUnits && (
+                  <select
+                    value={doc.units}
+                    onChange={(e) => onChangeUnits(e.target.value as UnitType)}
+                    aria-label="Ruler Unit"
+                    className="min-h-[30px] px-1 py-0.5 rounded-lg border border-[var(--vm-border)] bg-[var(--vm-bg-panel)]/90 text-[10px] font-mono-tabular text-sky-300 shadow backdrop-blur uppercase"
+                  >
+                    <option value="px">PX</option>
+                    <option value="pt">PT</option>
+                    <option value="mm">MM</option>
+                    <option value="in">IN</option>
+                  </select>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setView((v) => ({ ...v, showGuides: !v.showGuides }))}
+                  className={`min-h-[30px] px-1.5 py-0.5 rounded-lg border text-[10px] font-mono-tabular shadow backdrop-blur ${
+                    view.showGuides
+                      ? 'bg-cyan-600/90 border-cyan-400 text-white'
+                      : 'bg-[var(--vm-bg-panel)]/90 border-[var(--vm-border)] text-[var(--vm-text-secondary)]'
+                  }`}
+                >
+                  Guide
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setView((v) => ({ ...v, showSmartGuides: !v.showSmartGuides }))}
+                  className={`min-h-[30px] px-1.5 py-0.5 rounded-lg border text-[10px] font-mono-tabular shadow backdrop-blur ${
+                    view.showSmartGuides
+                      ? 'bg-pink-600/90 border-pink-400 text-white'
+                      : 'bg-[var(--vm-bg-panel)]/90 border-[var(--vm-border)] text-[var(--vm-text-secondary)]'
+                  }`}
+                >
+                  Smart
+                </button>
+                <button
+                  type="button"
                   onClick={() => setView((v) => ({ ...v, showGrid: !v.showGrid, snapToGrid: !v.showGrid }))}
-                  className={`min-h-[34px] px-2 py-1 rounded-lg border text-[10px] font-mono-tabular shadow backdrop-blur ${
+                  className={`min-h-[30px] px-1.5 py-0.5 rounded-lg border text-[10px] font-mono-tabular shadow backdrop-blur ${
                     view.showGrid
                       ? 'bg-sky-600/90 border-sky-400 text-white'
                       : 'bg-[var(--vm-bg-panel)]/90 border-[var(--vm-border)] text-[var(--vm-text-secondary)]'
@@ -490,7 +544,7 @@ export const MobileWorkspace: React.FC<MobileWorkspaceProps> = ({
                 <button
                   type="button"
                   onClick={() => setView((v) => ({ ...v, snapToPoint: !v.snapToPoint, snapToObject: !v.snapToPoint }))}
-                  className={`min-h-[34px] px-2 py-1 rounded-lg border text-[10px] font-mono-tabular shadow backdrop-blur ${
+                  className={`min-h-[30px] px-1.5 py-0.5 rounded-lg border text-[10px] font-mono-tabular shadow backdrop-blur ${
                     view.snapToPoint
                       ? 'bg-emerald-600/90 border-emerald-400 text-white'
                       : 'bg-[var(--vm-bg-panel)]/90 border-[var(--vm-border)] text-[var(--vm-text-secondary)]'
@@ -503,7 +557,7 @@ export const MobileWorkspace: React.FC<MobileWorkspaceProps> = ({
             <button
               type="button"
               onClick={onZoomFit}
-              className="min-h-[34px] px-2.5 py-1 rounded-lg bg-[var(--vm-bg-panel)]/90 backdrop-blur border border-[var(--vm-border)] text-[11px] font-mono-tabular shadow"
+              className="min-h-[30px] px-2 py-0.5 rounded-lg bg-[var(--vm-bg-panel)]/90 backdrop-blur border border-[var(--vm-border)] text-[10px] font-mono-tabular shadow"
             >
               {Math.round(view.zoom * 100)}% · Fit
             </button>
@@ -608,7 +662,19 @@ export const MobileWorkspace: React.FC<MobileWorkspaceProps> = ({
       <nav className="h-[56px] shrink-0 bg-[var(--vm-bg-panel)] border-t border-[var(--vm-border)] grid grid-cols-5 items-center z-30">
         {[
           { id: 'tools', label: 'Tools', icon: <PenTool className="w-4 h-4" />, action: () => setSheet(sheet === 'tools' ? null : 'tools') },
-          { id: 'properties', label: selectedObjects.length ? 'Style' : 'Color', icon: <Sliders className="w-4 h-4" />, action: () => setSheet(sheet === 'properties' ? null : 'properties') },
+          {
+            id: 'properties',
+            label: selectedObjects.length ? 'Style' : 'Color',
+            icon: <Sliders className="w-4 h-4" />,
+            action: () => {
+              if (sheet === 'properties') {
+                setSheet(null);
+              } else {
+                setPropSubTab(selectedObjects.length ? 'properties' : 'color');
+                setSheet('properties');
+              }
+            },
+          },
           { id: 'layers', label: 'Layers', icon: <Layers className="w-4 h-4" />, action: () => setSheet(sheet === 'layers' ? null : 'layers') },
           { id: 'assets', label: 'Shapes', icon: <Palette className="w-4 h-4" />, action: () => setSheet(sheet === 'assets' ? null : 'assets') },
           { id: 'templates', label: 'Templates', icon: <LayoutTemplate className="w-4 h-4" />, action: onOpenTemplates },
@@ -671,9 +737,34 @@ export const MobileWorkspace: React.FC<MobileWorkspaceProps> = ({
                 </div>
               )}
               {sheet === 'properties' && (
-                <div className="space-y-3">
-                  {renderPanelContent('properties')}
-                  {renderPanelContent('color')}
+                <div className="space-y-2">
+                  <div className="flex items-center gap-1 overflow-x-auto pb-1 border-b border-[var(--vm-border-subtle)]">
+                    {(
+                      [
+                        ['properties', 'Style'],
+                        ['color', 'Color'],
+                        ['gradient', 'Gradient'],
+                        ['stroke', 'Stroke'],
+                        ['align', 'Align'],
+                        ['pathfinder', 'Boolean'],
+                        ['character', 'Text'],
+                      ] as const
+                    ).map(([id, label]) => (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => setPropSubTab(id)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap ${
+                          propSubTab === id
+                            ? 'bg-sky-600 text-white'
+                            : 'bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)]'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  {renderPanelContent(propSubTab)}
                 </div>
               )}
               {sheet === 'layers' && renderPanelContent('layers')}

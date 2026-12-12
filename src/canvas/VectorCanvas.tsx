@@ -18,6 +18,7 @@ import {
   smoothPathPoints,
   svgDToPathData,
 } from '../engine/pathEngine';
+import { hexToRgb, rgbToHex } from '../engine/colorEngine';
 import { pxToUnit, unitToPx } from '../engine/documentFactory';
 import {
   buildPerspectiveGridGeometry,
@@ -52,15 +53,30 @@ import {
   ViewSettings,
 } from '../engine/types';
 import { ToolOptions } from '../app/useVectorEditor';
-import { SHAPE_LIBRARY } from '../presets/presetsData';
+import { GRADIENT_PRESETS, SHAPE_LIBRARY } from '../presets/presetsData';
 import { PerspectiveHandleTarget, PerspectiveOverlay, PerspectivePlaneHud } from './PerspectiveOverlay';
 import { RulersOverlay } from './RulersOverlay';
+
+function collectSubtreeIds(root: VectorObject, objects: Record<string, VectorObject>): string[] {
+  const ids: string[] = [];
+  const stack = [root.id];
+  while (stack.length > 0) {
+    const id = stack.pop()!;
+    if (ids.includes(id)) continue;
+    ids.push(id);
+    const cur = objects[id];
+    if (cur?.childrenIds?.length) {
+      cur.childrenIds.forEach((cid) => stack.push(cid));
+    }
+  }
+  return ids;
+}
 
 interface VectorCanvasProps {
   doc: VectorDocument;
   activeArtboard: Artboard;
   selectedIds: string[];
-  setSelectedIds: (ids: string[]) => void;
+  setSelectedIds: React.Dispatch<React.SetStateAction<string[]>>;
   selectedAnchor: { objId: string; pointIndex: number } | null;
   setSelectedAnchor: (anchor: { objId: string; pointIndex: number } | null) => void;
   selectedAnchors: Array<{ objId: string; pointIndex: number }>;
@@ -68,6 +84,7 @@ interface VectorCanvasProps {
   activeTool: ToolId;
   setActiveTool: (tool: ToolId) => void;
   toolOptions: ToolOptions;
+  onUpdateToolOptions?: React.Dispatch<React.SetStateAction<ToolOptions>>;
   view: ViewSettings;
   setView: React.Dispatch<React.SetStateAction<ViewSettings>>;
   onCommitDoc: (updater: (draft: VectorDocument) => void, label?: string) => void;
@@ -125,7 +142,7 @@ type DragMode =
       origObjects: Record<string, VectorObject>;
     }
   | { kind: 'gradient-gizmo'; gradientId: string; objId: string; handle: 'start' | 'end' | 'center' | 'radius'; origGradient: GradientDef }
-  | { kind: 'transform-tool'; tool: ToolId; startWorld: Point2D; origObjects: Record<string, VectorObject> }
+  | { kind: 'transform-tool'; tool: ToolId; startWorld: Point2D; rootIds: string[]; origObjects: Record<string, VectorObject> }
   | { kind: 'knife'; startWorld: Point2D; currWorld: Point2D }
   | { kind: 'erase'; erasedIds: string[] }
   | {
@@ -186,6 +203,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
   activeTool,
   setActiveTool,
   toolOptions,
+  onUpdateToolOptions,
   view,
   setView,
   onCommitDoc,
@@ -338,12 +356,13 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
 
   // Finish Pen/Curvature path
   const commitPenPath = useCallback(
-    (closePath = false) => {
-      if (penPoints.length < 2) {
+    (closePath = false, overridePoints?: AnchorPoint[]) => {
+      const sourcePts = overridePoints ?? penPoints;
+      if (sourcePts.length < 2) {
         setPenPoints([]);
         return;
       }
-      const norm = normalizePathToOrigin({ closed: closePath, points: penPoints });
+      const norm = normalizePathToOrigin({ closed: closePath, points: sourcePts });
       const layer = doc.layers.find((l) => l.id === doc.activeLayerId) ?? doc.layers[0];
       const newObj = createVectorObject('path', layer.id, {
         name: closePath ? 'Closed Vector Path' : 'Open Vector Path',
@@ -352,13 +371,19 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         width: norm.width,
         height: norm.height,
         pathData: norm.normalized,
+        opacity: toolOptions.defaultOpacity ?? 1,
         fill:
           closePath && !toolOptions.defaultFillNone
             ? createDefaultFill({ color: toolOptions.defaultFill })
             : createDefaultFill({ type: 'none' }),
         stroke: toolOptions.defaultStrokeNone
           ? createDefaultStroke({ type: 'none', width: 0 })
-          : createDefaultStroke({ color: toolOptions.defaultStroke, width: toolOptions.strokeWidth }),
+          : createDefaultStroke({
+              color: toolOptions.defaultStroke,
+              width: toolOptions.strokeWidth,
+              dashArray: toolOptions.defaultDashArray ?? [],
+              lineCap: toolOptions.defaultLineCap ?? 'round',
+            }),
       });
       onAddObjects([newObj], true, 'Draw Pen Path');
       setPenPoints([]);
@@ -366,6 +391,12 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     },
     [doc.activeLayerId, doc.layers, onAddObjects, onSetStatus, penPoints, toolOptions]
   );
+
+  useEffect(() => {
+    if (activeTool !== 'pen' && activeTool !== 'curvature' && penPoints.length > 0) {
+      setPenPoints([]);
+    }
+  }, [activeTool, penPoints.length]);
 
   // Spacebar pan + Enter/Escape for Pen
   useEffect(() => {
@@ -689,13 +720,16 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         setEditingTextId(hit.id);
         return;
       }
+      const hitShapeForPath =
+        activeTool === 'type-on-path' && hit && hit.type !== 'group' && hit.type !== 'image' ? hit : null;
+      const derivedPath = hitShapeForPath ? hitShapeForPath.pathData ?? shapeToPathData(hitShapeForPath) : null;
       const layer = doc.layers.find((l) => l.id === doc.activeLayerId) ?? doc.layers[0];
       const textObj = createVectorObject('text', layer.id, {
-        name: activeTool === 'vertical-text' ? 'Vertical Text' : 'Text Layer',
-        x: snapped.x,
-        y: snapped.y,
-        width: activeTool === 'area-type' ? 280 : 240,
-        height: activeTool === 'area-type' ? 140 : 48,
+        name: activeTool === 'vertical-text' ? 'Vertical Text' : hitShapeForPath ? `${hitShapeForPath.name} Text` : 'Text Layer',
+        x: hitShapeForPath ? hitShapeForPath.x : snapped.x,
+        y: hitShapeForPath ? hitShapeForPath.y : snapped.y,
+        width: hitShapeForPath ? Math.max(120, hitShapeForPath.width) : activeTool === 'area-type' ? 280 : 240,
+        height: hitShapeForPath ? Math.max(80, hitShapeForPath.height) : activeTool === 'area-type' ? 140 : 48,
         text: activeTool === 'type-on-path' ? 'CURVED VECTOR TYPOGRAPHY' : 'Double-click to edit text',
         fontFamily: 'Plus Jakarta Sans',
         fontSize: 28,
@@ -704,7 +738,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         textBoxMode: activeTool === 'area-type' ? 'area' : 'point',
         textOnPathData:
           activeTool === 'type-on-path'
-            ? {
+            ? derivedPath ?? {
                 closed: false,
                 points: [
                   { id: nextId(), x: 0, y: 80, outHandle: { dx: 90, dy: -90 }, pointType: 'smooth' },
@@ -834,6 +868,18 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         onSetStatus(`Sampled appearance from "${hit.name}"`);
       } else if (hit) {
         setSelectedIds([hit.id]);
+        onUpdateToolOptions?.((p) => ({
+          ...p,
+          defaultFill: hit.fill.type === 'none' ? p.defaultFill : hit.fill.color,
+          defaultFillNone: hit.fill.type === 'none',
+          defaultStroke: hit.stroke.type === 'none' ? p.defaultStroke : hit.stroke.color,
+          defaultStrokeNone: hit.stroke.type === 'none',
+          strokeWidth: hit.stroke.width,
+          defaultDashArray: hit.stroke.dashArray ?? [],
+          defaultLineCap: hit.stroke.lineCap ?? 'round',
+          defaultOpacity: hit.opacity,
+        }));
+        onSetStatus(`Sampled defaults from "${hit.name}"`);
       }
       return;
     }
@@ -841,14 +887,23 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     if (activeTool === 'eraser') {
       const erasedIds: string[] = [];
       if (hit) {
-        erasedIds.push(hit.id);
+        const treeIds = collectSubtreeIds(hit, doc.objects);
+        erasedIds.push(...treeIds);
+        const removeSet = new Set(treeIds);
         onMutateSilent((draft) => {
-          delete draft.objects[hit.id];
+          for (const id of removeSet) {
+            delete draft.objects[id];
+          }
+          for (const o of Object.values(draft.objects)) {
+            if (o.childrenIds) {
+              o.childrenIds = o.childrenIds.filter((cid) => !removeSet.has(cid));
+            }
+          }
           for (const l of draft.layers) {
-            l.objectIds = l.objectIds.filter((oid) => oid !== hit.id);
+            l.objectIds = l.objectIds.filter((oid) => !removeSet.has(oid));
           }
         });
-        setSelectedIds(selectedIds.filter((id) => id !== hit.id));
+        setSelectedIds((prev) => prev.filter((id) => !removeSet.has(id)));
       }
       setDrag({ kind: 'erase', erasedIds });
       return;
@@ -918,6 +973,10 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
           }
         } else if (targetObj && targetObj.fill.type !== 'gradient' && targetObj.fill.type !== 'mesh') {
           onCommitDoc((draft) => {
+            if (!draft.gradients['grad_sky_ocean']) {
+              const seedGrad = GRADIENT_PRESETS.find((g) => g.id === 'grad_sky_ocean') ?? GRADIENT_PRESETS[0];
+              if (seedGrad) draft.gradients[seedGrad.id] = structuredClone(seedGrad);
+            }
             const obj = draft.objects[targetId];
             if (obj && !obj.locked) {
               obj.fill = { type: 'gradient', color: '#38BDF8', gradientId: 'grad_sky_ocean' };
@@ -935,18 +994,40 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         const b = selectedObjects[1];
         const steps = 3;
         const created: VectorObject[] = [];
+        const lerpHex = (hexA: string, hexB: string, t: number) => {
+          const ca = hexToRgb(hexA);
+          const cb = hexToRgb(hexB);
+          return rgbToHex({
+            r: Math.round(ca.r + (cb.r - ca.r) * t),
+            g: Math.round(ca.g + (cb.g - ca.g) * t),
+            b: Math.round(ca.b + (cb.b - ca.b) * t),
+          });
+        };
         for (let i = 1; i <= steps; i++) {
           const t = i / (steps + 1);
+          const stepFill = structuredClone(a.fill);
+          if (a.fill.type === 'solid' && b.fill.type === 'solid') {
+            stepFill.color = lerpHex(a.fill.color, b.fill.color, t);
+          }
+          const stepStroke = structuredClone(a.stroke);
+          if (a.stroke.type !== 'none' && b.stroke.type !== 'none') {
+            stepStroke.color = lerpHex(a.stroke.color, b.stroke.color, t);
+            stepStroke.width = Number((a.stroke.width + (b.stroke.width - a.stroke.width) * t).toFixed(2));
+          }
           created.push(
-            createVectorObject(a.type === 'text' || a.type === 'image' ? 'rect' : a.type, a.layerId, {
+            createVectorObject(a.type === 'text' || a.type === 'image' || a.type === 'group' ? 'rect' : a.type, a.layerId, {
               name: `Blend Step ${i}`,
               x: Math.round(a.x + (b.x - a.x) * t),
               y: Math.round(a.y + (b.y - a.y) * t),
-              width: Math.round(a.width + (b.width - a.width) * t),
-              height: Math.round(a.height + (b.height - a.height) * t),
+              width: Math.max(4, Math.round(a.width + (b.width - a.width) * t)),
+              height: Math.max(4, Math.round(a.height + (b.height - a.height) * t)),
+              rx: Math.round((a.rx ?? 0) + ((b.rx ?? 0) - (a.rx ?? 0)) * t),
+              ry: Math.round((a.ry ?? 0) + ((b.ry ?? 0) - (a.ry ?? 0)) * t),
+              sides: Math.max(3, Math.round((a.sides ?? 6) + ((b.sides ?? 6) - (a.sides ?? 6)) * t)),
+              spikes: Math.max(3, Math.round((a.spikes ?? 5) + ((b.spikes ?? 5) - (a.spikes ?? 5)) * t)),
               opacity: Number((a.opacity + (b.opacity - a.opacity) * t).toFixed(2)),
-              fill: structuredClone(a.fill),
-              stroke: structuredClone(a.stroke),
+              fill: stepFill,
+              stroke: stepStroke,
             })
           );
         }
@@ -965,7 +1046,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       return;
     }
 
-    if ((activeTool === 'smooth' || activeTool === 'corner-radius') && hit) {
+    if ((activeTool === 'smooth' || activeTool === 'corner-radius') && hit && hit.type !== 'group' && hit.type !== 'image' && hit.type !== 'text') {
       if (!selectedIds.includes(hit.id)) {
         setSelectedIds([hit.id]);
         onSetStatus(
@@ -999,7 +1080,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       return;
     }
 
-    if (activeTool === 'scissors' && hit) {
+    if (activeTool === 'scissors' && hit && hit.type !== 'group' && hit.type !== 'image' && hit.type !== 'text') {
       const pd = hit.pathData ?? shapeToPathData(hit);
       const local = worldToObjectLocal(hit, world);
       const match = findClosestSegmentOnPath(pd, local);
@@ -1008,7 +1089,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       return;
     }
 
-    if (activeTool === 'add-anchor' && hit) {
+    if (activeTool === 'add-anchor' && hit && hit.type !== 'group' && hit.type !== 'image' && hit.type !== 'text') {
       const pd = hit.pathData ?? shapeToPathData(hit);
       const local = worldToObjectLocal(hit, world);
       const match = findClosestSegmentOnPath(pd, local);
@@ -1036,10 +1117,24 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       if (targets.length > 0) {
         if (selectedIds.length === 0 && hit) setSelectedIds([hit.id]);
         const origObjects: Record<string, VectorObject> = {};
-        targets.forEach((o) => {
+        const captureSubtree = (o: VectorObject) => {
+          if (origObjects[o.id]) return;
           origObjects[o.id] = structuredClone(o);
+          if (o.type === 'group' && o.childrenIds) {
+            for (const cid of o.childrenIds) {
+              const child = doc.objects[cid];
+              if (child) captureSubtree(child);
+            }
+          }
+        };
+        targets.forEach(captureSubtree);
+        setDrag({
+          kind: 'transform-tool',
+          tool: activeTool,
+          startWorld: world,
+          rootIds: targets.map((t) => t.id),
+          origObjects,
         });
-        setDrag({ kind: 'transform-tool', tool: activeTool, startWorld: world, origObjects });
         return;
       }
     }
@@ -1456,7 +1551,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
 
     if (drag.kind === 'resize') {
       const { handle, startWorld, origBox, rootIds, origObjects } = drag;
-      const snappedCursor = snapWorldPoint(world, null, e.shiftKey);
+      const snappedCursor = snapWorldPoint(world, null, shiftHeld);
       setActiveSnap(snappedCursor.candidate);
       setActivePolarRay(null);
       const dx = snappedCursor.point.x - startWorld.x;
@@ -1478,7 +1573,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         ny = origBox.y + (origBox.height - nh);
       }
 
-      if (e.shiftKey) {
+      if (shiftHeld) {
         const aspect = origBox.width / Math.max(1, origBox.height);
         nh = nw / aspect;
       } else if (view.showSmartGuides) {
@@ -1581,7 +1676,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
           const obj = draft.objects[id];
           if (!obj || obj.locked) continue;
           let rot = origRot + delta;
-          if (e.shiftKey) rot = Math.round(rot / 15) * 15;
+          if (shiftHeld) rot = Math.round(rot / 15) * 15;
           obj.rotation = Math.round(rot);
         }
       });
@@ -1597,12 +1692,14 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         const basePd = baseObj?.pathData ? baseObj.pathData : baseObj ? shapeToPathData(baseObj) : null;
         const basePt = basePd?.points[drag.pointIndex];
         if (baseObj && basePd && basePt) {
-          const origAnchorWorld = { x: baseObj.x + basePt.x, y: baseObj.y + basePt.y };
+          const oxOff = isolatedGroup && baseObj.parentId === isolatedGroup.id ? isolatedGroup.x : 0;
+          const oyOff = isolatedGroup && baseObj.parentId === isolatedGroup.id ? isolatedGroup.y : 0;
+          const origAnchorWorld = { x: baseObj.x + oxOff + basePt.x, y: baseObj.y + oyOff + basePt.y };
           const prevIdx = (drag.pointIndex - 1 + basePd.points.length) % basePd.points.length;
           const prevPt = basePd.points.length > 1 ? basePd.points[prevIdx] : null;
-          const polarOrigin = prevPt ? { x: baseObj.x + prevPt.x, y: baseObj.y + prevPt.y } : origAnchorWorld;
+          const polarOrigin = prevPt ? { x: baseObj.x + oxOff + prevPt.x, y: baseObj.y + oyOff + prevPt.y } : origAnchorWorld;
           const targetCursorWorld = { x: origAnchorWorld.x + dx, y: origAnchorWorld.y + dy };
-          const snappedRes = snapWorldPoint(targetCursorWorld, polarOrigin, e.shiftKey);
+          const snappedRes = snapWorldPoint(targetCursorWorld, polarOrigin, shiftHeld);
           setActiveSnap(snappedRes.candidate);
           setActivePolarRay(snappedRes.polarRay);
           if (snappedRes.snapped) {
@@ -1648,8 +1745,10 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         const pd = orig.pathData ? structuredClone(orig.pathData) : shapeToPathData(orig);
         const pt = pd.points[drag.pointIndex];
         if (!pt) return;
-        const localX = world.x - orig.x;
-        const localY = world.y - orig.y;
+        const oxOff = isolatedGroup && orig.parentId === isolatedGroup.id ? isolatedGroup.x : 0;
+        const oyOff = isolatedGroup && orig.parentId === isolatedGroup.id ? isolatedGroup.y : 0;
+        const localX = world.x - (orig.x + oxOff);
+        const localY = world.y - (orig.y + oyOff);
         if (drag.part === 'in') {
           pt.inHandle = { dx: localX - pt.x, dy: localY - pt.y };
           if (pt.pointType === 'symmetric') {
@@ -1670,16 +1769,57 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     if (drag.kind === 'transform-tool') {
       const dx = world.x - drag.startWorld.x;
       const dy = world.y - drag.startWorld.y;
+      const factor = Math.max(0.15, 1 + dx / 180);
+      const scalePathUniform = (pd: PathData, sx: number, sy: number): PathData => ({
+        ...pd,
+        points: pd.points.map((p) => ({
+          ...p,
+          x: p.x * sx,
+          y: p.y * sy,
+          inHandle: p.inHandle ? { dx: p.inHandle.dx * sx, dy: p.inHandle.dy * sy } : undefined,
+          outHandle: p.outHandle ? { dx: p.outHandle.dx * sx, dy: p.outHandle.dy * sy } : undefined,
+        })),
+      });
+      const scaleRecursive = (draft: VectorDocument, id: string, isRoot: boolean) => {
+        const orig = drag.origObjects[id];
+        const obj = draft.objects[id];
+        if (!orig || !obj || obj.locked) return;
+        const nextW = Math.max(8, Math.round(orig.width * factor));
+        const nextH = Math.max(8, Math.round(orig.height * factor));
+        if (isRoot) {
+          obj.x = Math.round(orig.x + (orig.width - nextW) / 2);
+          obj.y = Math.round(orig.y + (orig.height - nextH) / 2);
+        } else {
+          obj.x = Math.round(orig.x * factor);
+          obj.y = Math.round(orig.y * factor);
+        }
+        obj.width = nextW;
+        obj.height = nextH;
+        const sx = nextW / Math.max(1, orig.width);
+        const sy = nextH / Math.max(1, orig.height);
+        if (obj.type === 'text' && orig.fontSize) {
+          obj.fontSize = Math.max(8, Math.round(orig.fontSize * ((sx + sy) / 2)));
+        }
+        if (orig.pathData) {
+          obj.pathData = scalePathUniform(orig.pathData, sx, sy);
+        }
+        if (orig.compoundPaths?.length) {
+          obj.compoundPaths = orig.compoundPaths.map((cp) => scalePathUniform(cp, sx, sy));
+        }
+        if (obj.type === 'group' && obj.childrenIds) {
+          obj.childrenIds.forEach((cid) => scaleRecursive(draft, cid, false));
+        }
+      };
+
       onMutateSilent((draft) => {
-        for (const [id, orig] of Object.entries(drag.origObjects)) {
-          const obj = draft.objects[id];
-          if (!obj) continue;
+        for (const rootId of drag.rootIds) {
+          const orig = drag.origObjects[rootId];
+          const obj = draft.objects[rootId];
+          if (!orig || !obj || obj.locked) continue;
           if (drag.tool === 'rotate') {
             obj.rotation = Math.round((orig.rotation || 0) + dx * 0.5);
           } else if (drag.tool === 'scale') {
-            const factor = Math.max(0.15, 1 + dx / 180);
-            obj.width = Math.max(8, Math.round(orig.width * factor));
-            obj.height = Math.max(8, Math.round(orig.height * factor));
+            scaleRecursive(draft, rootId, true);
           } else if (drag.tool === 'shear') {
             obj.skewX = Math.max(-45, Math.min(45, Math.round(dx * 0.25)));
             obj.skewY = Math.max(-45, Math.min(45, Math.round(dy * 0.25)));
@@ -1692,14 +1832,23 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     if (drag.kind === 'erase') {
       const hit = hitTestWorld(world);
       if (hit && !drag.erasedIds.includes(hit.id)) {
-        const nextErased = [...drag.erasedIds, hit.id];
+        const treeIds = collectSubtreeIds(hit, doc.objects);
+        const removeSet = new Set(treeIds);
+        const nextErased = [...drag.erasedIds, ...treeIds];
         onMutateSilent((draft) => {
-          delete draft.objects[hit.id];
+          for (const id of removeSet) {
+            delete draft.objects[id];
+          }
+          for (const o of Object.values(draft.objects)) {
+            if (o.childrenIds) {
+              o.childrenIds = o.childrenIds.filter((cid) => !removeSet.has(cid));
+            }
+          }
           for (const l of draft.layers) {
-            l.objectIds = l.objectIds.filter((oid) => oid !== hit.id);
+            l.objectIds = l.objectIds.filter((oid) => !removeSet.has(oid));
           }
         });
-        setSelectedIds(selectedIds.filter((id) => id !== hit.id));
+        setSelectedIds((prev) => prev.filter((id) => !removeSet.has(id)));
         setDrag({ kind: 'erase', erasedIds: nextErased });
       }
       return;
@@ -1720,7 +1869,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       const dy = world.y - drag.anchorWorld.y;
       const dist = Math.hypot(dx, dy);
       if (dist > 3 / view.zoom || drag.hasDragged) {
-        const symmetric = !e.altKey;
+        const symmetric = !altHeld;
         const preview = applyCustomHandleToAnchor(drag.basePath, drag.pointIndex, dx, dy, symmetric);
         setDrag({
           ...drag,
@@ -1734,7 +1883,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     }
 
     if (drag.kind === 'measure') {
-      const res = snapWorldPoint(world, drag.startWorld, e.shiftKey);
+      const res = snapWorldPoint(world, drag.startWorld, shiftHeld);
       setActiveSnap(res.candidate);
       setActivePolarRay(res.polarRay);
       setDrag({ ...drag, currWorld: res.point });
@@ -1768,14 +1917,14 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     }
 
     if (drag.kind === 'draw-shape' || drag.kind === 'knife') {
-      const res = snapWorldPoint(world, drag.startWorld, e.shiftKey);
+      const res = snapWorldPoint(world, drag.startWorld, shiftHeld);
       let nextCurr = res.point;
       if (
         drag.kind === 'draw-shape' &&
         view.showSmartGuides &&
         drag.tool !== 'line' &&
         drag.tool !== 'callout' &&
-        !e.shiftKey
+        !shiftHeld
       ) {
         const boxX = Math.min(drag.startWorld.x, res.point.x);
         const boxY = Math.min(drag.startWorld.y, res.point.y);
@@ -2053,7 +2202,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         w = 140;
         h = drag.tool === 'line' ? 2 : 140;
       }
-      if (e.shiftKey && drag.tool !== 'line') {
+      if (shiftHeld && drag.tool !== 'line') {
         const side = Math.max(w, h);
         w = side;
         h = side;
@@ -2078,21 +2227,44 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       }
 
       const layer = doc.layers.find((l) => l.id === doc.activeLayerId) ?? doc.layers[0];
+      const defaultOpacity = toolOptions.defaultOpacity ?? 1;
+      const defaultDashArray = toolOptions.defaultDashArray ?? [];
+      const defaultLineCap = toolOptions.defaultLineCap ?? 'round';
+
       if (drag.tool === 'graph') {
+        const grpId = nextId('grp');
+        const gx = Math.round(x);
+        const gy = Math.round(y);
+        const gw = Math.max(60, Math.round(w));
+        const gh = Math.max(40, Math.round(h));
         const bars: VectorObject[] = [0.42, 0.72, 0.56, 0.94].map((ratio, idx) =>
           createVectorObject('rect', layer.id, {
             name: `Chart Bar ${idx + 1}`,
-            x: Math.round(x + idx * (w / 4) + 6),
-            y: Math.round(y + h * (1 - ratio)),
-            width: Math.max(12, Math.round(w / 4 - 12)),
-            height: Math.max(12, Math.round(h * ratio)),
+            parentId: grpId,
+            x: Math.round(idx * (gw / 4) + 6),
+            y: Math.round(gh * (1 - ratio)),
+            width: Math.max(12, Math.round(gw / 4 - 12)),
+            height: Math.max(12, Math.round(gh * ratio)),
             rx: 4,
             ry: 4,
+            opacity: defaultOpacity,
             fill: createDefaultFill({ color: ['#94A3B8', '#38BDF8', '#2563EB', '#4F46E5'][idx] }),
             stroke: createDefaultStroke({ type: 'none', width: 0 }),
           })
         );
-        onAddObjects(bars, true, 'Insert Bar Chart');
+        const chartGroup = createVectorObject('group', layer.id, {
+          id: grpId,
+          name: 'Bar Chart',
+          x: gx,
+          y: gy,
+          width: gw,
+          height: gh,
+          opacity: defaultOpacity,
+          fill: createDefaultFill({ type: 'none' }),
+          stroke: createDefaultStroke({ type: 'none', width: 0 }),
+          childrenIds: bars.map((b) => b.id),
+        });
+        onAddObjects([chartGroup, ...bars], true, 'Insert Bar Chart');
       } else if (drag.tool === 'line' || drag.tool === 'callout') {
         const norm = normalizePathToOrigin({
           closed: false,
@@ -2109,10 +2281,13 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
           width: norm.width,
           height: norm.height,
           pathData: norm.normalized,
+          opacity: defaultOpacity,
           fill: createDefaultFill({ type: 'none' }),
           stroke: createDefaultStroke({
             color: toolOptions.defaultStroke,
             width: Math.max(2, toolOptions.strokeWidth),
+            dashArray: defaultDashArray,
+            lineCap: defaultLineCap,
             endArrow: isCallout ? toolOptions.calloutArrowStyle : 'none',
           }),
         });
@@ -2145,13 +2320,19 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
           width: Math.max(4, Math.round(norm.width)),
           height: Math.max(4, Math.round(norm.height)),
           pathData: norm.normalized,
+          opacity: defaultOpacity,
           fill:
             preset.fill === 'none' || toolOptions.defaultFillNone
               ? createDefaultFill({ type: 'none', color: toolOptions.defaultFill })
               : createDefaultFill({ color: toolOptions.defaultFill }),
           stroke: toolOptions.defaultStrokeNone
             ? createDefaultStroke({ type: 'none', width: 0, color: toolOptions.defaultStroke })
-            : createDefaultStroke({ color: toolOptions.defaultStroke, width: Math.max(1, toolOptions.strokeWidth) }),
+            : createDefaultStroke({
+                color: toolOptions.defaultStroke,
+                width: Math.max(1, toolOptions.strokeWidth),
+                dashArray: defaultDashArray,
+                lineCap: defaultLineCap,
+              }),
         });
         onAddObjects([obj], true, `Draw Preset: ${preset.name}`);
       } else if (drag.tool === 'arc' || drag.tool === 'spiral') {
@@ -2163,8 +2344,14 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
           width: Math.round(w),
           height: Math.round(h),
           pathData: pd,
+          opacity: defaultOpacity,
           fill: createDefaultFill({ type: 'none' }),
-          stroke: createDefaultStroke({ color: toolOptions.defaultStroke, width: Math.max(2, toolOptions.strokeWidth) }),
+          stroke: createDefaultStroke({
+            color: toolOptions.defaultStroke,
+            width: Math.max(2, toolOptions.strokeWidth),
+            dashArray: defaultDashArray,
+            lineCap: defaultLineCap,
+          }),
         });
         onAddObjects([obj], true, `Draw ${drag.tool}`);
       } else {
@@ -2186,12 +2373,18 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
             width: Math.max(4, Math.round(norm.width)),
             height: Math.max(4, Math.round(norm.height)),
             pathData: norm.normalized,
+            opacity: defaultOpacity,
             fill: toolOptions.defaultFillNone
               ? createDefaultFill({ type: 'none', color: toolOptions.defaultFill })
               : createDefaultFill({ color: toolOptions.defaultFill }),
             stroke: toolOptions.defaultStrokeNone
               ? createDefaultStroke({ type: 'none', width: 0, color: toolOptions.defaultStroke })
-              : createDefaultStroke({ color: toolOptions.defaultStroke, width: toolOptions.strokeWidth }),
+              : createDefaultStroke({
+                  color: toolOptions.defaultStroke,
+                  width: toolOptions.strokeWidth,
+                  dashArray: defaultDashArray,
+                  lineCap: defaultLineCap,
+                }),
           });
           onAddObjects([pObj], true, `Draw Perspective Quad (${perspSettings.activePlane})`);
         } else {
@@ -2213,12 +2406,18 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
             sides: toolOptions.polygonSides,
             spikes: toolOptions.starSpikes,
             innerRadiusRatio: 0.45,
+            opacity: defaultOpacity,
             fill: toolOptions.defaultFillNone
               ? createDefaultFill({ type: 'none', color: toolOptions.defaultFill })
               : createDefaultFill({ color: toolOptions.defaultFill }),
             stroke: toolOptions.defaultStrokeNone
               ? createDefaultStroke({ type: 'none', width: 0, color: toolOptions.defaultStroke })
-              : createDefaultStroke({ color: toolOptions.defaultStroke, width: toolOptions.strokeWidth }),
+              : createDefaultStroke({
+                  color: toolOptions.defaultStroke,
+                  width: toolOptions.strokeWidth,
+                  dashArray: defaultDashArray,
+                  lineCap: defaultLineCap,
+                }),
           });
           onAddObjects([shapeObj], true, `Draw ${shapeObj.name}`);
         }
@@ -2253,6 +2452,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         width: norm.width,
         height: norm.height,
         pathData: norm.normalized,
+        opacity: toolOptions.defaultOpacity ?? 1,
         fill:
           drag.tool === 'blob-brush'
             ? createDefaultFill({ color: toolOptions.defaultFillNone ? toolOptions.defaultStroke : toolOptions.defaultFill })
@@ -2263,7 +2463,8 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
             : createDefaultStroke({
                 color: toolOptions.defaultStroke,
                 width: baseW,
-                lineCap: 'round',
+                dashArray: toolOptions.defaultDashArray ?? [],
+                lineCap: toolOptions.defaultLineCap ?? 'round',
                 lineJoin: 'round',
                 widthProfile,
               }),
@@ -2280,7 +2481,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         y: (drag.startWorld.y + drag.currWorld.y) / 2,
       };
       const target = selectedObjects[0] ?? hitTestWorld(mid) ?? hitTestWorld(drag.startWorld) ?? hitTestWorld(drag.currWorld);
-      if (target) {
+      if (target && target.type !== 'group' && target.type !== 'image' && target.type !== 'text') {
         const pd = target.pathData ?? shapeToPathData(target);
         const local = worldToObjectLocal(target, mid);
         const match = findClosestSegmentOnPath(pd, local);
@@ -2524,6 +2725,19 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       ref={containerRef}
       className="relative flex-1 h-full overflow-hidden bg-[var(--vm-bg-canvas-void)] select-none touch-none"
       onWheel={handleWheel}
+      onDoubleClick={() => {
+        if ((activeTool === 'pen' || activeTool === 'curvature') && penPoints.length >= 2) {
+          let trimmed = penPoints;
+          if (trimmed.length >= 3) {
+            const last = trimmed[trimmed.length - 1];
+            const prev = trimmed[trimmed.length - 2];
+            if (Math.hypot(last.x - prev.x, last.y - prev.y) < 3 / view.zoom) {
+              trimmed = trimmed.slice(0, -1);
+            }
+          }
+          commitPenPath(false, trimmed);
+        }
+      }}
       onPointerDown={handleCanvasPointerDown}
       onPointerMove={(e) => {
         if (drag.kind === 'none') handlePointerMove(e);
@@ -3627,7 +3841,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
               activeTool === 'corner-radius' ||
               activeTool === 'smooth') &&
               selectedObjects
-                .filter((obj) => obj.type !== 'group' && obj.type !== 'image')
+                .filter((obj) => obj.type !== 'group' && obj.type !== 'image' && obj.type !== 'text')
                 .map((obj) => {
                 const pd = obj.pathData ?? shapeToPathData(obj);
                 const r = (isTouchLayout ? 8 : 4.5) / view.zoom;
@@ -3740,16 +3954,16 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                               onPointerDown={(e) => {
                                 if (e.pointerType === 'mouse' && e.button !== 0) return;
                                 e.stopPropagation();
-                                const targetIndices = e.shiftKey
+                                const targetIndices = e.shiftKey || virtualShift
                                   ? [idx]
-                                  : activeTool === 'corner-radius' && !e.altKey
+                                  : activeTool === 'corner-radius' && !(e.altKey || virtualAlt)
                                     ? pd.points.map((_, pIdx) => pIdx)
                                     : [idx];
                                 setDrag({
                                   kind: 'corner-radius',
                                   objId: obj.id,
-                                  objX: obj.x,
-                                  objY: obj.y,
+                                  objX: ox,
+                                  objY: oy,
                                   pointIndices: targetIndices,
                                   basePath: structuredClone(pd),
                                   bisector: cornerInfo.bisector,
@@ -3798,7 +4012,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                               if (e.pointerType === 'mouse' && e.button !== 0) return;
                               e.stopPropagation();
                               const clicked = { objId: obj.id, pointIndex: idx };
-                              if (e.shiftKey) {
+                              if (e.shiftKey || virtualShift) {
                                 const exists = selectedAnchors.some((a) => a.objId === obj.id && a.pointIndex === idx);
                                 const next = exists
                                   ? selectedAnchors.filter((a) => !(a.objId === obj.id && a.pointIndex === idx))
@@ -3825,8 +4039,8 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                                 setDrag({
                                   kind: 'anchor-smooth',
                                   objId: obj.id,
-                                  objX: obj.x,
-                                  objY: obj.y,
+                                  objX: ox,
+                                  objY: oy,
                                   pointIndex: idx,
                                   basePath: structuredClone(pd),
                                   anchorWorld: { x: wx, y: wy },

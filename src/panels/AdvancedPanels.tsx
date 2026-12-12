@@ -34,6 +34,7 @@ interface AdvancedPanelProps {
   onChangeDefaultFill?: (hex: string | null) => void;
   onChangeDefaultStroke?: (hex: string | null) => void;
   onChangeDefaultStrokeWidth?: (w: number) => void;
+  onMutateDocSilent?: (updater: (draft: VectorDocument) => void) => void;
 }
 
 export const TransformPanel: React.FC<AdvancedPanelProps> = ({ selectedObjects, onUpdateSelected }) => {
@@ -539,7 +540,7 @@ export const CharacterParagraphPanel: React.FC<AdvancedPanelProps> = ({
   );
 };
 
-export const ArtboardsPanel: React.FC<AdvancedPanelProps> = ({ doc, onCommitDoc, onAddArtboard }) => {
+export const ArtboardsPanel: React.FC<AdvancedPanelProps> = ({ doc, onCommitDoc, onMutateDocSilent, onAddArtboard }) => {
   return (
     <div className="p-3 space-y-3 text-xs">
       <button
@@ -556,7 +557,18 @@ export const ArtboardsPanel: React.FC<AdvancedPanelProps> = ({ doc, onCommitDoc,
           return (
             <div
               key={ab.id}
-              onClick={() => onCommitDoc((d) => { d.activeArtboardId = ab.id; }, 'Select Artboard')}
+              onClick={() => {
+                if (ab.id === doc.activeArtboardId) return;
+                if (onMutateDocSilent) {
+                  onMutateDocSilent((d) => {
+                    d.activeArtboardId = ab.id;
+                  });
+                } else {
+                  onCommitDoc((d) => {
+                    d.activeArtboardId = ab.id;
+                  }, 'Select Artboard');
+                }
+              }}
               className={`p-2 rounded border cursor-pointer space-y-2 ${
                 isActive ? 'border-sky-500 bg-sky-500/10' : 'border-[var(--vm-border)] bg-[var(--vm-bg-elevated)]'
               }`}

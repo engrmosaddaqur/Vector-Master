@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlignCenterHorizontal,
   AlignCenterVertical,
@@ -64,6 +64,11 @@ interface SharedPanelProps {
   onStatus?: (msg: string) => void;
   defaultFillColor?: string;
   defaultStrokeColor?: string;
+  defaultFillNone?: boolean;
+  defaultStrokeNone?: boolean;
+  activeSwatchTarget?: 'fill' | 'stroke';
+  onChangeSwatchTarget?: (t: 'fill' | 'stroke') => void;
+  onSwapDefaultColors?: () => void;
   onChangeDefaultFill?: (hex: string | null) => void;
   onChangeDefaultStroke?: (hex: string | null) => void;
 }
@@ -517,19 +522,34 @@ export const ColorPanel: React.FC<SharedPanelProps> = ({
   onUpdateSelected,
   defaultFillColor = '#38BDF8',
   defaultStrokeColor = '#0F172A',
+  defaultFillNone = false,
+  defaultStrokeNone = false,
+  activeSwatchTarget,
+  onChangeSwatchTarget,
+  onSwapDefaultColors,
   onChangeDefaultFill,
   onChangeDefaultStroke,
 }) => {
-  const [target, setTarget] = useState<'fill' | 'stroke'>('fill');
+  const [localTarget, setLocalTarget] = useState<'fill' | 'stroke'>('fill');
+  const target = activeSwatchTarget ?? localTarget;
+  const setTarget = (t: 'fill' | 'stroke') => {
+    setLocalTarget(t);
+    onChangeSwatchTarget?.(t);
+  };
   const [mode, setMode] = useState<'RGB' | 'HSL' | 'CMYK'>('RGB');
   const [pickingSpectrum, setPickingSpectrum] = useState(false);
   const obj = selectedObjects[0];
   const fillHex = normalizeHex(obj?.fill.color ?? defaultFillColor);
   const strokeHex = normalizeHex(obj?.stroke.color ?? defaultStrokeColor);
   const activeHex = target === 'fill' ? fillHex : strokeHex;
-  const fillNone = obj ? obj.fill.type === 'none' : false;
-  const strokeNone = obj ? obj.stroke.type === 'none' : false;
+  const fillNone = obj ? obj.fill.type === 'none' : defaultFillNone;
+  const strokeNone = obj ? obj.stroke.type === 'none' : defaultStrokeNone;
   const isNone = target === 'fill' ? fillNone : strokeNone;
+  const [hexDraft, setHexDraft] = useState(() => normalizeHex(activeHex).replace('#', ''));
+
+  useEffect(() => {
+    setHexDraft(normalizeHex(activeHex).replace('#', ''));
+  }, [activeHex, target]);
 
   const applyHex = (hex: string) => {
     const clean = normalizeHex(hex);
@@ -600,7 +620,10 @@ export const ColorPanel: React.FC<SharedPanelProps> = ({
           <button
             type="button"
             onClick={() => {
-              if (!obj) return;
+              if (!obj) {
+                onSwapDefaultColors?.();
+                return;
+              }
               onUpdateSelected(
                 (o) => ({
                   fill: { type: o.stroke.type, color: o.stroke.color, gradientId: o.stroke.gradientId },
@@ -810,10 +833,30 @@ export const ColorPanel: React.FC<SharedPanelProps> = ({
           <span className="text-[var(--vm-text-muted)] mr-1 font-mono-tabular text-[10px]">#</span>
           <input
             type="text"
-            value={normalizeHex(activeHex).replace('#', '')}
+            value={hexDraft}
             onChange={(e) => {
               const cleaned = e.target.value.replace(/[^0-9a-fA-F]/g, '').slice(0, 6);
+              setHexDraft(cleaned);
               if (cleaned.length === 6) applyHex(`#${cleaned}`);
+            }}
+            onBlur={() => {
+              if (hexDraft.length === 3) {
+                const expanded = hexDraft
+                  .split('')
+                  .map((c) => `${c}${c}`)
+                  .join('');
+                applyHex(`#${expanded}`);
+                setHexDraft(expanded);
+              } else if (hexDraft.length === 6) {
+                applyHex(`#${hexDraft}`);
+              } else {
+                setHexDraft(normalizeHex(activeHex).replace('#', ''));
+              }
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                (e.currentTarget as HTMLInputElement).blur();
+              }
             }}
             className="w-full bg-transparent font-mono-tabular uppercase focus:outline-none text-[11px]"
           />
@@ -846,14 +889,50 @@ export const ColorPanel: React.FC<SharedPanelProps> = ({
   );
 };
 
-export const SwatchesPanel: React.FC<SharedPanelProps> = ({ doc, selectedObjects, onCommitDoc, onUpdateSelected }) => {
+export const SwatchesPanel: React.FC<SharedPanelProps> = ({
+  doc,
+  selectedObjects,
+  onCommitDoc,
+  onUpdateSelected,
+  defaultFillColor = '#38BDF8',
+  defaultStrokeColor = '#0F172A',
+  activeSwatchTarget,
+  onChangeSwatchTarget,
+  onChangeDefaultFill,
+  onChangeDefaultStroke,
+}) => {
   const [importError, setImportError] = useState<string | null>(null);
+  const [localTarget, setLocalTarget] = useState<'fill' | 'stroke'>('fill');
+  const target = activeSwatchTarget ?? localTarget;
+  const setTarget = (t: 'fill' | 'stroke') => {
+    setLocalTarget(t);
+    onChangeSwatchTarget?.(t);
+  };
 
   const handleSaveCurrent = () => {
-    const color = normalizeHex(selectedObjects[0]?.fill.color ?? '#38BDF8');
+    const obj = selectedObjects[0];
+    const sourceColor =
+      target === 'stroke' ? obj?.stroke.color ?? defaultStrokeColor : obj?.fill.color ?? defaultFillColor;
+    const color = normalizeHex(sourceColor);
     onCommitDoc((d) => {
       d.swatches.push({ id: nextId('sw'), name: color, color, custom: true });
     }, 'Save Swatch');
+  };
+
+  const applySwatch = (sw: { name: string; color: string }) => {
+    if (selectedObjects.length > 0) {
+      if (target === 'stroke') {
+        onUpdateSelected(
+          (o) => ({ stroke: { ...o.stroke, type: 'solid', color: sw.color, width: Math.max(1, o.stroke.width) } }),
+          `Apply Stroke Swatch ${sw.name}`
+        );
+      } else {
+        onUpdateSelected({ fill: { type: 'solid', color: sw.color } }, `Apply Swatch ${sw.name}`);
+      }
+    } else {
+      if (target === 'stroke') onChangeDefaultStroke?.(sw.color);
+      else onChangeDefaultFill?.(sw.color);
+    }
   };
 
   const handleExportPalette = () => {
@@ -874,13 +953,31 @@ export const SwatchesPanel: React.FC<SharedPanelProps> = ({ doc, selectedObjects
         </div>
       )}
       <div className="flex items-center justify-between gap-1">
-        <button
-          type="button"
-          onClick={handleSaveCurrent}
-          className="px-2 py-1 rounded bg-sky-600 hover:bg-sky-500 text-white text-[11px] flex items-center gap-1"
-        >
-          <Plus className="w-3 h-3" /> Save Swatch
-        </button>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={handleSaveCurrent}
+            className="px-2 py-1 rounded bg-sky-600 hover:bg-sky-500 text-white text-[11px] flex items-center gap-1"
+          >
+            <Plus className="w-3 h-3" /> Save Swatch
+          </button>
+          <div className="flex rounded bg-[var(--vm-bg-elevated)] p-0.5 border border-[var(--vm-border)]">
+            <button
+              type="button"
+              onClick={() => setTarget('fill')}
+              className={`px-1.5 py-0.5 rounded text-[10px] ${target === 'fill' ? 'bg-sky-600 text-white' : 'text-[var(--vm-text-secondary)]'}`}
+            >
+              Fill
+            </button>
+            <button
+              type="button"
+              onClick={() => setTarget('stroke')}
+              className={`px-1.5 py-0.5 rounded text-[10px] ${target === 'stroke' ? 'bg-sky-600 text-white' : 'text-[var(--vm-text-secondary)]'}`}
+            >
+              Stroke
+            </button>
+          </div>
+        </div>
         <div className="flex items-center gap-1">
           <label className="p-1.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] cursor-pointer" title="Import Palette JSON">
             <Upload className="w-3 h-3" />
@@ -941,7 +1038,7 @@ export const SwatchesPanel: React.FC<SharedPanelProps> = ({ doc, selectedObjects
             <button
               type="button"
               title={sw.name}
-              onClick={() => onUpdateSelected({ fill: { type: 'solid', color: sw.color } }, `Apply Swatch ${sw.name}`)}
+              onClick={() => applySwatch(sw)}
               className="w-full aspect-square rounded border border-white/20 hover:scale-105 transition-transform"
               style={{ backgroundColor: sw.color }}
             />
@@ -1026,16 +1123,38 @@ export const StrokePanel: React.FC<SharedPanelProps> = ({ selectedObjects, onUpd
             { label: 'Solid', arr: [] },
             { label: 'Dashed', arr: [10, 6] },
             { label: 'Dotted', arr: [2, 6] },
-          ].map((preset) => (
-            <button
-              key={preset.label}
-              type="button"
-              onClick={() => onUpdateSelected((o) => ({ stroke: { ...o.stroke, dashArray: preset.arr } }), `Stroke ${preset.label}`)}
-              className="px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500 text-[11px]"
-            >
-              {preset.label}
-            </button>
-          ))}
+          ].map((preset) => {
+            const dashLen = obj.stroke.dashArray?.length ?? 0;
+            const dashFirst = obj.stroke.dashArray?.[0] ?? 0;
+            const currentKind = dashLen === 0 ? 'Solid' : dashFirst >= 6 ? 'Dashed' : 'Dotted';
+            const isActive = currentKind === preset.label;
+            return (
+              <button
+                key={preset.label}
+                type="button"
+                onClick={() =>
+                  onUpdateSelected(
+                    (o) => ({
+                      stroke: {
+                        ...o.stroke,
+                        type: o.stroke.type === 'none' ? 'solid' : o.stroke.type,
+                        width: Math.max(1, o.stroke.width),
+                        dashArray: preset.arr,
+                      },
+                    }),
+                    `Stroke ${preset.label}`
+                  )
+                }
+                className={`px-2 py-1 rounded border text-[11px] ${
+                  isActive
+                    ? 'bg-sky-600/25 border-sky-500 text-sky-300 font-medium'
+                    : 'bg-[var(--vm-bg-elevated)] border-[var(--vm-border)] hover:border-sky-500'
+                }`}
+              >
+                {preset.label}
+              </button>
+            );
+          })}
         </div>
       </div>
 

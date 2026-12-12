@@ -39,8 +39,17 @@ import {
   validateVmpProject,
 } from './import/fileImporter';
 import { AiAssistantPanel } from './panels/AiAssistantPanel';
-import { AssetLibraryPanel, ExportPanel } from './panels/AdvancedPanels';
-import { ColorPanel, LayersPanel, PropertiesPanel } from './panels/CoreDesignPanels';
+import { AssetLibraryPanel, CharacterParagraphPanel, ExportPanel, TransformPanel } from './panels/AdvancedPanels';
+import {
+  AlignPanel,
+  ColorPanel,
+  GradientPanel,
+  LayersPanel,
+  PathfinderPanel,
+  PropertiesPanel,
+  StrokePanel,
+  SwatchesPanel,
+} from './panels/CoreDesignPanels';
 import { RightDockPanels } from './panels/RightDockPanels';
 import { GRADIENT_PRESETS, OBJECT_STYLE_PRESETS } from './presets/presetsData';
 import { getToolById } from './tools/toolDefinitions';
@@ -398,14 +407,12 @@ export default function App() {
   );
 
   const handleOpenColorPanel = useCallback(() => {
-    if (!editor.openPanels.includes('color')) editor.togglePanel('color');
-    editor.setActiveRightPanel('color');
+    editor.focusPanel('color');
   }, [editor]);
 
   const handleApplyQuickGradient = useCallback(() => {
     if (GRADIENT_PRESETS[0]) editor.applyGradientPreset(GRADIENT_PRESETS[0]);
-    if (!editor.openPanels.includes('gradient')) editor.togglePanel('gradient');
-    editor.setActiveRightPanel('gradient');
+    editor.focusPanel('gradient');
   }, [editor]);
 
   const handleChangeDrawMode = useCallback(
@@ -471,7 +478,7 @@ export default function App() {
       }
       if (mod && key === 'e') {
         e.preventDefault();
-        editor.togglePanel('export');
+        editor.focusPanel('export');
         return;
       }
       if (mod && key === 'c') {
@@ -697,11 +704,15 @@ export default function App() {
       }
 
       if (actionId.startsWith('prop:stroke:')) {
-        const hex = actionId.slice('prop:stroke:'.length);
-        editor.updateSelectedObjects(
-          (o) => ({ stroke: { ...o.stroke, type: 'solid', color: hex, width: Math.max(1, o.stroke.width) } }),
-          'Stroke Color'
-        );
+        const val = actionId.slice('prop:stroke:'.length);
+        if (val === 'none') {
+          editor.updateSelectedObjects((o) => ({ stroke: { ...o.stroke, type: 'none', width: 0 } }), 'No Stroke');
+        } else {
+          editor.updateSelectedObjects(
+            (o) => ({ stroke: { ...o.stroke, type: 'solid', color: val, width: Math.max(1, o.stroke.width) } }),
+            'Stroke Color'
+          );
+        }
         return;
       }
 
@@ -724,19 +735,25 @@ export default function App() {
               : kind === 'centerline'
                 ? [12, 4, 2, 4]
                 : [];
-        editor.updateSelectedObjects(
-          (o) => ({ stroke: { ...o.stroke, dashArray, type: o.stroke.type === 'none' ? 'solid' : o.stroke.type } }),
-          `Stroke ${kind}`
-        );
+        editor.setToolOptions((p) => ({ ...p, defaultDashArray: dashArray }));
+        if (editor.selectedIds.length > 0) {
+          editor.updateSelectedObjects(
+            (o) => ({ stroke: { ...o.stroke, dashArray, type: o.stroke.type === 'none' ? 'solid' : o.stroke.type } }),
+            `Stroke ${kind}`
+          );
+        }
         return;
       }
 
       if (actionId.startsWith('prop:cap:')) {
         const cap = actionId.split(':')[2] as 'butt' | 'round' | 'square';
-        editor.updateSelectedObjects(
-          (o) => ({ stroke: { ...o.stroke, lineCap: cap, type: o.stroke.type === 'none' ? 'solid' : o.stroke.type } }),
-          `Stroke Cap ${cap}`
-        );
+        editor.setToolOptions((p) => ({ ...p, defaultLineCap: cap }));
+        if (editor.selectedIds.length > 0) {
+          editor.updateSelectedObjects(
+            (o) => ({ stroke: { ...o.stroke, lineCap: cap, type: o.stroke.type === 'none' ? 'solid' : o.stroke.type } }),
+            `Stroke Cap ${cap}`
+          );
+        }
         return;
       }
 
@@ -768,18 +785,22 @@ export default function App() {
               ...(o.type === 'rect' && preset.cornerRadius !== undefined
                 ? { rx: preset.cornerRadius, ry: preset.cornerRadius }
                 : {}),
-              ...(preset.shadow
-                ? {
-                    dropShadow: {
+              effects: {
+                ...o.effects,
+                dropShadow: preset.shadow
+                  ? {
                       enabled: true,
                       dx: preset.shadow.dx,
                       dy: preset.shadow.dy,
                       blur: preset.shadow.blur,
                       color: preset.shadow.color,
                       opacity: preset.shadow.opacity,
+                    }
+                  : {
+                      ...(o.effects?.dropShadow ?? { dx: 0, dy: 4, blur: 10, color: '#000000', opacity: 0.2 }),
+                      enabled: false,
                     },
-                  }
-                : {}),
+              },
             }),
             `Style: ${preset.name}`
           );
@@ -791,7 +812,11 @@ export default function App() {
 
       if (actionId.startsWith('prop:opacity:')) {
         const pct = Math.max(0, Math.min(100, Number(actionId.split(':')[2]) || 100));
-        editor.updateSelectedObjects({ opacity: Number((pct / 100).toFixed(2)) }, `Opacity ${pct}%`);
+        const normalized = Number((pct / 100).toFixed(2));
+        editor.setToolOptions((p) => ({ ...p, defaultOpacity: normalized }));
+        if (editor.selectedIds.length > 0) {
+          editor.updateSelectedObjects({ opacity: normalized }, `Opacity ${pct}%`);
+        }
         return;
       }
 
@@ -849,8 +874,7 @@ export default function App() {
           importFileInputRef.current?.click();
           break;
         case 'file:export':
-          if (!editor.openPanels.includes('export')) editor.togglePanel('export');
-          editor.setActiveRightPanel('export');
+          editor.focusPanel('export');
           setIsHomeView(false);
           break;
         case 'file:doc-setup':
@@ -1197,6 +1221,7 @@ export default function App() {
       activeTool={editor.activeTool}
       setActiveTool={editor.setActiveTool}
       toolOptions={editor.toolOptions}
+      onUpdateToolOptions={editor.setToolOptions}
       view={editor.view}
       setView={editor.setView}
       onCommitDoc={editor.commitDoc}
@@ -1244,29 +1269,51 @@ export default function App() {
       onAddLayer: editor.addLayer,
       onDeleteLayer: editor.deleteLayer,
       onDuplicateLayer: editor.duplicateLayer,
+      onAddObjects: editor.addObjects,
+      onStatus: editor.setStatusMessage,
+      defaultFillColor: editor.toolOptions.defaultFill,
+      defaultStrokeColor: editor.toolOptions.defaultStroke,
+      defaultFillNone: editor.toolOptions.defaultFillNone,
+      defaultStrokeNone: editor.toolOptions.defaultStrokeNone,
+      activeSwatchTarget,
+      onChangeSwatchTarget: setActiveSwatchTarget,
+      onSwapDefaultColors: swapDefaultOrSelectionColors,
+      onChangeDefaultFill: (hex: string | null) =>
+        editor.setToolOptions((p) =>
+          hex === null ? { ...p, defaultFillNone: true } : { ...p, defaultFill: hex, defaultFillNone: false }
+        ),
+      onChangeDefaultStroke: (hex: string | null) =>
+        editor.setToolOptions((p) =>
+          hex === null ? { ...p, defaultStrokeNone: true } : { ...p, defaultStroke: hex, defaultStrokeNone: false }
+        ),
+    };
+    const advProps = {
+      doc: editor.doc,
+      activeArtboard: editor.activeArtboard,
+      selectedObjects: editor.selectedObjects,
+      selectedIds: editor.selectedIds,
+      history: editor.history,
+      historyIndex: editor.historyIndex,
+      onJumpHistory: editor.jumpToHistory,
+      onCommitDoc: editor.commitDoc,
+      onUpdateSelected: editor.updateSelectedObjects,
+      onAddObjects: editor.addObjects,
+      onAddArtboard: editor.addArtboard,
+      onApplyPalette: editor.applyColorPaletteToSelection,
+      onExpandToPaths: editor.expandSelectedToPaths,
+      onMutateDocSilent: editor.mutateDocSilent,
     };
     if (pid === 'properties') return <PropertiesPanel {...sharedProps} />;
     if (pid === 'color') return <ColorPanel {...sharedProps} />;
+    if (pid === 'swatches') return <SwatchesPanel {...sharedProps} />;
+    if (pid === 'stroke') return <StrokePanel {...sharedProps} />;
+    if (pid === 'gradient') return <GradientPanel {...sharedProps} />;
+    if (pid === 'align') return <AlignPanel {...sharedProps} />;
+    if (pid === 'pathfinder') return <PathfinderPanel {...sharedProps} />;
     if (pid === 'layers') return <LayersPanel {...sharedProps} />;
-    if (pid === 'assets') {
-      return (
-        <AssetLibraryPanel
-          doc={editor.doc}
-          activeArtboard={editor.activeArtboard}
-          selectedObjects={editor.selectedObjects}
-          selectedIds={editor.selectedIds}
-          history={editor.history}
-          historyIndex={editor.historyIndex}
-          onJumpHistory={editor.jumpToHistory}
-          onCommitDoc={editor.commitDoc}
-          onUpdateSelected={editor.updateSelectedObjects}
-          onAddObjects={editor.addObjects}
-          onAddArtboard={editor.addArtboard}
-          onApplyPalette={editor.applyColorPaletteToSelection}
-          onExpandToPaths={editor.expandSelectedToPaths}
-        />
-      );
-    }
+    if (pid === 'transform') return <TransformPanel {...advProps} />;
+    if (pid === 'character' || pid === 'paragraph') return <CharacterParagraphPanel {...advProps} />;
+    if (pid === 'assets') return <AssetLibraryPanel {...advProps} />;
     if (pid === 'export') return <ExportPanel doc={editor.doc} selectedIds={editor.selectedIds} onStatus={editor.setStatusMessage} />;
     if (pid === 'ai-assistant') {
       return (
@@ -1290,9 +1337,10 @@ export default function App() {
     const clamped = Math.max(0, Math.min(editor.doc.artboards.length - 1, idx));
     const ab = editor.doc.artboards[clamped];
     if (!ab) return;
-    editor.commitDoc((d) => {
+    editor.mutateDocSilent((d) => {
       d.activeArtboardId = ab.id;
-    }, `Focus ${ab.name}`);
+    });
+    editor.setStatusMessage(`Active Artboard: ${ab.name}`);
   };
 
   return (
@@ -1352,6 +1400,12 @@ export default function App() {
           onSetNoneColor={setNoneColor}
           onChangeFill={handleChangeFill}
           onChangeStroke={handleChangeStroke}
+          onChangeUnits={(unit) => {
+            editor.commitDoc((d) => {
+              d.units = unit;
+            }, `Ruler Units (${unit})`);
+            editor.setStatusMessage(`Ruler units: ${unit}`);
+          }}
           onOpenColorPanel={handleOpenColorPanel}
           onApplyQuickGradient={handleApplyQuickGradient}
           drawMode={editor.toolOptions.drawMode}
@@ -1396,6 +1450,7 @@ export default function App() {
               setView={editor.setView}
               openPanels={editor.openPanels}
               onTogglePanel={editor.togglePanel}
+              onFocusPanel={editor.focusPanel}
               onResetWorkspace={editor.resetWorkspace}
               canUndo={editor.historyIndex > 0}
               canRedo={editor.historyIndex < editor.history.length - 1}
@@ -1404,8 +1459,7 @@ export default function App() {
               onAction={handleMenuAction}
               onOpenTemplates={() => setPresetModal({ open: true, tab: 'templates' })}
               onOpenAi={() => {
-                if (!editor.openPanels.includes('ai-assistant')) editor.togglePanel('ai-assistant');
-                editor.setActiveRightPanel('ai-assistant');
+                editor.focusPanel('ai-assistant');
                 setIsHomeView(false);
               }}
               isHomeView={isHomeView}
@@ -1452,8 +1506,7 @@ export default function App() {
                 }
               }}
               onOpenAi={() => {
-                if (!editor.openPanels.includes('ai-assistant')) editor.togglePanel('ai-assistant');
-                editor.setActiveRightPanel('ai-assistant');
+                editor.focusPanel('ai-assistant');
                 setIsHomeView(false);
               }}
             />
@@ -1586,8 +1639,10 @@ export default function App() {
                     openPanels={editor.openPanels}
                     activeRightPanel={editor.activeRightPanel}
                     setActiveRightPanel={editor.setActiveRightPanel}
+                    panelFocusNonce={editor.panelFocusNonce}
                     onTogglePanel={editor.togglePanel}
                     onCommitDoc={editor.commitDoc}
+                    onMutateDocSilent={editor.mutateDocSilent}
                     onUpdateSelected={editor.updateSelectedObjects}
                     onAddObjects={editor.addObjects}
                     onAlign={editor.alignSelected}
@@ -1604,6 +1659,11 @@ export default function App() {
                     defaultFillColor={editor.toolOptions.defaultFill}
                     defaultStrokeColor={editor.toolOptions.defaultStroke}
                     defaultStrokeWidth={editor.toolOptions.strokeWidth}
+                    defaultFillNone={editor.toolOptions.defaultFillNone}
+                    defaultStrokeNone={editor.toolOptions.defaultStrokeNone}
+                    activeSwatchTarget={activeSwatchTarget}
+                    onChangeSwatchTarget={setActiveSwatchTarget}
+                    onSwapDefaultColors={swapDefaultOrSelectionColors}
                     onChangeDefaultFill={(hex) =>
                       editor.setToolOptions((p) =>
                         hex === null ? { ...p, defaultFillNone: true } : { ...p, defaultFill: hex, defaultFillNone: false }
@@ -1690,9 +1750,9 @@ export default function App() {
                       <select
                         value={editor.doc.activeArtboardId}
                         onChange={(e) =>
-                          editor.commitDoc((d) => {
+                          editor.mutateDocSilent((d) => {
                             d.activeArtboardId = e.target.value;
-                          }, 'Switch Artboard')
+                          })
                         }
                         className="bg-transparent px-1 text-[11px] font-mono-tabular focus:outline-none max-w-[140px]"
                       >

@@ -63,6 +63,7 @@ interface TitleMenuBarProps {
   setView: React.Dispatch<React.SetStateAction<ViewSettings>>;
   openPanels: PanelId[];
   onTogglePanel: (p: PanelId) => void;
+  onFocusPanel?: (p: PanelId) => void;
   onResetWorkspace: () => void;
   canUndo: boolean;
   canRedo: boolean;
@@ -94,6 +95,7 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
   setView,
   openPanels,
   onTogglePanel,
+  onFocusPanel,
   onResetWorkspace,
   canUndo,
   canRedo,
@@ -180,13 +182,19 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
       { label: 'Keyboard Shortcuts...', action: () => onAction('help:shortcuts') },
     ],
     Object: [
-      { label: 'Transform Panel...', disabled: !hasSelection, action: () => onTogglePanel('transform') },
+      { label: 'Transform Panel...', disabled: !hasSelection, action: () => (onFocusPanel ?? onTogglePanel)('transform') },
       { label: 'Bring to Front', shortcut: 'Ctrl+Shift+]', disabled: !hasSelection, action: () => onAction('obj:front') },
       { label: 'Bring Forward', disabled: !hasSelection, action: () => onAction('obj:forward') },
       { label: 'Send Backward', disabled: !hasSelection, action: () => onAction('obj:backward') },
       { label: 'Send to Back', shortcut: 'Ctrl+Shift+[', disabled: !hasSelection, action: () => onAction('obj:back'), divider: true },
       { label: 'Group', shortcut: 'Ctrl+G', disabled: !multiSelection, action: () => onAction('obj:group') },
-      { label: 'Ungroup', shortcut: 'Ctrl+Shift+G', disabled: !hasSelection, action: () => onAction('obj:ungroup'), divider: true },
+      {
+        label: 'Ungroup',
+        shortcut: 'Ctrl+Shift+G',
+        disabled: !selectedObjects.some((o) => o.type === 'group' && Boolean(o.childrenIds?.length)),
+        action: () => onAction('obj:ungroup'),
+        divider: true,
+      },
       { label: 'Lock Selection', disabled: !hasSelection, action: () => onAction('obj:lock') },
       { label: 'Unlock All', action: () => onAction('obj:unlock-all') },
       { label: 'Hide Selection', disabled: !hasSelection, action: () => onAction('obj:hide') },
@@ -200,10 +208,14 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
     ],
     Type: [
       { label: 'Create Text Object', shortcut: 'T', action: () => onAction('type:create') },
-      { label: 'Character Panel', action: () => onTogglePanel('character') },
-      { label: 'Paragraph Panel', action: () => onTogglePanel('paragraph') },
+      { label: 'Character Panel', action: () => (onFocusPanel ?? onTogglePanel)('character') },
+      { label: 'Paragraph Panel', action: () => (onFocusPanel ?? onTogglePanel)('paragraph') },
       { label: 'Insert Bangla Typography (বাংলা)', action: () => onAction('type:bangla'), divider: true },
-      { label: 'Convert to Outlines', disabled: !hasSelection, action: () => onAction('obj:expand') },
+      {
+        label: 'Convert to Outlines',
+        disabled: !selectedObjects.some((o) => o.type !== 'group' && o.type !== 'image'),
+        action: () => onAction('obj:expand'),
+      },
       { label: 'Create Text on Path', action: () => onAction('type:on-path') },
     ],
     Select: [
@@ -222,7 +234,7 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
       { label: 'Set 50% Opacity', disabled: !hasSelection, action: () => onAction('fx:opacity-50') },
       { label: 'Set 100% Opacity', disabled: !hasSelection, action: () => onAction('fx:opacity-100') },
       { label: 'Multiply Blend Mode', disabled: !hasSelection, action: () => onAction('fx:blend-multiply') },
-      { label: 'Appearance & Effects Panel...', action: () => onTogglePanel('appearance') },
+      { label: 'Appearance & Effects Panel...', action: () => (onFocusPanel ?? onTogglePanel)('appearance') },
     ],
     View: [
       { label: 'Zoom In', shortcut: 'Ctrl++', action: () => onAction('view:zoom-in') },
@@ -312,14 +324,17 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
       }
     }
     return results.slice(0, 12);
-  }, [searchQuery]);
+  }, [searchQuery, menus]);
 
   const currentFillHex = normalizeHex(firstSel?.fill.color || toolOptions.defaultFill);
   const currentStrokeHex = normalizeHex(firstSel?.stroke.color || toolOptions.defaultStroke);
+  const strokeIsNone = firstSel ? firstSel.stroke.type === 'none' : Boolean(toolOptions.defaultStrokeNone);
   const currentStrokeWidth = firstSel ? firstSel.stroke.width : toolOptions.strokeWidth;
-  const currentOpacity = firstSel ? Math.round(firstSel.opacity * 100) : 100;
-  const currentDash = firstSel?.stroke.dashArray ?? [];
-  const currentCap = firstSel?.stroke.lineCap ?? 'round';
+  const currentOpacity = firstSel
+    ? Math.round(firstSel.opacity * 100)
+    : Math.round((toolOptions.defaultOpacity ?? 1) * 100);
+  const currentDash = firstSel ? (firstSel.stroke.dashArray ?? []) : (toolOptions.defaultDashArray ?? []);
+  const currentCap = firstSel ? (firstSel.stroke.lineCap ?? 'round') : (toolOptions.defaultLineCap ?? 'round');
   const dashKind =
     currentDash.length === 0
       ? 'uniform'
@@ -641,9 +656,22 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
                 />
                 <span
                   className="absolute inset-0 pointer-events-none flex items-center justify-center bg-[var(--vm-bg-app)]"
-                  style={{ border: `3px solid ${currentStrokeHex}` }}
-                />
+                  style={{ border: strokeIsNone ? '2px solid #94A3B8' : `3px solid ${currentStrokeHex}` }}
+                >
+                  {strokeIsNone && <span className="block w-full h-0.5 bg-rose-500 -rotate-45" />}
+                </span>
               </label>
+              <button
+                type="button"
+                title="No Stroke"
+                onClick={() => {
+                  setToolOptions((p) => ({ ...p, defaultStrokeNone: true }));
+                  if (hasSelection) onAction('prop:stroke:none');
+                }}
+                className="p-0.5 rounded hover:bg-rose-500/15 text-[var(--vm-text-muted)] hover:text-rose-400"
+              >
+                <Ban className="w-3 h-3" />
+              </button>
               <span className="text-[11px] text-[var(--vm-text-muted)]">Stroke:</span>
               <input
                 type="number"
@@ -692,6 +720,7 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
                 value={currentOpacity}
                 onChange={(e) => {
                   const pct = Math.max(0, Math.min(100, Number(e.target.value) || 0));
+                  setToolOptions((p) => ({ ...p, defaultOpacity: Number((pct / 100).toFixed(2)) }));
                   if (hasSelection) onAction(`prop:opacity:${pct}`);
                 }}
                 className="w-11 px-1 py-0.5 rounded-xs bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-[var(--vm-text-primary)] text-center text-[11px]"

@@ -888,13 +888,32 @@ test('Interactive Guide Lines, Resize Smart Guides & Ruler Units (px/mm/in) + CI
   });
   assert.equal(snapInch.position, ab.x + 96);
 
-  // Workflow file check for APK + EXE build
+  // Workflow & Electron Builder file checks for APK + EXE build
   const wfPath = path.resolve(process.cwd(), '.github/workflows/build-apk-and-exe.yml');
   assert.ok(fs.existsSync(wfPath), 'Unified APK & EXE workflow must exist');
   const wfText = fs.readFileSync(wfPath, 'utf8');
   assert.ok(wfText.includes('VECTOR-MASTER.apk'));
   assert.ok(wfText.includes('VECTOR-MASTER-Setup.exe'));
   assert.ok(wfText.includes('VECTOR-MASTER-Portable.exe'));
+  assert.ok(wfText.includes('softprops/action-gh-release@v3'), 'Must use non-deprecated action-gh-release@v3');
+  assert.ok(wfText.includes('packages: |\n'), 'Android SDK packages must use multiline YAML block');
+  assert.ok(wfText.includes('--win nsis portable --x64'), 'Windows build must explicitly build NSIS and Portable x64');
+
+  const ebPath = path.resolve(process.cwd(), 'electron-builder.yml');
+  assert.ok(fs.existsSync(ebPath), 'electron-builder.yml must exist');
+  const ebText = fs.readFileSync(ebPath, 'utf8');
+  assert.ok(ebText.includes('signExecutable: false'), 'signExecutable: false avoids winCodeSign symlink failure on Windows CI');
+});
+
+test('Studio Wiring Regression Checks: Style Presets, Shortcuts Modal, Panel Focus & Tool Definitions', () => {
+  const appText = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+  assert.ok(!appText.includes('dropShadow: {\n                      enabled: true'), 'Drop shadow preset must nest inside effects.dropShadow');
+  assert.ok(appText.includes('effects: {'), 'Style preset must update effects.dropShadow');
+  assert.ok(appText.includes('editor.focusPanel('), 'Panel opens from menus/shortcuts must use focusPanel');
+
+  const modalsText = fs.readFileSync(path.resolve(process.cwd(), 'src/components/StudioModals.tsx'), 'utf8');
+  assert.ok(!modalsText.includes("['Shift+D', 'Measure & Dimension Tool']"), 'Shift+D shortcut label must match Cycle Draw Mode');
+  assert.ok(modalsText.includes("['Shift+D', 'Cycle Draw Mode']"), 'Shortcuts modal must list Shift+D as Cycle Draw Mode');
 });
 
 async function runAll() {

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlignCenterHorizontal,
   Brush,
@@ -76,9 +76,16 @@ interface RightDockPanelsProps {
   defaultFillColor?: string;
   defaultStrokeColor?: string;
   defaultStrokeWidth?: number;
+  defaultFillNone?: boolean;
+  defaultStrokeNone?: boolean;
+  activeSwatchTarget?: 'fill' | 'stroke';
+  onChangeSwatchTarget?: (t: 'fill' | 'stroke') => void;
+  onSwapDefaultColors?: () => void;
   onChangeDefaultFill?: (hex: string | null) => void;
   onChangeDefaultStroke?: (hex: string | null) => void;
   onChangeDefaultStrokeWidth?: (w: number) => void;
+  panelFocusNonce?: number;
+  onMutateDocSilent?: (updater: (draft: VectorDocument) => void) => void;
 }
 
 const PANEL_META: Record<PanelId, { label: string; icon: React.ReactNode }> = {
@@ -103,7 +110,7 @@ const PANEL_META: Record<PanelId, { label: string; icon: React.ReactNode }> = {
 };
 
 const STACK_TOP_TABS: PanelId[] = ['layers', 'artboards'];
-const STACK_MID_TABS: PanelId[] = ['swatches', 'appearance', 'stroke', 'pathfinder', 'align', 'gradient'];
+const STACK_MID_TABS: PanelId[] = ['swatches', 'appearance', 'stroke', 'pathfinder', 'align', 'gradient', 'transform'];
 const STACK_BOT_TABS: PanelId[] = ['color', 'properties', 'character', 'export'];
 const STACK_FOOTER_TABS: PanelId[] = ['doc-info', 'assets', 'history', 'ai-assistant'];
 const ALL_RAIL_PANELS: PanelId[] = [
@@ -150,26 +157,49 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
     window.addEventListener('mouseup', onUp);
   };
 
-  const selectRailPanel = (pid: PanelId) => {
-    if (!props.openPanels.includes(pid)) props.onTogglePanel(pid);
-    props.setActiveRightPanel(pid);
+  useEffect(() => {
+    if (!props.panelFocusNonce) return;
+    const pid = props.activeRightPanel;
+    const resolved: PanelId = pid === 'paragraph' ? 'character' : pid;
     setCollapsed(false);
-
-    if (STACK_TOP_TABS.includes(pid)) {
+    if (STACK_TOP_TABS.includes(resolved)) {
       setStackedMode(true);
-      setTopTab(pid);
-    } else if (STACK_MID_TABS.includes(pid)) {
+      setTopTab(resolved);
+    } else if (STACK_MID_TABS.includes(resolved)) {
       setStackedMode(true);
-      setMidTab(pid);
-    } else if (STACK_BOT_TABS.includes(pid)) {
+      setMidTab(resolved);
+    } else if (STACK_BOT_TABS.includes(resolved)) {
       setStackedMode(true);
-      setBotTab(pid);
-    } else if (STACK_FOOTER_TABS.includes(pid)) {
+      setBotTab(resolved);
+    } else if (STACK_FOOTER_TABS.includes(resolved)) {
       setStackedMode(true);
-      setFooterTab(pid);
+      setFooterTab(resolved);
       setFooterExpanded(true);
     } else {
-      // Panels outside the 4 stacks (transform, paragraph) open in single-panel focus
+      setStackedMode(false);
+    }
+  }, [props.panelFocusNonce, props.activeRightPanel]);
+
+  const selectRailPanel = (pid: PanelId) => {
+    const resolved: PanelId = pid === 'paragraph' ? 'character' : pid;
+    if (!props.openPanels.includes(resolved)) props.onTogglePanel(resolved);
+    props.setActiveRightPanel(resolved);
+    setCollapsed(false);
+
+    if (STACK_TOP_TABS.includes(resolved)) {
+      setStackedMode(true);
+      setTopTab(resolved);
+    } else if (STACK_MID_TABS.includes(resolved)) {
+      setStackedMode(true);
+      setMidTab(resolved);
+    } else if (STACK_BOT_TABS.includes(resolved)) {
+      setStackedMode(true);
+      setBotTab(resolved);
+    } else if (STACK_FOOTER_TABS.includes(resolved)) {
+      setStackedMode(true);
+      setFooterTab(resolved);
+      setFooterExpanded(true);
+    } else {
       setStackedMode(false);
     }
   };

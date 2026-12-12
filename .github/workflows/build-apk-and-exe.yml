@@ -61,6 +61,7 @@ jobs:
     env:
       CI: 'true'
       CAPACITOR_TELEMETRY: 'false'
+      GRADLE_OPTS: '-Dorg.gradle.jvmargs=-Xmx3072m -XX:+HeapDumpOnOutOfMemoryError'
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -79,7 +80,10 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
         with:
-          packages: platform-tools build-tools;35.0.0 platforms;android-35
+          packages: |
+            platform-tools
+            build-tools;35.0.0
+            platforms;android-35
 
       - name: Cache Gradle Packages
         uses: actions/cache@v4
@@ -140,6 +144,11 @@ jobs:
           fi
           cp "$APK_PATH" ../VECTOR-MASTER.apk
           ls -lh ../VECTOR-MASTER.apk
+          {
+            echo "### Android APK Built"
+            echo "- Artifact: \`VECTOR-MASTER-Android-APK\` (\`VECTOR-MASTER.apk\`)"
+            echo "- Size: $(stat -c%s ../VECTOR-MASTER.apk) bytes"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Downloadable Android APK Artifact
         uses: actions/upload-artifact@v4
@@ -159,10 +168,24 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
+      - name: Enable Windows Developer Mode for Symlink Safety
+        shell: cmd
+        run: reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock" /t REG_DWORD /f /v "AllowDevelopmentWithoutDevLicense" /d "1"
+
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
           node-version: '22'
+
+      - name: Cache Electron & Electron Builder Binaries
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/AppData/Local/electron/Cache
+            ~/AppData/Local/electron-builder/Cache
+          key: electron-win-${{ runner.os }}-${{ hashFiles('package.json', 'electron-builder.yml') }}
+          restore-keys: |
+            electron-win-${{ runner.os }}-
 
       - name: Install Dependencies & Electron Builder
         shell: bash
@@ -182,12 +205,19 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: |
           set -euo pipefail
+          unset CSC_LINK WIN_CSC_LINK || true
           ELECTRON_VER="$(node -p "require('./node_modules/electron/package.json').version" | tr -d '\r\n')"
           echo "Packaging Windows EXE with Electron $ELECTRON_VER..."
-          npx electron-builder --win --config electron-builder.yml -c.electronVersion="$ELECTRON_VER"
+          npx electron-builder --win nsis portable --x64 --config electron-builder.yml -c.electronVersion="$ELECTRON_VER"
           ls -lh release-builds/
           test -f release-builds/VECTOR-MASTER-Setup.exe
           test -f release-builds/VECTOR-MASTER-Portable.exe
+          {
+            echo "### Windows Executables Built"
+            echo "- Artifact: \`VECTOR-MASTER-Windows-EXE\`"
+            echo "- Installer: \`VECTOR-MASTER-Setup.exe\` ($(stat -c%s release-builds/VECTOR-MASTER-Setup.exe) bytes)"
+            echo "- Portable: \`VECTOR-MASTER-Portable.exe\` ($(stat -c%s release-builds/VECTOR-MASTER-Portable.exe) bytes)"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Downloadable Windows EXE Artifacts
         uses: actions/upload-artifact@v4
@@ -201,6 +231,8 @@ jobs:
 
   publish-downloadable-release:
     name: Publish Direct Download Release
+    permissions:
+      contents: write
     needs: [build-android-apk, build-windows-exe]
     if: ${{ always() && github.event_name != 'pull_request' && (needs.build-android-apk.result == 'success' || needs.build-windows-exe.result == 'success') }}
     runs-on: ubuntu-latest
@@ -227,22 +259,35 @@ jobs:
           ls -lh
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
+          {
+            echo "### Downloadable Packages Ready"
+            echo "Files are attached to the GitHub Release AND available under the **Artifacts** section of this workflow run:"
+            for f in *; do
+              echo "- \`$f\` ($(stat -c%s "$f") bytes)"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Publish Tagged Release (v*)
         if: ${{ startsWith(github.ref, 'refs/tags/v') }}
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
+          token: ${{ secrets.GITHUB_TOKEN }}
           generate_release_notes: true
+          overwrite_files: true
+          fail_on_unmatched_files: true
           files: dist-downloads/*
 
       - name: Update Rolling Downloadable Pre-Release (latest-build)
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
+          token: ${{ secrets.GITHUB_TOKEN }}
           tag_name: latest-build
           name: VECTOR MASTER — Latest Automatic Build
           prerelease: true
           make_latest: 'false'
+          overwrite_files: true
+          fail_on_unmatched_files: true
           body: |
             Automatic CI build from `${{ github.ref_name }}` (`${{ github.sha }}`).
 
