@@ -145,7 +145,46 @@ export function renderVectorMasterIconRgba(size, transparentBackground = false) 
   return buf;
 }
 
-function buildIcoFromPngBuffers(entries) {
+function encodeRgbaToIcoBmpDib(size, rgba) {
+  const andRowStride = Math.ceil(size / 32) * 4;
+  const xorSize = size * size * 4;
+  const andSize = andRowStride * size;
+  const header = Buffer.alloc(40, 0);
+  header.writeUInt32LE(40, 0); // biSize
+  header.writeInt32LE(size, 4); // biWidth
+  header.writeInt32LE(size * 2, 8); // biHeight (XOR + AND mask)
+  header.writeUInt16LE(1, 12); // biPlanes
+  header.writeUInt16LE(32, 14); // biBitCount
+  header.writeUInt32LE(0, 16); // BI_RGB
+  header.writeUInt32LE(xorSize + andSize, 20); // biSizeImage
+
+  const xorBuf = Buffer.alloc(xorSize);
+  const andBuf = Buffer.alloc(andSize, 0);
+
+  for (let y = 0; y < size; y++) {
+    const srcY = size - 1 - y; // ICO DIB rows are stored bottom-up
+    for (let x = 0; x < size; x++) {
+      const srcIdx = (srcY * size + x) * 4;
+      const dstIdx = (y * size + x) * 4;
+      const r = rgba[srcIdx];
+      const g = rgba[srcIdx + 1];
+      const b = rgba[srcIdx + 2];
+      const a = rgba[srcIdx + 3];
+      xorBuf[dstIdx] = b;
+      xorBuf[dstIdx + 1] = g;
+      xorBuf[dstIdx + 2] = r;
+      xorBuf[dstIdx + 3] = a;
+      if (a < 128) {
+        const byteIdx = y * andRowStride + (x >> 3);
+        andBuf[byteIdx] |= 0x80 >> (x & 7);
+      }
+    }
+  }
+
+  return Buffer.concat([header, xorBuf, andBuf]);
+}
+
+function buildIcoFromEntries(entries) {
   const header = Buffer.alloc(6);
   header.writeUInt16LE(0, 0);
   header.writeUInt16LE(1, 2); // ICON
@@ -154,7 +193,7 @@ function buildIcoFromPngBuffers(entries) {
   const dirEntries = [];
   let offset = 6 + entries.length * 16;
 
-  for (const { size, png } of entries) {
+  for (const { size, data } of entries) {
     const dir = Buffer.alloc(16);
     dir[0] = size >= 256 ? 0 : size;
     dir[1] = size >= 256 ? 0 : size;
@@ -162,13 +201,13 @@ function buildIcoFromPngBuffers(entries) {
     dir[3] = 0;
     dir.writeUInt16LE(1, 4);
     dir.writeUInt16LE(32, 6);
-    dir.writeUInt32LE(png.length, 8);
+    dir.writeUInt32LE(data.length, 8);
     dir.writeUInt32LE(offset, 12);
     dirEntries.push(dir);
-    offset += png.length;
+    offset += data.length;
   }
 
-  return Buffer.concat([header, ...dirEntries, ...entries.map((e) => e.png)]);
+  return Buffer.concat([header, ...dirEntries, ...entries.map((e) => e.data)]);
 }
 
 function main() {
@@ -177,11 +216,14 @@ function main() {
   fs.mkdirSync(path.join(root, 'public/icons'), { recursive: true });
 
   const icoSizes = [16, 32, 48, 256];
-  const icoEntries = icoSizes.map((size) => ({
-    size,
-    png: encodeRgbaToPng(size, size, renderVectorMasterIconRgba(size, false)),
-  }));
-  fs.writeFileSync(path.join(root, 'desktop/icon.ico'), buildIcoFromPngBuffers(icoEntries));
+  const icoEntries = icoSizes.map((size) => {
+    const rgba = renderVectorMasterIconRgba(size, false);
+    return {
+      size,
+      data: size >= 256 ? encodeRgbaToPng(size, size, rgba) : encodeRgbaToIcoBmpDib(size, rgba),
+    };
+  });
+  fs.writeFileSync(path.join(root, 'desktop/icon.ico'), buildIcoFromEntries(icoEntries));
 
   const png512 = encodeRgbaToPng(512, 512, renderVectorMasterIconRgba(512, false));
   const png192 = encodeRgbaToPng(192, 192, renderVectorMasterIconRgba(192, false));

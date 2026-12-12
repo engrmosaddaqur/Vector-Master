@@ -2,11 +2,11 @@ name: Build Downloadable APK & Windows EXE
 
 on:
   push:
-    branches: [main, master]
+    branches: ['**']
     tags:
       - 'v*'
   pull_request:
-    branches: [main, master]
+    branches: ['**']
   workflow_dispatch:
     inputs:
       target:
@@ -34,10 +34,10 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 20
+      - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: '22'
 
       - name: Install Dependencies
         run: npm install --no-audit --no-fund --legacy-peer-deps
@@ -56,7 +56,6 @@ jobs:
 
   build-android-apk:
     name: Build Android APK
-    needs: [verify]
     if: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.target == 'both' || github.event.inputs.target == 'android' }}
     runs-on: ubuntu-latest
     env:
@@ -66,10 +65,10 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 20
+      - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: '22'
 
       - name: Setup Java 21 (Temurin)
         uses: actions/setup-java@v4
@@ -79,6 +78,8 @@ jobs:
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools build-tools;35.0.0 platforms;android-35
 
       - name: Cache Gradle Packages
         uses: actions/cache@v4
@@ -116,13 +117,15 @@ jobs:
           set -euo pipefail
           cd android
           chmod +x gradlew
-          if [ -n "$(printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]')" ] && [ -n "$(printf '%s' "$KEY_ALIAS" | tr -d '[:space:]')" ]; then
+          CLEAN_B64="$(printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]')"
+          CLEAN_ALIAS="$(printf '%s' "$KEY_ALIAS" | tr -d '[:space:]')"
+          if [ -n "$CLEAN_B64" ] && [ -n "$CLEAN_ALIAS" ]; then
             echo "Building signed release APK..."
-            printf '%s' "$KEYSTORE_BASE64" | base64 --decode > app/release.keystore
+            printf '%s' "$CLEAN_B64" | base64 --decode > app/release.keystore
             ./gradlew assembleRelease --no-daemon --stacktrace \
               -Pandroid.injected.signing.store.file=release.keystore \
               -Pandroid.injected.signing.store.password="$KEYSTORE_PASSWORD" \
-              -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
+              -Pandroid.injected.signing.key.alias="$CLEAN_ALIAS" \
               -Pandroid.injected.signing.key.password="$KEY_PASSWORD"
             rm -f app/release.keystore
             APK_PATH="$(find app/build/outputs/apk/release -name '*.apk' -type f | head -n 1)"
@@ -148,7 +151,6 @@ jobs:
 
   build-windows-exe:
     name: Build Windows EXE (Installer & Portable)
-    needs: [verify]
     if: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.target == 'both' || github.event.inputs.target == 'windows' }}
     runs-on: windows-latest
     env:
@@ -157,10 +159,10 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 20
+      - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: '22'
 
       - name: Install Dependencies & Electron Builder
         shell: bash
@@ -180,7 +182,8 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: |
           set -euo pipefail
-          ELECTRON_VER="$(node -p "require('./node_modules/electron/package.json').version")"
+          ELECTRON_VER="$(node -p "require('./node_modules/electron/package.json').version" | tr -d '\r\n')"
+          echo "Packaging Windows EXE with Electron $ELECTRON_VER..."
           npx electron-builder --win --config electron-builder.yml -c.electronVersion="$ELECTRON_VER"
           ls -lh release-builds/
           test -f release-builds/VECTOR-MASTER-Setup.exe
