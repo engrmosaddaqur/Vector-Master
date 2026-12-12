@@ -9,7 +9,7 @@ import {
   Plus,
   X,
 } from 'lucide-react';
-import { useVectorEditor } from './app/useVectorEditor';
+import { DrawMode, useVectorEditor } from './app/useVectorEditor';
 import { VectorCanvas } from './canvas/VectorCanvas';
 import { MobileWorkspace } from './components/MobileWorkspace';
 import { PresetTemplateModal } from './components/PresetTemplateModal';
@@ -26,6 +26,7 @@ import {
   PerspectiveMode,
   PolarPreset,
   ToolId,
+  UnitType,
   VectorDocument,
   ViewSettings,
 } from './engine/types';
@@ -74,6 +75,7 @@ export default function App() {
   const [isolatedGroupId, setIsolatedGroupId] = useState<string | null>(null);
   const [virtualShift, setVirtualShift] = useState<boolean>(false);
   const [virtualAlt, setVirtualAlt] = useState<boolean>(false);
+  const [activeSwatchTarget, setActiveSwatchTarget] = useState<'fill' | 'stroke'>('fill');
   const [tabs, setTabs] = useState<DocumentTab[]>(() => [
     {
       tabId: editor.doc.id,
@@ -372,6 +374,50 @@ export default function App() {
     [editor]
   );
 
+  const handleChangeFill = useCallback(
+    (color: string) => {
+      editor.setToolOptions((p) => ({ ...p, defaultFill: color, defaultFillNone: false }));
+      if (editor.selectedIds.length > 0) {
+        editor.updateSelectedObjects({ fill: { type: 'solid', color } }, 'Fill Color');
+      }
+    },
+    [editor]
+  );
+
+  const handleChangeStroke = useCallback(
+    (color: string) => {
+      editor.setToolOptions((p) => ({ ...p, defaultStroke: color, defaultStrokeNone: false }));
+      if (editor.selectedIds.length > 0) {
+        editor.updateSelectedObjects(
+          (o) => ({ stroke: { ...o.stroke, type: 'solid', color, width: Math.max(1, o.stroke.width) } }),
+          'Stroke Color'
+        );
+      }
+    },
+    [editor]
+  );
+
+  const handleOpenColorPanel = useCallback(() => {
+    if (!editor.openPanels.includes('color')) editor.togglePanel('color');
+    editor.setActiveRightPanel('color');
+  }, [editor]);
+
+  const handleApplyQuickGradient = useCallback(() => {
+    if (GRADIENT_PRESETS[0]) editor.applyGradientPreset(GRADIENT_PRESETS[0]);
+    if (!editor.openPanels.includes('gradient')) editor.togglePanel('gradient');
+    editor.setActiveRightPanel('gradient');
+  }, [editor]);
+
+  const handleChangeDrawMode = useCallback(
+    (mode: DrawMode) => {
+      editor.setToolOptions((p) => ({ ...p, drawMode: mode }));
+      const label =
+        mode === 'normal' ? 'Draw Normal' : mode === 'behind' ? 'Draw Behind' : 'Draw Inside (Clipping Group)';
+      editor.setStatusMessage(`Drawing Mode: ${label}`);
+    },
+    [editor]
+  );
+
   // Global Keyboard Shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -520,6 +566,15 @@ export default function App() {
 
       // Color & Tool single-letter / Shift+Letter shortcuts
       if (!mod && !e.altKey) {
+        if (!e.shiftKey && key === 'x') {
+          e.preventDefault();
+          setActiveSwatchTarget((prev) => {
+            const next = prev === 'fill' ? 'stroke' : 'fill';
+            editor.setStatusMessage(`Active Swatch: ${next === 'fill' ? 'Fill' : 'Stroke'}`);
+            return next;
+          });
+          return;
+        }
         if (e.shiftKey && key === 'x') {
           e.preventDefault();
           swapDefaultOrSelectionColors();
@@ -532,23 +587,33 @@ export default function App() {
         }
         if (!e.shiftKey && key === '/') {
           e.preventDefault();
-          setNoneColor('fill');
+          setNoneColor(activeSwatchTarget);
           return;
         }
 
         if (e.shiftKey) {
+          if (key === 'd') {
+            e.preventDefault();
+            const order: DrawMode[] = ['normal', 'behind', 'inside'];
+            const nextMode = order[(order.indexOf(editor.toolOptions.drawMode) + 1) % order.length];
+            handleChangeDrawMode(nextMode);
+            return;
+          }
           const shiftMap: Record<string, ToolId> = {
             a: 'group-select',
             c: 'convert-anchor',
+            '~': 'curvature',
+            '`': 'curvature',
             b: 'blob-brush',
             e: 'eraser',
             m: 'shape-builder',
             w: 'width',
             s: 'symbol',
             o: 'artboard',
-            u: 'mesh',
+            u: 'preset-shape',
+            p: 'perspective-grid',
             i: 'perspective-grid',
-            d: 'measure',
+            k: 'knife',
           };
           if (shiftMap[key]) {
             editor.setActiveTool(shiftMap[key]);
@@ -568,7 +633,7 @@ export default function App() {
             b: 'paintbrush',
             i: 'eyedropper',
             g: 'gradient',
-            u: 'preset-shape',
+            u: 'mesh',
             k: 'corner-radius',
             w: 'blend',
             r: 'rotate',
@@ -590,7 +655,7 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [editor, resetDefaultColors, setNoneColor, swapDefaultOrSelectionColors]);
+  }, [activeSwatchTarget, editor, handleChangeDrawMode, resetDefaultColors, setNoneColor, swapDefaultOrSelectionColors]);
 
   const applyPresetWorkspace = useCallback(
     (preset: 'essentials' | 'illustration' | 'typography' | 'printing') => {
@@ -1003,6 +1068,28 @@ export default function App() {
             d.guides = [];
           }, 'Clear All Guides');
           break;
+        case 'view:add-center-guides':
+          editor.commitDoc((d) => {
+            const ab = d.artboards.find((a) => a.id === d.activeArtboardId) ?? d.artboards[0];
+            d.guides.push(
+              { id: nextId('gd'), orientation: 'vertical', position: ab.x + ab.width / 2 },
+              { id: nextId('gd'), orientation: 'horizontal', position: ab.y + ab.height / 2 }
+            );
+          }, 'Add Center Guides');
+          editor.setView((v) => ({ ...v, showGuides: true }));
+          editor.setStatusMessage('Added horizontal & vertical center guides');
+          break;
+        case 'view:units-px':
+        case 'view:units-pt':
+        case 'view:units-mm':
+        case 'view:units-in': {
+          const unit = actionId.replace('view:units-', '') as UnitType;
+          editor.commitDoc((d) => {
+            d.units = unit;
+          }, `Switch Ruler Units (${unit})`);
+          editor.setStatusMessage(`Ruler units: ${unit}`);
+          break;
+        }
         case 'help:shortcuts':
           setStudioModal('shortcuts');
           break;
@@ -1246,6 +1333,29 @@ export default function App() {
           onExitIsolation={() => setIsolatedGroupId(null)}
           onZoomFit={editor.zoomToFit}
           renderPanelContent={renderMobilePanel}
+          fillColor={editor.selectedObjects[0]?.fill.color || editor.toolOptions.defaultFill}
+          strokeColor={editor.selectedObjects[0]?.stroke.color || editor.toolOptions.defaultStroke}
+          fillNone={
+            editor.selectedObjects[0]
+              ? editor.selectedObjects[0].fill.type === 'none'
+              : editor.toolOptions.defaultFillNone
+          }
+          strokeNone={
+            editor.selectedObjects[0]
+              ? editor.selectedObjects[0].stroke.type === 'none'
+              : editor.toolOptions.defaultStrokeNone
+          }
+          activeSwatchTarget={activeSwatchTarget}
+          onChangeSwatchTarget={setActiveSwatchTarget}
+          onSwapColors={swapDefaultOrSelectionColors}
+          onResetDefaultColors={resetDefaultColors}
+          onSetNoneColor={setNoneColor}
+          onChangeFill={handleChangeFill}
+          onChangeStroke={handleChangeStroke}
+          onOpenColorPanel={handleOpenColorPanel}
+          onApplyQuickGradient={handleApplyQuickGradient}
+          drawMode={editor.toolOptions.drawMode}
+          onChangeDrawMode={handleChangeDrawMode}
         >
           {canvasElement}
         </MobileWorkspace>
@@ -1368,33 +1478,17 @@ export default function App() {
                         ? editor.selectedObjects[0].stroke.type === 'none'
                         : editor.toolOptions.defaultStrokeNone
                     }
+                    activeSwatchTarget={activeSwatchTarget}
+                    onChangeSwatchTarget={setActiveSwatchTarget}
                     onSwapColors={swapDefaultOrSelectionColors}
                     onResetDefaultColors={resetDefaultColors}
                     onSetNoneColor={setNoneColor}
-                    onOpenColorPanel={() => {
-                      if (!editor.openPanels.includes('color')) editor.togglePanel('color');
-                      editor.setActiveRightPanel('color');
-                    }}
-                    onApplyQuickGradient={() => {
-                      if (GRADIENT_PRESETS[0]) editor.applyGradientPreset(GRADIENT_PRESETS[0]);
-                      if (!editor.openPanels.includes('gradient')) editor.togglePanel('gradient');
-                      editor.setActiveRightPanel('gradient');
-                    }}
-                    onChangeFill={(color) => {
-                      editor.setToolOptions((p) => ({ ...p, defaultFill: color, defaultFillNone: false }));
-                      if (editor.selectedIds.length > 0) {
-                        editor.updateSelectedObjects({ fill: { type: 'solid', color } }, 'Fill Color');
-                      }
-                    }}
-                    onChangeStroke={(color) => {
-                      editor.setToolOptions((p) => ({ ...p, defaultStroke: color, defaultStrokeNone: false }));
-                      if (editor.selectedIds.length > 0) {
-                        editor.updateSelectedObjects(
-                          (o) => ({ stroke: { ...o.stroke, type: 'solid', color, width: Math.max(1, o.stroke.width) } }),
-                          'Stroke Color'
-                        );
-                      }
-                    }}
+                    onOpenColorPanel={handleOpenColorPanel}
+                    onApplyQuickGradient={handleApplyQuickGradient}
+                    onChangeFill={handleChangeFill}
+                    onChangeStroke={handleChangeStroke}
+                    drawMode={editor.toolOptions.drawMode}
+                    onChangeDrawMode={handleChangeDrawMode}
                   />
                 )}
 
@@ -1638,19 +1732,62 @@ export default function App() {
                     </span>
                   </div>
 
-                  {/* CAD Precision Controls: Rulers, Grid, Magnetic Snap, OSNAP Sub-modes, Polar Tracking */}
+                  {/* CAD Precision Controls: Rulers (px/mm/in), Interactive Guides, Smart Guides, Grid, Magnetic Snap, OSNAP, Polar Tracking */}
                   <div className="flex items-center gap-1 shrink-0">
+                    <div className="flex items-center gap-0.5">
+                      <button
+                        type="button"
+                        onClick={() => editor.setView((v) => ({ ...v, showRulers: !v.showRulers }))}
+                        title="Toggle Top & Left Rulers (Drag onto canvas or double-click ruler to create guide lines)"
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-mono-tabular border transition-colors ${
+                          editor.view.showRulers
+                            ? 'bg-sky-500/20 border-sky-500/50 text-sky-300'
+                            : 'bg-[var(--vm-bg-app)] border-[var(--vm-border)] text-[var(--vm-text-muted)]'
+                        }`}
+                      >
+                        RULERS
+                      </button>
+                      <select
+                        value={editor.doc.units}
+                        onChange={(e) => {
+                          const unit = e.target.value as UnitType;
+                          editor.commitDoc((d) => {
+                            d.units = unit;
+                          }, `Ruler Units (${unit})`);
+                          editor.setStatusMessage(`Ruler units: ${unit}`);
+                        }}
+                        title="Ruler Units: Pixel (px), Point (pt), Millimeter (mm), Inch (in)"
+                        className="bg-[var(--vm-bg-app)] border border-[var(--vm-border)] rounded px-1 py-0.5 text-[10px] font-mono-tabular text-sky-300 focus:outline-none uppercase"
+                      >
+                        <option value="px">PX</option>
+                        <option value="pt">PT</option>
+                        <option value="mm">MM</option>
+                        <option value="in">IN</option>
+                      </select>
+                    </div>
                     <button
                       type="button"
-                      onClick={() => editor.setView((v) => ({ ...v, showRulers: !v.showRulers }))}
-                      title="Toggle Top & Left Rulers (Drag onto canvas to create guide lines)"
+                      onClick={() => editor.setView((v) => ({ ...v, showGuides: !v.showGuides }))}
+                      title="Toggle Interactive Guide Lines & Guide Snapping"
                       className={`px-1.5 py-0.5 rounded text-[10px] font-mono-tabular border transition-colors ${
-                        editor.view.showRulers
-                          ? 'bg-sky-500/20 border-sky-500/50 text-sky-300'
+                        editor.view.showGuides
+                          ? 'bg-cyan-500/20 border-cyan-500/50 text-cyan-300'
                           : 'bg-[var(--vm-bg-app)] border-[var(--vm-border)] text-[var(--vm-text-muted)]'
                       }`}
                     >
-                      RULERS
+                      GUIDES
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => editor.setView((v) => ({ ...v, showSmartGuides: !v.showSmartGuides }))}
+                      title="Toggle Dynamic Smart Guides & Equal-Spacing Snapping"
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-mono-tabular border transition-colors ${
+                        editor.view.showSmartGuides
+                          ? 'bg-pink-500/20 border-pink-500/50 text-pink-300'
+                          : 'bg-[var(--vm-bg-app)] border-[var(--vm-border)] text-[var(--vm-text-muted)]'
+                      }`}
+                    >
+                      SMART
                     </button>
                     <button
                       type="button"

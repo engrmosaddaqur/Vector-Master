@@ -48,7 +48,11 @@ import {
   snapPointToPerspectivePlane,
 } from '../src/engine/perspectiveEngine';
 import { runPathfinderOperation } from '../src/engine/booleanOps';
-import { computeDynamicSmartGuides } from '../src/engine/smartGuides';
+import {
+  computeDynamicSmartGuides,
+  computeResizeSmartGuides,
+  snapDraggedGuidePosition,
+} from '../src/engine/smartGuides';
 import {
   buildSnapGeometryIndex,
   computePolarSnap,
@@ -824,6 +828,73 @@ test('Mesh Gradient Fills, Print Preflight & Crop/Bleed/Registration Export (SVG
   const pdfPlain = buildNativePdfBytes(flatDoc, [], false);
   const pdfWithMarks = buildNativePdfBytes(flatDoc, [], false, printMarks);
   assert.ok(pdfWithMarks.length > pdfPlain.length, 'PDF with print marks should include crop/bleed/color bar streams');
+});
+
+test('Interactive Guide Lines, Resize Smart Guides & Ruler Units (px/mm/in) + CI APK/EXE Workflow', () => {
+  const doc = createNewDocument({ name: 'Align Test', width: 1000, height: 800, units: 'mm', starterContent: false });
+  const ab = doc.artboards[0];
+  const layerId = doc.layers[0].id;
+  doc.guides.push({ id: 'g_v1', orientation: 'vertical', position: 320 });
+  doc.guides.push({ id: 'g_h1', orientation: 'horizontal', position: 260 });
+
+  const sibling = createVectorObject('rect', layerId, {
+    x: 100,
+    y: 120,
+    width: 140,
+    height: 100,
+  });
+  doc.objects[sibling.id] = sibling;
+  doc.layers[0].objectIds.push(sibling.id);
+
+  // Moving box center aligns onto vertical guide line at x=320
+  const moveToGuide = computeDynamicSmartGuides(
+    { x: 277, y: 300, width: 80, height: 60 },
+    doc,
+    ab,
+    [],
+    6,
+    null,
+    true
+  );
+  assert.equal(moveToGuide.snappedX, 280); // 280 + 40 = 320 center match
+  assert.ok(moveToGuide.guides.some((g) => g.isGuide && g.position === 320));
+
+  // Resize right edge snaps onto sibling right edge (x = 240)
+  const resizeRes = computeResizeSmartGuides(
+    { x: 140, y: 120, width: 97, height: 96 },
+    { left: false, right: true, top: false, bottom: true },
+    doc,
+    ab,
+    [],
+    6,
+    null,
+    true
+  );
+  assert.equal(resizeRes.snapped, true);
+  assert.equal(resizeRes.snappedBox.width, 100); // 140 + 100 = 240
+  assert.equal(resizeRes.snappedBox.height, 100); // 120 + 100 = 220
+
+  // Ruler tick snapping in px, mm, in
+  const snapInch = snapDraggedGuidePosition({
+    rawWorldPos: ab.x + 98, // ~1.02 in -> snaps to 1.00 in (96 px)
+    orientation: 'vertical',
+    doc,
+    activeArtboard: ab,
+    units: 'in',
+    zoom: 1,
+    snapToObjects: false,
+    snapToGrid: false,
+    snapToRulerTicks: true,
+  });
+  assert.equal(snapInch.position, ab.x + 96);
+
+  // Workflow file check for APK + EXE build
+  const wfPath = path.resolve(process.cwd(), '.github/workflows/build-apk-and-exe.yml');
+  assert.ok(fs.existsSync(wfPath), 'Unified APK & EXE workflow must exist');
+  const wfText = fs.readFileSync(wfPath, 'utf8');
+  assert.ok(wfText.includes('VECTOR-MASTER.apk'));
+  assert.ok(wfText.includes('VECTOR-MASTER-Setup.exe'));
+  assert.ok(wfText.includes('VECTOR-MASTER-Portable.exe'));
 });
 
 async function runAll() {

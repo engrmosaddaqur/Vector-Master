@@ -48,6 +48,8 @@ import {
   saveProjectToStore,
 } from '../storage/projectStorage';
 
+export type DrawMode = 'normal' | 'behind' | 'inside';
+
 export interface ToolOptions {
   polygonSides: number;
   starSpikes: number;
@@ -64,6 +66,7 @@ export interface ToolOptions {
   defaultStroke: string;
   defaultFillNone?: boolean;
   defaultStrokeNone?: boolean;
+  drawMode: DrawMode;
 }
 
 interface ClipboardTree {
@@ -183,7 +186,12 @@ export function useVectorEditor() {
     defaultStroke: '#0F172A',
     defaultFillNone: false,
     defaultStrokeNone: false,
+    drawMode: 'normal',
   });
+  const drawModeRef = useRef<DrawMode>('normal');
+  drawModeRef.current = toolOptions.drawMode;
+  const selectedIdsRef = useRef<string[]>([]);
+  selectedIdsRef.current = selectedIds;
 
   const [preferences, setPreferences] = useState<EditorPreferences>(() => loadPreferences());
   const [view, setView] = useState<ViewSettings>({
@@ -425,19 +433,80 @@ export function useVectorEditor() {
   const addObjects = useCallback(
     (items: VectorObject[], selectNew = true, label = 'Add Object') => {
       if (items.length === 0) return;
+      const mode = drawModeRef.current;
+      const anchorSelId = selectedIdsRef.current[0];
+      let createdClipId: string | null = null;
+
       commitDoc((draft) => {
         const layer = draft.layers.find((l) => l.id === draft.activeLayerId) ?? draft.layers[0];
+
+        if (mode === 'inside' && items.length === 1 && anchorSelId && draft.objects[anchorSelId] && !items[0].parentId) {
+          const target = draft.objects[anchorSelId];
+          const item = items[0];
+          item.layerId = target.layerId || layer.id;
+
+          if (target.type === 'group' && target.isClippingMask && target.childrenIds && target.childrenIds.length >= 2) {
+            item.parentId = target.id;
+            item.x -= target.x;
+            item.y -= target.y;
+            draft.objects[item.id] = item;
+            // Insert just before the mask path (last child)
+            target.childrenIds.splice(target.childrenIds.length - 1, 0, item.id);
+            return;
+          }
+
+          if (target.type !== 'group' && !target.parentId) {
+            const targetLayer = draft.layers.find((l) => l.id === target.layerId) ?? layer;
+            const grpId = nextId('grp');
+            const minX = Math.min(target.x, item.x);
+            const minY = Math.min(target.y, item.y);
+            const maxX = Math.max(target.x + target.width, item.x + item.width);
+            const maxY = Math.max(target.y + target.height, item.y + item.height);
+
+            target.parentId = grpId;
+            target.x -= minX;
+            target.y -= minY;
+            item.parentId = grpId;
+            item.x -= minX;
+            item.y -= minY;
+            draft.objects[item.id] = item;
+
+            const clipGrp = createVectorObject('group', targetLayer.id, {
+              id: grpId,
+              name: `${target.name} (Draw Inside)`,
+              x: minX,
+              y: minY,
+              width: Math.max(1, maxX - minX),
+              height: Math.max(1, maxY - minY),
+              childrenIds: [item.id, target.id],
+              isClippingMask: true,
+            });
+            draft.objects[grpId] = clipGrp;
+            const idx = targetLayer.objectIds.indexOf(target.id);
+            if (idx >= 0) targetLayer.objectIds.splice(idx, 1, grpId);
+            else targetLayer.objectIds.push(grpId);
+            createdClipId = grpId;
+            return;
+          }
+        }
+
         for (const item of items) {
           item.layerId = layer.id;
           draft.objects[item.id] = item;
           if (!item.parentId && !layer.objectIds.includes(item.id)) {
-            layer.objectIds.push(item.id);
+            if (mode === 'behind') layer.objectIds.unshift(item.id);
+            else layer.objectIds.push(item.id);
           }
         }
       }, label);
+
       if (selectNew) {
-        const roots = items.filter((i) => !i.parentId).map((i) => i.id);
-        setSelectedIds(roots.length > 0 ? roots : items.map((i) => i.id));
+        if (createdClipId) {
+          setSelectedIds([createdClipId]);
+        } else {
+          const roots = items.filter((i) => !i.parentId).map((i) => i.id);
+          setSelectedIds(roots.length > 0 ? roots : items.map((i) => i.id));
+        }
       }
     },
     [commitDoc]

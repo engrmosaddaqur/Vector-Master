@@ -1,57 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
-import {
-  ArrowLeftRight,
-  ArrowUpRight,
-  Ban,
-  BarChart3,
-  Box,
-  Brush,
-  ChevronRight,
-  ChevronsLeft,
-  ChevronsRight,
-  Circle,
-  Combine,
-  Compass,
-  Copy,
-  CornerUpRight,
-  Crop,
-  Droplet,
-  Eraser,
-  FlipHorizontal,
-  Grid3x3,
-  Hand,
-  Hexagon,
-  Highlighter,
-  Lasso,
-  LayoutGrid,
-  Maximize2,
-  Minus,
-  MinusCircle,
-  MousePointer,
-  MousePointer2,
-  MoveDiagonal,
-  PaintBucket,
-  PenTool,
-  Pencil,
-  Pipette,
-  PlusCircle,
-  RotateCw,
-  Ruler,
-  Scissors,
-  Shapes,
-  SlidersHorizontal,
-  Sparkles,
-  Spline,
-  Square,
-  Star,
-  Type,
-  Wand2,
-  Waves,
-  ZoomIn,
-} from 'lucide-react';
+import { ArrowLeftRight, ChevronsLeft, ChevronsRight, MoreHorizontal } from 'lucide-react';
+import { DrawMode } from '../app/useVectorEditor';
 import { normalizeHex } from '../engine/colorEngine';
 import { ToolId, WorkspaceMode } from '../engine/types';
-import { TOOL_GROUPS, ToolDef } from '../tools/toolDefinitions';
+import { ALL_TOOLS, TOOL_GROUPS, ToolDef } from '../tools/toolDefinitions';
+import { DrawModeIcon, TOOL_ICONS } from './toolIcons';
 
 interface ToolsSidebarProps {
   activeTool: ToolId;
@@ -61,6 +14,8 @@ interface ToolsSidebarProps {
   strokeColor: string;
   fillNone?: boolean;
   strokeNone?: boolean;
+  activeSwatchTarget?: 'fill' | 'stroke';
+  onChangeSwatchTarget?: (target: 'fill' | 'stroke') => void;
   onSwapColors: () => void;
   onResetDefaultColors: () => void;
   onSetNoneColor: (target: 'fill' | 'stroke') => void;
@@ -68,61 +23,9 @@ interface ToolsSidebarProps {
   onChangeStroke: (color: string) => void;
   onOpenColorPanel?: () => void;
   onApplyQuickGradient?: () => void;
+  drawMode?: DrawMode;
+  onChangeDrawMode?: (mode: DrawMode) => void;
 }
-
-const TOOL_ICONS: Record<ToolId, React.ReactNode> = {
-  select: <MousePointer className="w-4 h-4" />,
-  'direct-select': <MousePointer2 className="w-4 h-4" />,
-  'group-select': <Copy className="w-4 h-4" />,
-  'magic-wand': <Wand2 className="w-4 h-4" />,
-  lasso: <Lasso className="w-4 h-4" />,
-  pen: <PenTool className="w-4 h-4" />,
-  'add-anchor': <PlusCircle className="w-4 h-4" />,
-  'delete-anchor': <MinusCircle className="w-4 h-4" />,
-  'convert-anchor': <Compass className="w-4 h-4" />,
-  curvature: <Spline className="w-4 h-4" />,
-  'corner-radius': <CornerUpRight className="w-4 h-4" />,
-  line: <Minus className="w-4 h-4 -rotate-45" />,
-  arc: <Waves className="w-4 h-4" />,
-  rect: <Square className="w-4 h-4" />,
-  'rounded-rect': <Square className="w-4 h-4 rounded" />,
-  ellipse: <Circle className="w-4 h-4" />,
-  polygon: <Hexagon className="w-4 h-4" />,
-  star: <Star className="w-4 h-4" />,
-  spiral: <Sparkles className="w-4 h-4" />,
-  'preset-shape': <Shapes className="w-4 h-4" />,
-  callout: <ArrowUpRight className="w-4 h-4" />,
-  pencil: <Pencil className="w-4 h-4" />,
-  smooth: <SlidersHorizontal className="w-4 h-4" />,
-  eraser: <Eraser className="w-4 h-4" />,
-  'shape-builder': <Combine className="w-4 h-4" />,
-  paintbrush: <Brush className="w-4 h-4" />,
-  'blob-brush': <Highlighter className="w-4 h-4" />,
-  width: <MoveDiagonal className="w-4 h-4" />,
-  scissors: <Scissors className="w-4 h-4" />,
-  knife: <Crop className="w-4 h-4" />,
-  rotate: <RotateCw className="w-4 h-4" />,
-  reflect: <FlipHorizontal className="w-4 h-4" />,
-  scale: <Maximize2 className="w-4 h-4" />,
-  shear: <MoveDiagonal className="w-4 h-4" />,
-  'free-transform': <Maximize2 className="w-4 h-4" />,
-  'repeat-grid': <Grid3x3 className="w-4 h-4" />,
-  gradient: <PaintBucket className="w-4 h-4" />,
-  mesh: <LayoutGrid className="w-4 h-4" />,
-  eyedropper: <Pipette className="w-4 h-4" />,
-  blend: <Droplet className="w-4 h-4" />,
-  symbol: <Sparkles className="w-4 h-4" />,
-  graph: <BarChart3 className="w-4 h-4" />,
-  'perspective-grid': <Box className="w-4 h-4" />,
-  measure: <Ruler className="w-4 h-4" />,
-  artboard: <Crop className="w-4 h-4" />,
-  hand: <Hand className="w-4 h-4" />,
-  zoom: <ZoomIn className="w-4 h-4" />,
-  text: <Type className="w-4 h-4" />,
-  'vertical-text': <Type className="w-4 h-4" />,
-  'area-type': <Type className="w-4 h-4" />,
-  'type-on-path': <Type className="w-4 h-4" />,
-};
 
 export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
   activeTool,
@@ -132,6 +35,8 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
   strokeColor,
   fillNone,
   strokeNone,
+  activeSwatchTarget: controlledTarget,
+  onChangeSwatchTarget,
   onSwapColors,
   onResetDefaultColors,
   onSetNoneColor,
@@ -139,10 +44,20 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
   onChangeStroke,
   onOpenColorPanel,
   onApplyQuickGradient,
+  drawMode = 'normal',
+  onChangeDrawMode,
 }) => {
-  const [twoCol, setTwoCol] = useState(false);
-  const [activeSwatchTarget, setActiveSwatchTarget] = useState<'fill' | 'stroke'>('fill');
+  // Default to classic 2-column Illustrator toolbar layout matching the reference layout
+  const [twoCol, setTwoCol] = useState(true);
+  const [localTarget, setLocalTarget] = useState<'fill' | 'stroke'>('fill');
+  const activeSwatchTarget = controlledTarget ?? localTarget;
+  const setActiveSwatchTarget = (t: 'fill' | 'stroke') => {
+    setLocalTarget(t);
+    onChangeSwatchTarget?.(t);
+  };
+
   const [openFlyout, setOpenFlyout] = useState<{ groupId: string; top: number } | null>(null);
+  const [showAllToolsDrawer, setShowAllToolsDrawer] = useState(false);
   const [groupPrimaryTool, setGroupPrimaryTool] = useState<Record<string, ToolId>>({});
   const sidebarRef = useRef<HTMLElement>(null);
 
@@ -150,10 +65,14 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
     const onMouseDown = (e: MouseEvent) => {
       if (sidebarRef.current && !sidebarRef.current.contains(e.target as Node)) {
         setOpenFlyout(null);
+        setShowAllToolsDrawer(false);
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpenFlyout(null);
+      if (e.key === 'Escape') {
+        setOpenFlyout(null);
+        setShowAllToolsDrawer(false);
+      }
     };
     window.addEventListener('mousedown', onMouseDown);
     window.addEventListener('keydown', onKeyDown);
@@ -179,7 +98,7 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
     return tools.find((t) => t.id === savedId) ?? tools[0];
   };
 
-  const safeFill = normalizeHex(fillColor || '#38BDF8');
+  const safeFill = normalizeHex(fillColor || '#FFFFFF');
   const safeStroke = normalizeHex(strokeColor || '#0F172A');
 
   const computeFlyoutTop = (btnEl: HTMLElement, toolCount: number) => {
@@ -188,28 +107,41 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
     return Math.max(8, Math.min(rect.top, window.innerHeight - estHeight - 12));
   };
 
-  const flyoutLeft = twoCol ? 70 : 46;
+  const flyoutLeft = twoCol ? 72 : 46;
+
+  const cycleDrawMode = () => {
+    const order: DrawMode[] = ['normal', 'behind', 'inside'];
+    const next = order[(order.indexOf(drawMode) + 1) % order.length];
+    onChangeDrawMode?.(next);
+  };
 
   return (
     <aside
       ref={sidebarRef}
       className={`relative z-30 shrink-0 h-full bg-[var(--vm-bg-panel)] border-r border-[var(--vm-border)] flex flex-col items-center justify-between select-none transition-[width] duration-150 ${
-        twoCol ? 'w-[66px]' : 'w-[42px]'
+        twoCol ? 'w-[68px]' : 'w-[42px]'
       }`}
     >
-      {/* Top Column Toggle Bar */}
+      {/* Top Grip & 1-Col / 2-Col Toggle Bar */}
       <div className="w-full h-5 border-b border-[var(--vm-border)] bg-[var(--vm-bg-app)] flex items-center justify-between px-1.5 shrink-0">
         <button
           type="button"
           onClick={() => setTwoCol((v) => !v)}
-          title={twoCol ? 'Single-Column Toolbar' : 'Double-Column Toolbar'}
-          className="text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)]"
+          title={twoCol ? 'Collapse to Single-Column Toolbar' : 'Expand to Double-Column Toolbar'}
+          className="text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)] flex items-center"
         >
           {twoCol ? <ChevronsLeft className="w-3 h-3" /> : <ChevronsRight className="w-3 h-3" />}
         </button>
+        {twoCol && (
+          <div className="flex items-center gap-[2px] opacity-40" aria-hidden="true">
+            <span className="w-0.5 h-2.5 bg-current rounded-full" />
+            <span className="w-0.5 h-2.5 bg-current rounded-full" />
+            <span className="w-0.5 h-2.5 bg-current rounded-full" />
+          </div>
+        )}
       </div>
 
-      {/* Tool Buttons */}
+      {/* 14-Row x 2-Column Tool Grid */}
       <div
         className={`flex-1 w-full overflow-y-auto py-1 px-1 ${
           twoCol ? 'grid grid-cols-2 gap-0.5 auto-rows-min content-start' : 'flex flex-col items-center gap-0.5'
@@ -227,6 +159,7 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
                 type="button"
                 title={`${primary.name}${primary.shortcut ? ` (${primary.shortcut})` : ''} — ${primary.description}`}
                 onClick={(e) => {
+                  setShowAllToolsDrawer(false);
                   onSelectTool(primary.id);
                   if (hasFlyout && isGroupActive) {
                     setOpenFlyout(
@@ -238,6 +171,7 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
                 }}
                 onContextMenu={(e) => {
                   e.preventDefault();
+                  setShowAllToolsDrawer(false);
                   if (hasFlyout) {
                     setOpenFlyout(
                       isFlyoutOpen ? null : { groupId: group.id, top: computeFlyoutTop(e.currentTarget, group.tools.length) }
@@ -245,7 +179,7 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
                   }
                 }}
                 className={`relative rounded-xs flex items-center justify-center transition-colors ${
-                  twoCol ? 'w-[27px] h-[27px]' : 'w-8 h-7'
+                  twoCol ? 'w-[28px] h-[26px]' : 'w-8 h-7'
                 } ${
                   isGroupActive
                     ? 'bg-[var(--vm-bg-app)] text-[var(--vm-accent)] border border-[var(--vm-border-subtle)] shadow-inner'
@@ -301,10 +235,11 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
         })}
       </div>
 
-      {/* Bottom Overlapping Fill / Stroke Widget + Default/Swap + Color/Gradient/None Micro Bar */}
-      <div className="py-2 border-t border-[var(--vm-border)] bg-[var(--vm-bg-panel)] flex flex-col items-center gap-1.5 w-full px-1 shrink-0">
-        <div className="relative w-9 h-9">
-          {/* Swap Fill & Stroke (Top-Right corner) */}
+      {/* Bottom Classic Illustrator Fill/Stroke, Paint Mode Micro Bar, Draw Mode & Edit Toolbar */}
+      <div className="py-1.5 border-t border-[var(--vm-border)] bg-[var(--vm-bg-panel)] flex flex-col items-center gap-1.5 w-full px-1 shrink-0">
+        {/* Fill & Stroke Overlapping Dual Swatch */}
+        <div className="relative w-10 h-10">
+          {/* Swap Fill & Stroke (Top-Right) */}
           <button
             type="button"
             onClick={onSwapColors}
@@ -314,11 +249,11 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
             <ArrowLeftRight className="w-2.5 h-2.5" />
           </button>
 
-          {/* Default White Fill / Black Stroke (Bottom-Left corner) */}
+          {/* Default White Fill / Black Stroke (Bottom-Left) */}
           <button
             type="button"
             onClick={onResetDefaultColors}
-            title="Default White Fill & Black Stroke (D)"
+            title="Default Fill & Stroke (D)"
             className="absolute bottom-0 left-0 z-10 w-3.5 h-3.5 hover:opacity-90"
           >
             <span className="absolute bottom-0 right-0 w-2 h-2 bg-black border border-white/70 block" />
@@ -327,9 +262,9 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
 
           {/* Stroke Square (Hollow Frame) */}
           <label
-            title="Stroke Color"
+            title="Stroke Color (Press X to toggle Fill/Stroke)"
             onClick={() => setActiveSwatchTarget('stroke')}
-            className={`absolute bottom-0 right-0 w-5 h-5 rounded-[1px] border cursor-pointer overflow-hidden shadow-xs ${
+            className={`absolute bottom-0 right-0 w-[22px] h-[22px] rounded-[1px] border cursor-pointer overflow-hidden shadow-xs ${
               activeSwatchTarget === 'stroke' ? 'border-sky-400 z-[5]' : 'border-[#1A1A1A] z-[2]'
             }`}
           >
@@ -341,7 +276,7 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
             />
             <span
               className="absolute inset-0 pointer-events-none flex items-center justify-center bg-[var(--vm-bg-panel)]"
-              style={{ border: strokeNone ? '3px solid #FFFFFF' : `4px solid ${safeStroke}` }}
+              style={{ border: strokeNone ? '3px solid #FFFFFF' : `4.5px solid ${safeStroke}` }}
             >
               {strokeNone && <span className="w-full h-0.5 bg-rose-500 -rotate-45 block" />}
             </span>
@@ -349,9 +284,9 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
 
           {/* Fill Square */}
           <label
-            title="Fill Color"
+            title="Fill Color (Press X to toggle Fill/Stroke)"
             onClick={() => setActiveSwatchTarget('fill')}
-            className={`absolute top-0 left-0 w-5 h-5 rounded-[1px] border cursor-pointer overflow-hidden shadow-xs ${
+            className={`absolute top-0 left-0 w-[22px] h-[22px] rounded-[1px] border cursor-pointer overflow-hidden shadow-xs ${
               activeSwatchTarget === 'fill' ? 'border-sky-400 z-[6]' : 'border-[#1A1A1A] z-[4]'
             }`}
           >
@@ -370,31 +305,129 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
           </label>
         </div>
 
-        {/* Classic 3 Paint-Mode Micro Buttons: Solid Color / Gradient / None */}
+        {/* 3-Button Paint Mode Bar: Color / Gradient / None */}
         <div className="flex items-center justify-center gap-0.5">
           <button
             type="button"
             onClick={() => onOpenColorPanel?.()}
-            title="Open Solid Color Panel"
-            className="w-3.5 h-3.5 rounded-[1px] border border-[var(--vm-border)] hover:border-sky-400 flex items-center justify-center"
-            style={{ backgroundColor: safeFill }}
+            title="Solid Color (<)"
+            className="w-4 h-3.5 rounded-[1px] border border-[var(--vm-border)] hover:border-sky-400 flex items-center justify-center"
+            style={{ backgroundColor: activeSwatchTarget === 'fill' ? safeFill : safeStroke }}
           />
           <button
             type="button"
             onClick={() => onApplyQuickGradient?.()}
-            title="Apply Gradient Fill"
-            className="w-3.5 h-3.5 rounded-[1px] border border-[var(--vm-border)] hover:border-sky-400"
+            title="Gradient Fill (.)"
+            className="w-4 h-3.5 rounded-[1px] border border-[var(--vm-border)] hover:border-sky-400"
             style={{ background: 'linear-gradient(135deg, #F8FAFC 0%, #38BDF8 55%, #0F172A 100%)' }}
           />
           <button
             type="button"
             onClick={() => onSetNoneColor(activeSwatchTarget)}
-            title={`Clear ${activeSwatchTarget === 'fill' ? 'Fill' : 'Stroke'} (/)`}
-            className="w-3.5 h-3.5 rounded-[1px] border border-[var(--vm-border)] bg-white hover:border-rose-400 relative overflow-hidden"
+            title={`None — Clear ${activeSwatchTarget === 'fill' ? 'Fill' : 'Stroke'} (/)`}
+            className="w-4 h-3.5 rounded-[1px] border border-[var(--vm-border)] bg-white hover:border-rose-400 relative overflow-hidden"
           >
             <span className="absolute inset-0 bg-[linear-gradient(to_top_right,transparent_44%,#EF4444_47%,#EF4444_53%,transparent_56%)]" />
           </button>
         </div>
+
+        {/* Draw Mode Selector: Normal / Behind / Inside (Shift+D) */}
+        {twoCol ? (
+          <div className="grid grid-cols-3 gap-0.5 w-full px-0.5" title="Draw Mode (Shift+D): Normal / Behind / Inside">
+            {(
+              [
+                { mode: 'normal', label: 'Draw Normal (Shift+D)' },
+                { mode: 'behind', label: 'Draw Behind (Shift+D)' },
+                { mode: 'inside', label: 'Draw Inside Selected Shape (Shift+D)' },
+              ] as const
+            ).map((item) => (
+              <button
+                key={item.mode}
+                type="button"
+                title={item.label}
+                onClick={() => onChangeDrawMode?.(item.mode)}
+                className={`h-4.5 rounded-xs flex items-center justify-center border transition-colors ${
+                  drawMode === item.mode
+                    ? 'bg-[var(--vm-bg-app)] text-[var(--vm-accent)] border-[var(--vm-border-subtle)]'
+                    : 'border-transparent text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]'
+                }`}
+              >
+                <DrawModeIcon mode={item.mode} />
+              </button>
+            ))}
+          </div>
+        ) : (
+          <button
+            type="button"
+            title={`Draw Mode: ${drawMode} (Click or Shift+D to cycle)`}
+            onClick={cycleDrawMode}
+            className="w-7 h-5 rounded-xs flex items-center justify-center bg-[var(--vm-bg-app)] border border-[var(--vm-border-subtle)] text-[var(--vm-accent)]"
+          >
+            <DrawModeIcon mode={drawMode} />
+          </button>
+        )}
+
+        {/* Edit / All Tools Popover Trigger (...) */}
+        <button
+          type="button"
+          title="All Tools & Toolbar Layout"
+          onClick={() => {
+            setOpenFlyout(null);
+            setShowAllToolsDrawer((v) => !v);
+          }}
+          className={`w-full h-4 rounded-xs flex items-center justify-center transition-colors ${
+            showAllToolsDrawer
+              ? 'bg-[var(--vm-bg-app)] text-[var(--vm-accent)]'
+              : 'text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]'
+          }`}
+        >
+          <MoreHorizontal className="w-3.5 h-3.5" />
+        </button>
+
+        {showAllToolsDrawer && (
+          <div
+            className="fixed bottom-8 z-50 w-72 max-h-[70vh] overflow-y-auto p-2 rounded-lg bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] shadow-2xl"
+            style={{ left: flyoutLeft }}
+          >
+            <div className="flex items-center justify-between pb-1.5 mb-2 border-b border-[var(--vm-border-subtle)]">
+              <span className="text-[11px] font-semibold">All Studio Tools ({ALL_TOOLS.length})</span>
+              <button
+                type="button"
+                onClick={() => setTwoCol((v) => !v)}
+                className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] text-[10px]"
+              >
+                {twoCol ? '1-Col View' : '2-Col View'}
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-1">
+              {ALL_TOOLS.map((tool) => (
+                <button
+                  key={tool.id}
+                  type="button"
+                  onClick={() => {
+                    onSelectTool(tool.id);
+                    setShowAllToolsDrawer(false);
+                  }}
+                  className={`px-2 py-1.5 rounded flex items-center justify-between text-[11px] text-left transition-colors ${
+                    activeTool === tool.id
+                      ? 'bg-sky-500/20 text-sky-400'
+                      : 'text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]'
+                  }`}
+                >
+                  <span className="flex items-center gap-1.5 truncate">
+                    <span className="shrink-0">{TOOL_ICONS[tool.id]}</span>
+                    <span className="truncate">{tool.name.replace(' Tool', '')}</span>
+                  </span>
+                  {tool.shortcut && (
+                    <span className="text-[9px] font-mono-tabular text-[var(--vm-text-muted)] ml-1 shrink-0">
+                      {tool.shortcut}
+                    </span>
+                  )}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
     </aside>
   );

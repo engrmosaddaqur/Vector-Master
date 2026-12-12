@@ -18,7 +18,7 @@ import {
   smoothPathPoints,
   svgDToPathData,
 } from '../engine/pathEngine';
-import { pxToUnit } from '../engine/documentFactory';
+import { pxToUnit, unitToPx } from '../engine/documentFactory';
 import {
   buildPerspectiveGridGeometry,
   buildPerspectiveQuadFromDrag,
@@ -28,6 +28,8 @@ import {
   AlignmentGuideLine,
   EqualSpacingIndicator,
   computeDynamicSmartGuides,
+  computeResizeSmartGuides,
+  snapDraggedGuidePosition,
 } from '../engine/smartGuides';
 import {
   buildSnapGeometryIndex,
@@ -40,6 +42,7 @@ import {
   AnchorPoint,
   Artboard,
   GradientDef,
+  GuideLine,
   PathData,
   Point2D,
   ToolId,
@@ -228,6 +231,13 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
   } | null>(null);
   const [editingTextId, setEditingTextId] = useState<string | null>(null);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
+  const [guideEditor, setGuideEditor] = useState<{
+    guideId: string;
+    orientation: 'horizontal' | 'vertical';
+    valueStr: string;
+    x: number;
+    y: number;
+  } | null>(null);
   const [viewportSize, setViewportSize] = useState<{ width: number; height: number }>({ width: 960, height: 640 });
   const [activeSnap, setActiveSnap] = useState<SnapCandidate | null>(null);
   const [activePolarRay, setActivePolarRay] = useState<PolarGuideRay | null>(null);
@@ -586,6 +596,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     strokePressuresRef.current = e.pressure > 0 ? [e.pressure] : [];
 
     setContextMenu(null);
+    setGuideEditor(null);
     if (editingTextId) {
       setEditingTextId(null);
     }
@@ -1057,17 +1068,20 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     if (activeTouchesRef.current.has(e.pointerId)) {
       activeTouchesRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
       if (activeTouchesRef.current.size === 2 && pinchStartRef.current) {
+        const start = pinchStartRef.current;
         const pts = Array.from(activeTouchesRef.current.values());
         const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
         const midX = (pts[0].x + pts[1].x) / 2;
         const midY = (pts[0].y + pts[1].y) / 2;
-        const ratio = dist / pinchStartRef.current.dist;
-        const nextZoom = Math.max(0.05, Math.min(32, pinchStartRef.current.zoom * ratio));
+        const ratio = dist / start.dist;
+        const nextZoom = Number(Math.max(0.05, Math.min(32, start.zoom * ratio)).toFixed(3));
+        const nextPanX = start.panX + (midX - start.midX);
+        const nextPanY = start.panY + (midY - start.midY);
         setView((v) => ({
           ...v,
-          zoom: Number(nextZoom.toFixed(3)),
-          panX: pinchStartRef.current!.panX + (midX - pinchStartRef.current!.midX),
-          panY: pinchStartRef.current!.panY + (midY - pinchStartRef.current!.midY),
+          zoom: nextZoom,
+          panX: nextPanX,
+          panY: nextPanY,
         }));
         return;
       }
@@ -1174,11 +1188,30 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
           ? e.clientY - rect.top < rOff
           : e.clientX - rect.left < rOff
         : false;
-      const res = snapWorldPoint(world, null, shiftHeld);
-      const rawPos = drag.orientation === 'horizontal' ? res.point.y : res.point.x;
-      setActiveSnap(res.candidate);
+      const rawCoord = drag.orientation === 'horizontal' ? world.y : world.x;
+      const snappedGuide = snapDraggedGuidePosition({
+        rawWorldPos: rawCoord,
+        orientation: drag.orientation,
+        doc,
+        activeArtboard,
+        units: doc.units,
+        zoom: view.zoom,
+        snapToObjects: view.showSmartGuides || view.snapToObject || view.snapToPoint,
+        snapToGrid: view.snapToGrid,
+        snapToRulerTicks: shiftHeld,
+      });
+      setActiveSnap(
+        snappedGuide.label
+          ? {
+              kind: 'guide',
+              x: drag.orientation === 'vertical' ? snappedGuide.position : world.x,
+              y: drag.orientation === 'horizontal' ? snappedGuide.position : world.y,
+              label: snappedGuide.label,
+            }
+          : null
+      );
       setActivePolarRay(null);
-      setDrag({ ...drag, position: Math.round(rawPos), overRuler });
+      setDrag({ ...drag, position: snappedGuide.position, overRuler });
       return;
     }
 
@@ -1275,10 +1308,12 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     }
 
     if (drag.kind === 'pan') {
+      const nextPanX = drag.origPanX + (e.clientX - drag.startClientX);
+      const nextPanY = drag.origPanY + (e.clientY - drag.startClientY);
       setView((v) => ({
         ...v,
-        panX: drag.origPanX + (e.clientX - drag.startClientX),
-        panY: drag.origPanY + (e.clientY - drag.startClientY),
+        panX: nextPanX,
+        panY: nextPanY,
       }));
       return;
     }
@@ -1294,6 +1329,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       let moveSnap: SnapCandidate | null = null;
       let movePolar: PolarGuideRay | null = null;
 
+      // Priority 1: Polar tracking / high-precision OSNAP points (Endpoint, Vertex, Midpoint, Intersection)
       if (firstOrig) {
         const movedOrigin = { x: isoOrigin.x + firstOrig.x + rawDx, y: isoOrigin.y + firstOrig.y + rawDy };
         const polarRes = snapWorldPoint(world, drag.startWorld, shiftHeld);
@@ -1304,7 +1340,11 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
           moveSnap = polarRes.candidate;
         } else {
           const cornerRes = snapWorldPoint(movedOrigin, null, shiftHeld);
-          if (cornerRes.snapped) {
+          if (
+            cornerRes.snapped &&
+            cornerRes.candidate?.kind !== 'grid' &&
+            cornerRes.candidate?.kind !== 'guide'
+          ) {
             dx = cornerRes.point.x - (isoOrigin.x + firstOrig.x);
             dy = cornerRes.point.y - (isoOrigin.y + firstOrig.y);
             moveSnap = cornerRes.candidate;
@@ -1312,13 +1352,13 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         }
       }
 
-      setActiveSnap(moveSnap);
-      setActivePolarRay(movePolar);
-
-      // Dynamic Smart Guides (alignment + equal spacing across siblings/artboard)
+      // Priority 2: Dynamic Smart Guides (alignment across sibling objects, artboard, equal spacing & interactive guides)
       let sgLines: AlignmentGuideLine[] = [];
       let sgSpacing: EqualSpacingIndicator[] = [];
-      if (view.showSmartGuides && !moveSnap && !movePolar) {
+      let sgSnappedX = false;
+      let sgSnappedY = false;
+
+      if (view.showSmartGuides && !movePolar) {
         let minX = Infinity;
         let minY = Infinity;
         let maxX = -Infinity;
@@ -1337,20 +1377,42 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         }
         if (Number.isFinite(minX)) {
           const movingBox = { x: minX, y: minY, width: Math.max(1, maxX - minX), height: Math.max(1, maxY - minY) };
+          const includeGuides = view.showGuides && (view.snapToGuides ?? true);
           const sg = computeDynamicSmartGuides(
             movingBox,
             doc,
             activeArtboard,
             movedIds,
-            6 / view.zoom,
-            isolatedGroup?.id ?? null
+            7 / Math.max(0.1, view.zoom),
+            isolatedGroup?.id ?? null,
+            includeGuides
           );
-          dx += sg.snappedX - movingBox.x;
-          dy += sg.snappedY - movingBox.y;
+          if (Math.abs(sg.snappedX - movingBox.x) > 0.001) {
+            dx += sg.snappedX - movingBox.x;
+            sgSnappedX = true;
+          }
+          if (Math.abs(sg.snappedY - movingBox.y) > 0.001) {
+            dy += sg.snappedY - movingBox.y;
+            sgSnappedY = true;
+          }
           sgLines = sg.guides;
           sgSpacing = sg.spacing;
         }
       }
+
+      // Priority 3: Fallback to interactive Guide / Magnetic Grid snap on axes not snapped by Smart Guides / OSNAP
+      if (firstOrig && !moveSnap && !movePolar && (!sgSnappedX || !sgSnappedY)) {
+        const movedOrigin = { x: isoOrigin.x + firstOrig.x + dx, y: isoOrigin.y + firstOrig.y + dy };
+        const fallbackRes = snapWorldPoint(movedOrigin, null, shiftHeld);
+        if (fallbackRes.snapped) {
+          if (!sgSnappedX) dx = fallbackRes.point.x - (isoOrigin.x + firstOrig.x);
+          if (!sgSnappedY) dy = fallbackRes.point.y - (isoOrigin.y + firstOrig.y);
+          moveSnap = fallbackRes.candidate;
+        }
+      }
+
+      setActiveSnap(moveSnap);
+      setActivePolarRay(movePolar);
 
       onMutateSilent((draft) => {
         for (const [id, orig] of Object.entries(drag.origPositions)) {
@@ -1391,6 +1453,29 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       if (e.shiftKey) {
         const aspect = origBox.width / Math.max(1, origBox.height);
         nh = nw / aspect;
+      } else if (view.showSmartGuides) {
+        const sgResize = computeResizeSmartGuides(
+          { x: nx, y: ny, width: nw, height: nh },
+          {
+            left: handle.includes('w'),
+            right: handle.includes('e'),
+            top: handle.includes('n'),
+            bottom: handle.includes('s'),
+          },
+          doc,
+          activeArtboard,
+          rootIds,
+          7 / Math.max(0.1, view.zoom),
+          isolatedGroup?.id ?? null,
+          view.showGuides && (view.snapToGuides ?? true)
+        );
+        nx = sgResize.snappedBox.x;
+        ny = sgResize.snappedBox.y;
+        nw = sgResize.snappedBox.width;
+        nh = sgResize.snappedBox.height;
+        setSmartGuides({ lines: sgResize.guides, spacing: sgResize.spacing });
+      } else {
+        setSmartGuides({ lines: [], spacing: [] });
       }
 
       const sx = nw / Math.max(1, origBox.width);
@@ -1656,9 +1741,46 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
 
     if (drag.kind === 'draw-shape' || drag.kind === 'knife') {
       const res = snapWorldPoint(world, drag.startWorld, e.shiftKey);
+      let nextCurr = res.point;
+      if (
+        drag.kind === 'draw-shape' &&
+        view.showSmartGuides &&
+        drag.tool !== 'line' &&
+        drag.tool !== 'callout' &&
+        !e.shiftKey
+      ) {
+        const boxX = Math.min(drag.startWorld.x, res.point.x);
+        const boxY = Math.min(drag.startWorld.y, res.point.y);
+        const boxW = Math.max(4, Math.abs(res.point.x - drag.startWorld.x));
+        const boxH = Math.max(4, Math.abs(res.point.y - drag.startWorld.y));
+        const draggingRight = res.point.x >= drag.startWorld.x;
+        const draggingBottom = res.point.y >= drag.startWorld.y;
+        const sgDraw = computeResizeSmartGuides(
+          { x: boxX, y: boxY, width: boxW, height: boxH },
+          {
+            left: !draggingRight,
+            right: draggingRight,
+            top: !draggingBottom,
+            bottom: draggingBottom,
+          },
+          doc,
+          activeArtboard,
+          [],
+          7 / Math.max(0.1, view.zoom),
+          isolatedGroup?.id ?? null,
+          view.showGuides && (view.snapToGuides ?? true)
+        );
+        if (sgDraw.snapped) {
+          nextCurr = {
+            x: draggingRight ? sgDraw.snappedBox.x + sgDraw.snappedBox.width : sgDraw.snappedBox.x,
+            y: draggingBottom ? sgDraw.snappedBox.y + sgDraw.snappedBox.height : sgDraw.snappedBox.y,
+          };
+        }
+        setSmartGuides({ lines: sgDraw.guides, spacing: sgDraw.spacing });
+      }
       setActiveSnap(res.candidate);
       setActivePolarRay(res.polarRay);
-      setDrag({ ...drag, currWorld: res.point });
+      setDrag({ ...drag, currWorld: nextCurr });
       return;
     }
 
@@ -1697,6 +1819,8 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     setActivePolarRay(null);
 
     if (drag.kind === 'guide-drag') {
+      const origin = drag.orientation === 'horizontal' ? activeArtboard.y : activeArtboard.x;
+      const formattedVal = `${pxToUnit(drag.position - origin, doc.units)} ${doc.units}`;
       if (!drag.overRuler) {
         if (drag.isNew) {
           onCommitDoc((draft) => {
@@ -1706,13 +1830,13 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
               position: drag.position,
             });
           }, `Create ${drag.orientation} guide`);
-          onSetStatus(`Added ${drag.orientation} guide at ${drag.position} px`);
+          onSetStatus(`Added ${drag.orientation} guide at ${formattedVal}`);
         } else if (drag.guideId) {
           onCommitDoc((draft) => {
             const g = draft.guides.find((item) => item.id === drag.guideId);
             if (g) g.position = drag.position;
           }, 'Reposition Guide');
-          onSetStatus(`Moved guide to ${drag.position} px`);
+          onSetStatus(`Moved guide to ${formattedVal}`);
         }
       } else if (!drag.isNew && drag.guideId) {
         onCommitDoc((draft) => {
@@ -2380,6 +2504,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         if (drag.kind === 'none') handlePointerUp(e);
       }}
       onPointerCancel={() => {
+        activePenPointerIdRef.current = null;
         activeTouchesRef.current.clear();
         pinchStartRef.current = null;
         if (longPressTimerRef.current) {
@@ -2393,7 +2518,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         setContextMenu({ x: e.clientX, y: e.clientY });
       }}
     >
-      {/* Calibrated Top & Left Precision Rulers + Drag-to-Create Guides */}
+      {/* Calibrated Top & Left Precision Rulers (px / mm / in) + Interactive Guides */}
       {view.showRulers && !isTouchLayout && (
         <RulersOverlay
           containerWidth={viewportSize.width}
@@ -2405,24 +2530,83 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
           panY={view.panY}
           cursorWorld={cursorWorld}
           guides={view.showGuides ? doc.guides : []}
+          lockGuides={Boolean(view.lockGuides)}
           onStartRulerGuideDrag={(orientation, clientX, clientY) => {
             const w = clientToWorld(clientX, clientY);
+            const raw = orientation === 'horizontal' ? w.y : w.x;
             setDrag({
               kind: 'guide-drag',
               guideId: null,
               orientation,
-              position: Math.round(orientation === 'horizontal' ? w.y : w.x),
+              position: doc.units === 'px' ? Math.round(raw) : Number(raw.toFixed(2)),
               isNew: true,
               overRuler: true,
             });
           }}
+          onStartMoveExistingGuide={(guide) => {
+            setDrag({
+              kind: 'guide-drag',
+              guideId: guide.id,
+              orientation: guide.orientation,
+              position: guide.position,
+              isNew: false,
+              overRuler: false,
+            });
+          }}
+          onDoubleClickRulerCreateGuide={(orientation, clientX, clientY) => {
+            const w = clientToWorld(clientX, clientY);
+            const pos =
+              orientation === 'horizontal'
+                ? doc.units === 'px'
+                  ? Math.round(w.y)
+                  : Number(w.y.toFixed(2))
+                : doc.units === 'px'
+                  ? Math.round(w.x)
+                  : Number(w.x.toFixed(2));
+            const origin = orientation === 'horizontal' ? activeArtboard.y : activeArtboard.x;
+            onCommitDoc((draft) => {
+              draft.guides.push({ id: nextId('gd'), orientation, position: pos });
+            }, `Create ${orientation} guide`);
+            setView((v) => ({ ...v, showGuides: true }));
+            onSetStatus(`Added ${orientation} guide at ${pxToUnit(pos - origin, doc.units)} ${doc.units}`);
+          }}
+          onEditGuide={(g, clientX, clientY) => {
+            const origin = g.orientation === 'horizontal' ? activeArtboard.y : activeArtboard.x;
+            setGuideEditor({
+              guideId: g.id,
+              orientation: g.orientation,
+              valueStr: String(pxToUnit(g.position - origin, doc.units)),
+              x: clientX,
+              y: clientY,
+            });
+          }}
           onCycleUnits={() => {
             const order: UnitType[] = ['px', 'pt', 'mm', 'in'];
-            const next = order[(order.indexOf(doc.units) + 1) % order.length];
+            const idx = order.indexOf(doc.units);
+            const next = order[(idx === -1 ? 0 : idx + 1) % order.length];
             onCommitDoc((d) => {
               d.units = next;
             }, `Switch Units (${next})`);
             onSetStatus(`Ruler units: ${next}`);
+          }}
+          onSelectUnits={(unit) => {
+            onCommitDoc((d) => {
+              d.units = unit;
+            }, `Switch Units (${unit})`);
+            onSetStatus(`Ruler units: ${unit}`);
+          }}
+          onToggleLockGuides={() => {
+            setView((v) => {
+              const next = !v.lockGuides;
+              onSetStatus(next ? 'Guides locked' : 'Guides unlocked');
+              return { ...v, lockGuides: next };
+            });
+          }}
+          onClearAllGuides={() => {
+            onCommitDoc((draft) => {
+              draft.guides = [];
+            }, 'Clear All Guides');
+            onSetStatus('Cleared all guides');
           }}
         />
       )}
@@ -2700,8 +2884,19 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
               !view.presentationMode &&
               doc.guides.map((g) => {
                 const isDraggingThis = drag.kind === 'guide-drag' && drag.guideId === g.id;
+                const isEditingThis = guideEditor?.guideId === g.id;
                 const pos = isDraggingThis ? drag.position : g.position;
                 const isH = g.orientation === 'horizontal';
+                const origin = isH ? activeArtboard.y : activeArtboard.x;
+                const openEditor = (clientX: number, clientY: number) => {
+                  setGuideEditor({
+                    guideId: g.id,
+                    orientation: g.orientation,
+                    valueStr: String(pxToUnit(g.position - origin, doc.units)),
+                    x: clientX,
+                    y: clientY,
+                  });
+                };
                 return (
                   <g key={g.id}>
                     <line
@@ -2709,9 +2904,9 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                       y1={isH ? pos : activeArtboard.y - 4000}
                       x2={isH ? activeArtboard.x + activeArtboard.width + 4000 : pos}
                       y2={isH ? pos : activeArtboard.y + activeArtboard.height + 4000}
-                      stroke={isDraggingThis ? '#38BDF8' : '#22D3EE'}
-                      strokeWidth={(isDraggingThis ? 1.8 : 1.1) / view.zoom}
-                      strokeDasharray={`${6 / view.zoom} ${4 / view.zoom}`}
+                      stroke={isDraggingThis || isEditingThis ? '#38BDF8' : '#22D3EE'}
+                      strokeWidth={(isDraggingThis || isEditingThis ? 1.85 : 1.15) / view.zoom}
+                      strokeDasharray={view.lockGuides ? undefined : `${6 / view.zoom} ${4 / view.zoom}`}
                       pointerEvents="none"
                     />
                     <line
@@ -2720,11 +2915,12 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                       x2={isH ? activeArtboard.x + activeArtboard.width + 4000 : pos}
                       y2={isH ? pos : activeArtboard.y + activeArtboard.height + 4000}
                       stroke="transparent"
-                      strokeWidth={10 / view.zoom}
+                      strokeWidth={11 / view.zoom}
                       style={{ cursor: view.lockGuides ? 'default' : isH ? 'ns-resize' : 'ew-resize' }}
                       onPointerDown={(e) => {
-                        if (view.lockGuides) return;
+                        if (e.button !== 0 || view.lockGuides) return;
                         e.stopPropagation();
+                        setGuideEditor(null);
                         setDrag({
                           kind: 'guide-drag',
                           guideId: g.id,
@@ -2734,13 +2930,14 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                           overRuler: false,
                         });
                       }}
-                      onDoubleClick={(e) => {
-                        if (view.lockGuides) return;
+                      onContextMenu={(e) => {
+                        e.preventDefault();
                         e.stopPropagation();
-                        onCommitDoc((draft) => {
-                          draft.guides = draft.guides.filter((item) => item.id !== g.id);
-                        }, 'Remove Guide');
-                        onSetStatus('Guide deleted');
+                        openEditor(e.clientX, e.clientY);
+                      }}
+                      onDoubleClick={(e) => {
+                        e.stopPropagation();
+                        openEditor(e.clientX, e.clientY);
                       }}
                     />
                   </g>
@@ -2762,31 +2959,56 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
             )}
 
             {/* Dynamic Smart Guides & Equal Spacing Indicators */}
-            {smartGuides.lines.map((line, idx) =>
-              line.axis === 'x' ? (
-                <line
-                  key={`sgx_${idx}`}
-                  x1={line.position}
-                  y1={line.spanStart}
-                  x2={line.position}
-                  y2={line.spanEnd}
-                  stroke="#EC4899"
-                  strokeWidth={1.25 / view.zoom}
-                  pointerEvents="none"
-                />
+            {smartGuides.lines.map((line, idx) => {
+              const strokeCol = line.isGuide ? '#22D3EE' : '#EC4899';
+              return line.axis === 'x' ? (
+                <g key={`sgx_${idx}`} pointerEvents="none">
+                  <line
+                    x1={line.position}
+                    y1={line.spanStart}
+                    x2={line.position}
+                    y2={line.spanEnd}
+                    stroke={strokeCol}
+                    strokeWidth={1.35 / view.zoom}
+                  />
+                  {line.label && (
+                    <text
+                      x={line.position + 4 / view.zoom}
+                      y={line.spanStart + 10 / view.zoom}
+                      fill={strokeCol}
+                      fontSize={9 / view.zoom}
+                      fontFamily="JetBrains Mono, monospace"
+                      fontWeight={600}
+                    >
+                      {line.label}
+                    </text>
+                  )}
+                </g>
               ) : (
-                <line
-                  key={`sgy_${idx}`}
-                  x1={line.spanStart}
-                  y1={line.position}
-                  x2={line.spanEnd}
-                  y2={line.position}
-                  stroke="#EC4899"
-                  strokeWidth={1.25 / view.zoom}
-                  pointerEvents="none"
-                />
-              )
-            )}
+                <g key={`sgy_${idx}`} pointerEvents="none">
+                  <line
+                    x1={line.spanStart}
+                    y1={line.position}
+                    x2={line.spanEnd}
+                    y2={line.position}
+                    stroke={strokeCol}
+                    strokeWidth={1.35 / view.zoom}
+                  />
+                  {line.label && (
+                    <text
+                      x={line.spanStart + 4 / view.zoom}
+                      y={line.position - 4 / view.zoom}
+                      fill={strokeCol}
+                      fontSize={9 / view.zoom}
+                      fontFamily="JetBrains Mono, monospace"
+                      fontWeight={600}
+                    >
+                      {line.label}
+                    </text>
+                  )}
+                </g>
+              );
+            })}
             {smartGuides.spacing.map((sp, sIdx) =>
               sp.segments.map((seg, i) => {
                 const mx = sp.axis === 'x' ? (seg.from + seg.to) / 2 : seg.crossPos;
@@ -3941,27 +4163,29 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                   )} ${doc.units}`}
             </span>
           )}
-          {drag.kind === 'resize' && selectionBounds && `W: ${Math.round(selectionBounds.width)}  H: ${Math.round(selectionBounds.height)} px`}
+          {drag.kind === 'resize' &&
+            selectionBounds &&
+            `W: ${pxToUnit(selectionBounds.width, doc.units)}  H: ${pxToUnit(selectionBounds.height, doc.units)} ${doc.units}`}
           {drag.kind === 'rotate' && selectedObjects[0] && `Angle: ${selectedObjects[0].rotation || 0}°`}
           {drag.kind === 'transform-tool' &&
             selectedObjects[0] &&
             (drag.tool === 'rotate'
               ? `Angle: ${selectedObjects[0].rotation || 0}°`
               : drag.tool === 'scale'
-                ? `W: ${Math.round(selectedObjects[0].width)}  H: ${Math.round(selectedObjects[0].height)} px`
+                ? `W: ${pxToUnit(selectedObjects[0].width, doc.units)}  H: ${pxToUnit(selectedObjects[0].height, doc.units)} ${doc.units}`
                 : `Skew: ${selectedObjects[0].skewX || 0}° / ${selectedObjects[0].skewY || 0}°`)}
           {drag.kind === 'draw-shape' &&
             (drag.tool === 'line' || drag.tool === 'callout'
-              ? `L: ${Math.round(Math.hypot(drag.currWorld.x - drag.startWorld.x, drag.currWorld.y - drag.startWorld.y))} px`
-              : `W: ${Math.round(Math.abs(drag.currWorld.x - drag.startWorld.x))}  H: ${Math.round(Math.abs(drag.currWorld.y - drag.startWorld.y))}`)}
+              ? `L: ${pxToUnit(Math.hypot(drag.currWorld.x - drag.startWorld.x, drag.currWorld.y - drag.startWorld.y), doc.units)} ${doc.units}`
+              : `W: ${pxToUnit(Math.abs(drag.currWorld.x - drag.startWorld.x), doc.units)}  H: ${pxToUnit(Math.abs(drag.currWorld.y - drag.startWorld.y), doc.units)} ${doc.units}`)}
           {activePolarRay && (
             <span className="text-emerald-400">
-              ∠ {activePolarRay.angleDeg}° · {Math.round(activePolarRay.distance)} px
+              ∠ {activePolarRay.angleDeg}° · {pxToUnit(activePolarRay.distance, doc.units)} {doc.units}
             </span>
           )}
           {activeSnap && activeSnap.kind !== 'polar' && (
             <span className="text-amber-300">
-              [{activeSnap.label}] {Math.round(activeSnap.x - activeArtboard.x)}, {Math.round(activeSnap.y - activeArtboard.y)}
+              [{activeSnap.label}] {pxToUnit(activeSnap.x - activeArtboard.x, doc.units)}, {pxToUnit(activeSnap.y - activeArtboard.y, doc.units)} {doc.units}
             </span>
           )}
         </div>
@@ -4083,6 +4307,123 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
               <span>{item.label}</span>
             </button>
           ))}
+        </div>
+      )}
+      {/* Interactive Guide Line Numeric Position & Actions Popover */}
+      {guideEditor && (
+        <div
+          className="fixed z-50 w-64 p-3 rounded-lg bg-[var(--vm-bg-panel)] border border-cyan-500/40 shadow-2xl text-xs text-[var(--vm-text-primary)] space-y-2.5"
+          style={{
+            left: Math.min(guideEditor.x + 8, window.innerWidth - 270),
+            top: Math.min(guideEditor.y + 8, window.innerHeight - 210),
+          }}
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <div className="flex items-center justify-between">
+            <span className="font-semibold text-cyan-300">
+              {guideEditor.orientation === 'horizontal' ? 'Horizontal Guide' : 'Vertical Guide'}
+            </span>
+            <button
+              type="button"
+              onClick={() => setGuideEditor(null)}
+              className="text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)] px-1"
+            >
+              ✕
+            </button>
+          </div>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const val = Number(guideEditor.valueStr);
+              if (!Number.isFinite(val)) return;
+              const origin = guideEditor.orientation === 'horizontal' ? activeArtboard.y : activeArtboard.x;
+              const pxOffset =
+                doc.units === 'px'
+                  ? val
+                  : doc.units === 'pt'
+                    ? val / 0.75
+                    : doc.units === 'in'
+                      ? val * 96
+                      : (val / 25.4) * 96;
+              const nextPos = Number((origin + pxOffset).toFixed(2));
+              onCommitDoc((draft) => {
+                const target = draft.guides.find((item) => item.id === guideEditor.guideId);
+                if (target) target.position = nextPos;
+              }, 'Edit Guide Position');
+              onSetStatus(`Guide set to ${val} ${doc.units}`);
+              setGuideEditor(null);
+            }}
+            className="flex items-center gap-1.5"
+          >
+            <input
+              type="number"
+              step="any"
+              autoFocus
+              value={guideEditor.valueStr}
+              onChange={(e) => setGuideEditor({ ...guideEditor, valueStr: e.target.value })}
+              className="flex-1 px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] font-mono-tabular text-xs focus:outline-none focus:border-cyan-400"
+            />
+            <span className="text-[11px] font-mono-tabular text-[var(--vm-text-muted)] uppercase">
+              {doc.units}
+            </span>
+            <button
+              type="submit"
+              className="px-2.5 py-1 rounded bg-cyan-600 text-white hover:bg-cyan-500 font-medium"
+            >
+              Set
+            </button>
+          </form>
+          <div className="grid grid-cols-3 gap-1 pt-1 border-t border-[var(--vm-border)]">
+            <button
+              type="button"
+              onClick={() => {
+                const centerPos =
+                  guideEditor.orientation === 'horizontal'
+                    ? activeArtboard.y + activeArtboard.height / 2
+                    : activeArtboard.x + activeArtboard.width / 2;
+                onCommitDoc((draft) => {
+                  const target = draft.guides.find((item) => item.id === guideEditor.guideId);
+                  if (target) target.position = centerPos;
+                }, 'Center Guide');
+                setGuideEditor(null);
+              }}
+              className="px-2 py-1 rounded bg-[var(--vm-bg-elevated)] hover:bg-sky-500/20 text-[11px]"
+            >
+              Center
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onCommitDoc((draft) => {
+                  const target = draft.guides.find((item) => item.id === guideEditor.guideId);
+                  if (target) {
+                    draft.guides.push({
+                      id: nextId('gd'),
+                      orientation: target.orientation,
+                      position: target.position + unitToPx(doc.units === 'in' ? 0.5 : doc.units === 'mm' ? 10 : 20, doc.units),
+                    });
+                  }
+                }, 'Duplicate Guide');
+                setGuideEditor(null);
+              }}
+              className="px-2 py-1 rounded bg-[var(--vm-bg-elevated)] hover:bg-sky-500/20 text-[11px]"
+            >
+              Duplicate
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onCommitDoc((draft) => {
+                  draft.guides = draft.guides.filter((item) => item.id !== guideEditor.guideId);
+                }, 'Delete Guide');
+                onSetStatus('Guide deleted');
+                setGuideEditor(null);
+              }}
+              className="px-2 py-1 rounded bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 text-[11px]"
+            >
+              Delete
+            </button>
+          </div>
         </div>
       )}
     </div>

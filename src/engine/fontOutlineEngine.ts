@@ -27,7 +27,8 @@ export async function loadFontBuffer(fontFamily?: string, weight?: number | stri
 
   let buffer: ArrayBuffer;
   if (typeof window !== 'undefined' && typeof fetch !== 'undefined') {
-    const res = await fetch(urlPath);
+    const fetchUrl = window.location.protocol === 'file:' ? `.${urlPath}` : urlPath;
+    const res = await fetch(fetchUrl);
     if (!res.ok) throw new Error(`Font asset ${urlPath} unavailable`);
     buffer = await res.arrayBuffer();
   } else {
