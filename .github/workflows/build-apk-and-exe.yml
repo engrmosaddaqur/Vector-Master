@@ -4,7 +4,7 @@ on:
   push:
     branches: [main, master]
     tags:
-      - 'v*.*.*'
+      - 'v*'
   pull_request:
     branches: [main, master]
   workflow_dispatch:
@@ -40,7 +40,10 @@ jobs:
           node-version: 20
 
       - name: Install Dependencies
-        run: npm install --legacy-peer-deps
+        run: npm install --no-audit --no-fund --legacy-peer-deps
+
+      - name: Generate Native Icons
+        run: node scripts/generate-assets.mjs
 
       - name: TypeScript Lint
         run: npm run lint
@@ -56,6 +59,9 @@ jobs:
     needs: [verify]
     if: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.target == 'both' || github.event.inputs.target == 'android' }}
     runs-on: ubuntu-latest
+    env:
+      CI: 'true'
+      CAPACITOR_TELEMETRY: 'false'
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -80,14 +86,14 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-android-${{ runner.os }}-${{ hashFiles('package.json', 'capacitor.config.ts') }}
+          key: gradle-android-${{ runner.os }}-${{ hashFiles('package.json', 'capacitor.config.json') }}
           restore-keys: |
             gradle-android-${{ runner.os }}-
 
       - name: Install Dependencies & Capacitor Android
         run: |
-          npm install --legacy-peer-deps
-          npm install --no-save --legacy-peer-deps @capacitor/core@^7.0.0 @capacitor/cli@^7.0.0 @capacitor/android@^7.0.0
+          npm install --no-audit --no-fund --legacy-peer-deps
+          npm install --no-save --no-audit --no-fund --legacy-peer-deps @capacitor/core@^7.0.0 @capacitor/cli@^7.0.0 @capacitor/android@^7.0.0
 
       - name: Generate Native App Icons & Build Frontend
         run: |
@@ -100,38 +106,44 @@ jobs:
           npx cap sync android
           node scripts/configure-android.mjs
 
-      - name: Build Debug APK
-        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 == '' }}
-        run: |
-          cd android
-          chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
-          cp app/build/outputs/apk/debug/app-debug.apk ../VECTOR-MASTER.apk
-
-      - name: Build Signed Release APK
-        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+      - name: Build Android APK
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          echo "$KEYSTORE_BASE64" | base64 --decode > android/app/release.keystore
+          set -euo pipefail
           cd android
           chmod +x gradlew
-          ./gradlew assembleRelease --no-daemon \
-            -Pandroid.injected.signing.store.file=release.keystore \
-            -Pandroid.injected.signing.store.password="$KEYSTORE_PASSWORD" \
-            -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
-            -Pandroid.injected.signing.key.password="$KEY_PASSWORD"
-          cp app/build/outputs/apk/release/app-release.apk ../VECTOR-MASTER.apk
-          rm -f app/release.keystore
+          if [ -n "$(printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]')" ] && [ -n "$(printf '%s' "$KEY_ALIAS" | tr -d '[:space:]')" ]; then
+            echo "Building signed release APK..."
+            printf '%s' "$KEYSTORE_BASE64" | base64 --decode > app/release.keystore
+            ./gradlew assembleRelease --no-daemon --stacktrace \
+              -Pandroid.injected.signing.store.file=release.keystore \
+              -Pandroid.injected.signing.store.password="$KEYSTORE_PASSWORD" \
+              -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
+              -Pandroid.injected.signing.key.password="$KEY_PASSWORD"
+            rm -f app/release.keystore
+            APK_PATH="$(find app/build/outputs/apk/release -name '*.apk' -type f | head -n 1)"
+          else
+            echo "Building debug APK (no release keystore secrets configured)..."
+            ./gradlew assembleDebug --no-daemon --stacktrace
+            APK_PATH="$(find app/build/outputs/apk/debug -name '*.apk' -type f | head -n 1)"
+          fi
+          if [ -z "${APK_PATH:-}" ] || [ ! -f "$APK_PATH" ]; then
+            echo "ERROR: APK output file was not produced!"
+            exit 1
+          fi
+          cp "$APK_PATH" ../VECTOR-MASTER.apk
+          ls -lh ../VECTOR-MASTER.apk
 
       - name: Upload Downloadable Android APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: VECTOR-MASTER-Android-APK
           path: VECTOR-MASTER.apk
+          if-no-files-found: error
           retention-days: 30
 
   build-windows-exe:
@@ -139,6 +151,8 @@ jobs:
     needs: [verify]
     if: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.target == 'both' || github.event.inputs.target == 'windows' }}
     runs-on: windows-latest
+    env:
+      CI: 'true'
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -149,19 +163,28 @@ jobs:
           node-version: 20
 
       - name: Install Dependencies & Electron Builder
+        shell: bash
         run: |
-          npm install --legacy-peer-deps
-          npm install --no-save --legacy-peer-deps electron@^35.0.0 electron-builder@^26.0.0
+          npm install --no-audit --no-fund --legacy-peer-deps
+          npm install --no-save --no-audit --no-fund --legacy-peer-deps electron@^35.0.0 electron-builder@^26.0.0
 
       - name: Generate Windows Icons & Build Frontend
+        shell: bash
         run: |
           node scripts/generate-assets.mjs
           npm run build
 
       - name: Package Windows EXE (NSIS Setup + Portable)
+        shell: bash
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-        run: npx electron-builder --win --config electron-builder.yml
+        run: |
+          set -euo pipefail
+          ELECTRON_VER="$(node -p "require('./node_modules/electron/package.json').version")"
+          npx electron-builder --win --config electron-builder.yml -c.electronVersion="$ELECTRON_VER"
+          ls -lh release-builds/
+          test -f release-builds/VECTOR-MASTER-Setup.exe
+          test -f release-builds/VECTOR-MASTER-Portable.exe
 
       - name: Upload Downloadable Windows EXE Artifacts
         uses: actions/upload-artifact@v4
@@ -170,42 +193,44 @@ jobs:
           path: |
             release-builds/VECTOR-MASTER-Setup.exe
             release-builds/VECTOR-MASTER-Portable.exe
+          if-no-files-found: error
           retention-days: 30
 
   publish-downloadable-release:
     name: Publish Direct Download Release
     needs: [build-android-apk, build-windows-exe]
-    if: ${{ always() && needs.build-android-apk.result == 'success' && needs.build-windows-exe.result == 'success' && github.event_name != 'pull_request' }}
+    if: ${{ always() && github.event_name != 'pull_request' && (needs.build-android-apk.result == 'success' || needs.build-windows-exe.result == 'success') }}
     runs-on: ubuntu-latest
     steps:
       - name: Download APK Artifact
+        if: ${{ needs.build-android-apk.result == 'success' }}
         uses: actions/download-artifact@v4
         with:
           name: VECTOR-MASTER-Android-APK
           path: dist-downloads
 
       - name: Download Windows EXE Artifacts
+        if: ${{ needs.build-windows-exe.result == 'success' }}
         uses: actions/download-artifact@v4
         with:
           name: VECTOR-MASTER-Windows-EXE
           path: dist-downloads
 
       - name: Generate SHA-256 Checksums
+        shell: bash
         run: |
+          set -euo pipefail
           cd dist-downloads
-          sha256sum VECTOR-MASTER.apk VECTOR-MASTER-Setup.exe VECTOR-MASTER-Portable.exe > SHA256SUMS.txt
+          ls -lh
+          sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: Publish Tagged Release (v*.*.*)
+      - name: Publish Tagged Release (v*)
         if: ${{ startsWith(github.ref, 'refs/tags/v') }}
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
-          files: |
-            dist-downloads/VECTOR-MASTER.apk
-            dist-downloads/VECTOR-MASTER-Setup.exe
-            dist-downloads/VECTOR-MASTER-Portable.exe
-            dist-downloads/SHA256SUMS.txt
+          files: dist-downloads/*
 
       - name: Update Rolling Downloadable Pre-Release (latest-build)
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
@@ -222,8 +247,4 @@ jobs:
             - **Android**: `VECTOR-MASTER.apk`
             - **Windows Installer**: `VECTOR-MASTER-Setup.exe`
             - **Windows Portable**: `VECTOR-MASTER-Portable.exe`
-          files: |
-            dist-downloads/VECTOR-MASTER.apk
-            dist-downloads/VECTOR-MASTER-Setup.exe
-            dist-downloads/VECTOR-MASTER-Portable.exe
-            dist-downloads/SHA256SUMS.txt
+          files: dist-downloads/*

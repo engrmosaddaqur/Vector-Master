@@ -231,6 +231,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
   } | null>(null);
   const [editingTextId, setEditingTextId] = useState<string | null>(null);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
+  const contextMenuRef = useRef<HTMLDivElement>(null);
   const [guideEditor, setGuideEditor] = useState<{
     guideId: string;
     orientation: 'horizontal' | 'vertical';
@@ -238,6 +239,21 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     x: number;
     y: number;
   } | null>(null);
+
+  useEffect(() => {
+    if (!contextMenu) return;
+    const handleOutside = (e: PointerEvent) => {
+      if (contextMenuRef.current && contextMenuRef.current.contains(e.target as Node)) return;
+      setContextMenu(null);
+    };
+    const handleClose = () => setContextMenu(null);
+    window.addEventListener('pointerdown', handleOutside);
+    window.addEventListener('blur', handleClose);
+    return () => {
+      window.removeEventListener('pointerdown', handleOutside);
+      window.removeEventListener('blur', handleClose);
+    };
+  }, [contextMenu]);
   const [viewportSize, setViewportSize] = useState<{ width: number; height: number }>({ width: 960, height: 640 });
   const [activeSnap, setActiveSnap] = useState<SnapCandidate | null>(null);
   const [activePolarRay, setActivePolarRay] = useState<PolarGuideRay | null>(null);
@@ -599,6 +615,18 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     setGuideEditor(null);
     if (editingTextId) {
       setEditingTextId(null);
+    }
+
+    if (e.pointerType === 'mouse' && e.button === 2) {
+      const worldPt = clientToWorld(e.clientX, e.clientY);
+      const hitObj = hitTestWorld(worldPt);
+      if (hitObj && !selectedIds.includes(hitObj.id)) {
+        setSelectedIds([hitObj.id]);
+      }
+      return;
+    }
+    if (e.pointerType === 'mouse' && e.button !== 0 && e.button !== 1) {
+      return;
     }
 
     // Track multi-touch for Android pinch/pan
@@ -2515,6 +2543,13 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       }}
       onContextMenu={(e) => {
         e.preventDefault();
+        setGuideEditor(null);
+        setDrag({ kind: 'none' });
+        const worldPt = clientToWorld(e.clientX, e.clientY);
+        const hitObj = hitTestWorld(worldPt);
+        if (hitObj && !selectedIds.includes(hitObj.id)) {
+          setSelectedIds([hitObj.id]);
+        }
         setContextMenu({ x: e.clientX, y: e.clientY });
       }}
     >
@@ -3515,6 +3550,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                   strokeWidth={2 / view.zoom}
                   style={{ cursor: 'grab' }}
                   onPointerDown={(e) => {
+                    if (e.pointerType === 'mouse' && e.button !== 0) return;
                     e.stopPropagation();
                     const center = {
                       x: selectionBounds.x + selectionBounds.width / 2,
@@ -3554,6 +3590,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                       strokeWidth={1.5 / view.zoom}
                       style={{ cursor: h.cursor }}
                       onPointerDown={(e) => {
+                        if (e.pointerType === 'mouse' && e.button !== 0) return;
                         e.stopPropagation();
                         const w = clientToWorld(e.clientX, e.clientY);
                         const origObjects: Record<string, VectorObject> = {};
@@ -3648,6 +3685,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                                 strokeWidth={1 / view.zoom}
                                 style={{ cursor: 'pointer' }}
                                 onPointerDown={(e) => {
+                                  if (e.pointerType === 'mouse' && e.button !== 0) return;
                                   e.stopPropagation();
                                   setDrag({
                                     kind: 'anchor-drag',
@@ -3680,6 +3718,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                                 strokeWidth={1 / view.zoom}
                                 style={{ cursor: 'pointer' }}
                                 onPointerDown={(e) => {
+                                  if (e.pointerType === 'mouse' && e.button !== 0) return;
                                   e.stopPropagation();
                                   setDrag({
                                     kind: 'anchor-drag',
@@ -3699,6 +3738,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                             <g
                               style={{ cursor: 'pointer' }}
                               onPointerDown={(e) => {
+                                if (e.pointerType === 'mouse' && e.button !== 0) return;
                                 e.stopPropagation();
                                 const targetIndices = e.shiftKey
                                   ? [idx]
@@ -3755,6 +3795,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                             strokeWidth={1.5 / view.zoom}
                             style={{ cursor: activeTool === 'smooth' || activeTool === 'corner-radius' ? 'grab' : 'pointer' }}
                             onPointerDown={(e) => {
+                              if (e.pointerType === 'mouse' && e.button !== 0) return;
                               e.stopPropagation();
                               const clicked = { objId: obj.id, pointIndex: idx };
                               if (e.shiftKey) {
@@ -3852,6 +3893,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                           strokeWidth={2 / view.zoom}
                           style={{ cursor: 'move' }}
                           onPointerDown={(e) => {
+                            if (e.pointerType === 'mouse' && e.button !== 0) return;
                             e.stopPropagation();
                             setDrag({ kind: 'mesh-node', objId: obj.id, nodeId: n.id });
                           }}
@@ -3891,6 +3933,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                         strokeWidth={2 / view.zoom}
                         style={{ cursor: 'move' }}
                         onPointerDown={(e) => {
+                          if (e.pointerType === 'mouse' && e.button !== 0) return;
                           e.stopPropagation();
                           setDrag({
                             kind: 'gradient-gizmo',
@@ -3910,6 +3953,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                         strokeWidth={2 / view.zoom}
                         style={{ cursor: 'ew-resize' }}
                         onPointerDown={(e) => {
+                          if (e.pointerType === 'mouse' && e.button !== 0) return;
                           e.stopPropagation();
                           setDrag({
                             kind: 'gradient-gizmo',
@@ -3956,6 +4000,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                       strokeWidth={2 / view.zoom}
                       style={{ cursor: 'grab' }}
                       onPointerDown={(e) => {
+                        if (e.pointerType === 'mouse' && e.button !== 0) return;
                         e.stopPropagation();
                         setDrag({
                           kind: 'gradient-gizmo',
@@ -3975,6 +4020,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                       strokeWidth={2 / view.zoom}
                       style={{ cursor: 'grab' }}
                       onPointerDown={(e) => {
+                        if (e.pointerType === 'mouse' && e.button !== 0) return;
                         e.stopPropagation();
                         setDrag({
                           kind: 'gradient-gizmo',
@@ -4273,38 +4319,69 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       {/* Right-Click / Long-Press Context Menu */}
       {contextMenu && (
         <div
-          className="fixed z-50 w-48 py-1.5 rounded-lg bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] shadow-2xl text-xs text-[var(--vm-text-primary)]"
+          ref={contextMenuRef}
+          className="fixed z-50 w-52 py-1.5 rounded-lg bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] shadow-2xl text-xs text-[var(--vm-text-primary)]"
           style={{
-            left: Math.min(contextMenu.x, window.innerWidth - 200),
-            top: Math.min(contextMenu.y, window.innerHeight - 320),
+            left: Math.max(8, Math.min(contextMenu.x, window.innerWidth - 216)),
+            top: Math.max(8, Math.min(contextMenu.y, window.innerHeight - 360)),
           }}
-          onClick={() => setContextMenu(null)}
+          onPointerDown={(e) => e.stopPropagation()}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
         >
           {[
-            { label: 'Cut', action: onCut, disabled: selectedIds.length === 0 },
-            { label: 'Copy', action: onCopy, disabled: selectedIds.length === 0 },
-            { label: 'Paste', action: onPaste, disabled: false },
-            { label: 'Duplicate', action: onDuplicate, disabled: selectedIds.length === 0 },
-            { label: 'Group', action: onGroup, disabled: selectedIds.length < 2 },
-            { label: 'Ungroup', action: onUngroup, disabled: selectedIds.length === 0 },
+            { label: 'Cut', shortcut: 'Ctrl+X', action: onCut, disabled: selectedIds.length === 0 },
+            { label: 'Copy', shortcut: 'Ctrl+C', action: onCopy, disabled: selectedIds.length === 0 },
+            { label: 'Paste', shortcut: 'Ctrl+V', action: onPaste, disabled: false },
+            { label: 'Duplicate', shortcut: 'Ctrl+D', action: onDuplicate, disabled: selectedIds.length === 0 },
+            {
+              label: 'Select All',
+              shortcut: 'Ctrl+A',
+              action: () => {
+                const allTopIds: string[] = [];
+                for (const l of doc.layers) {
+                  if (!l.visible || l.locked) continue;
+                  for (const oid of l.objectIds) {
+                    const o = doc.objects[oid];
+                    if (o && o.visible && !o.locked && !o.parentId) allTopIds.push(oid);
+                  }
+                }
+                setSelectedIds(allTopIds);
+              },
+              disabled: Object.keys(doc.objects).length === 0,
+            },
+            { label: 'Group', shortcut: 'Ctrl+G', action: onGroup, disabled: selectedIds.length < 2 },
+            {
+              label: 'Ungroup',
+              shortcut: 'Ctrl+Shift+G',
+              action: onUngroup,
+              disabled: !selectedObjects.some((o) => o.type === 'group' && Boolean(o.childrenIds?.length)),
+            },
             { label: 'Bring to Front', action: () => onArrange('front'), disabled: selectedIds.length === 0 },
             { label: 'Send to Back', action: () => onArrange('back'), disabled: selectedIds.length === 0 },
             { label: 'Expand to Paths', action: onExpandToPaths, disabled: selectedIds.length === 0 },
-            { label: 'Delete', action: onDeleteSelected, disabled: selectedIds.length === 0, danger: true },
+            { label: 'Delete', shortcut: 'Del', action: onDeleteSelected, disabled: selectedIds.length === 0, danger: true },
           ].map((item) => (
             <button
               key={item.label}
+              type="button"
               disabled={item.disabled}
               onClick={(e) => {
                 e.stopPropagation();
+                if (item.disabled) return;
                 item.action();
                 setContextMenu(null);
               }}
-              className={`w-full text-left px-3 py-1.5 flex items-center justify-between hover:bg-[var(--vm-bg-elevated)] disabled:opacity-35 ${
+              className={`w-full text-left px-3 py-1.5 flex items-center justify-between hover:bg-[var(--vm-bg-elevated)] disabled:opacity-35 disabled:pointer-events-none ${
                 item.danger ? 'text-rose-400' : ''
               }`}
             >
               <span>{item.label}</span>
+              {item.shortcut && (
+                <span className="text-[10px] font-mono-tabular text-[var(--vm-text-muted)]">{item.shortcut}</span>
+              )}
             </button>
           ))}
         </div>

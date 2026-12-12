@@ -1,12 +1,18 @@
 appId: com.mosaddaq.vectormaster
 productName: VECTOR MASTER
 copyright: Copyright © 2026 Mosaddaq
+asar: true
+npmRebuild: false
+nodeGypRebuild: false
+forceCodeSigning: false
 directories:
   output: release-builds
 files:
   - dist/**/*
   - desktop/**/*
   - package.json
+  - "!**/node_modules/**"
+  - "!node_modules/**"
 win:
   icon: desktop/icon.ico
   target:

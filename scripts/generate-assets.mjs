@@ -195,4 +195,8 @@ function main() {
   console.log('Generated desktop/icon.ico, desktop/icon.png, and public/icons/*.png');
 }
 
-main();
+import { fileURLToPath } from 'node:url';
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main();
+}
