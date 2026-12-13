@@ -406,6 +406,13 @@ export const SHADOW_EFFECT_PRESETS = [
   { id: 'sh_crisp', name: 'Crisp Pop', enabled: true, dx: 5, dy: 5, blur: 0, opacity: 0.35 },
 ];
 
+export const GLOW_EFFECT_PRESETS = [
+  { id: 'gl_none', name: 'None', enabled: false, dx: 0, dy: 0, radius: 0, color: '#38BDF8', opacity: 0 },
+  { id: 'gl_aura', name: 'Soft Aura', enabled: true, dx: 0, dy: 0, radius: 10, color: '#38BDF8', opacity: 0.65 },
+  { id: 'gl_neon', name: 'Neon Rim', enabled: true, dx: 0, dy: 0, radius: 16, color: '#A855F7', opacity: 0.9 },
+  { id: 'gl_sun', name: 'Warm Cast', enabled: true, dx: 4, dy: 4, radius: 14, color: '#F59E0B', opacity: 0.75 },
+];
+
 export const GRID_SPACING_PRESETS = [10, 20, 25, 40, 50];
 
 export const EXPORT_PRESETS = [

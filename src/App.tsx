@@ -18,9 +18,14 @@ import { StudioModalType, StudioModals } from './components/StudioModals';
 import { TitleMenuBar } from './components/TitleMenuBar';
 import { ToolsSidebar } from './components/ToolsSidebar';
 import { createDefaultFill, createNewDocument, createVectorObject } from './engine/documentFactory';
+import { registerCustomFontBuffer } from './engine/fontOutlineEngine';
 import { nextId, shapeToPathData } from './engine/pathEngine';
 import { DEFAULT_PERSPECTIVE_SETTINGS } from './engine/perspectiveEngine';
+import { resolveShortcutMatch } from './engine/shortcutRegistry';
+import { PathfinderOp } from './engine/booleanOps';
 import {
+  BlendModeType,
+  CustomWorkspacePreset,
   HistoryEntry,
   PanelId,
   PerspectiveMode,
@@ -30,6 +35,7 @@ import {
   VectorDocument,
   ViewSettings,
 } from './engine/types';
+import { base64ToArrayBuffer, listCustomFonts } from './storage/projectStorage';
 import { exportDocument } from './export/exportEngine';
 import {
   importDxfToObjects,
@@ -103,9 +109,43 @@ export default function App() {
     tab: 'documents',
   });
   const [studioModal, setStudioModal] = useState<StudioModalType>(null);
+  const [toolsCollapsed, setToolsCollapsed] = useState<boolean>(false);
+  const [panelsCollapsed, setPanelsCollapsed] = useState<boolean>(false);
+  const [panelDockSide, setPanelDockSide] = useState<'left' | 'right'>('right');
+  const [panelFloating, setPanelFloating] = useState<boolean>(false);
+  const [ribbonCollapsed, setRibbonCollapsed] = useState<boolean>(false);
+  const [customFontFamilies, setCustomFontFamilies] = useState<string[]>([]);
 
   const openVmpInputRef = useRef<HTMLInputElement>(null);
   const importFileInputRef = useRef<HTMLInputElement>(null);
+
+  const refreshCustomFonts = useCallback(async () => {
+    try {
+      const stored = await listCustomFonts();
+      const families: string[] = [];
+      for (const asset of stored) {
+        const buf = base64ToArrayBuffer(asset.dataBase64);
+        registerCustomFontBuffer(asset.family, buf, asset.weight);
+        if (!families.includes(asset.family)) families.push(asset.family);
+        if (typeof FontFace !== 'undefined' && document.fonts) {
+          try {
+            const face = new FontFace(asset.family, buf, { weight: String(asset.weight) });
+            await face.load();
+            document.fonts.add(face);
+          } catch {
+            // Keep registered outline buffer even if DOM FontFace fails
+          }
+        }
+      }
+      setCustomFontFamilies(families);
+    } catch {
+      // IndexedDB unavailable in non-browser environment
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshCustomFonts();
+  }, [refreshCustomFonts]);
 
   useEffect(() => {
     const onResize = () => setIsMobile(window.innerWidth < 768);
@@ -571,90 +611,44 @@ export default function App() {
         return;
       }
 
-      // Color & Tool single-letter / Shift+Letter shortcuts
+      // Customizable Color & Tool shortcuts (single-letter or Shift+Key)
       if (!mod && !e.altKey) {
-        if (!e.shiftKey && key === 'x') {
-          e.preventDefault();
-          setActiveSwatchTarget((prev) => {
-            const next = prev === 'fill' ? 'stroke' : 'fill';
-            editor.setStatusMessage(`Active Swatch: ${next === 'fill' ? 'Fill' : 'Stroke'}`);
-            return next;
-          });
-          return;
-        }
-        if (e.shiftKey && key === 'x') {
-          e.preventDefault();
-          swapDefaultOrSelectionColors();
-          return;
-        }
-        if (!e.shiftKey && key === 'd') {
-          e.preventDefault();
-          resetDefaultColors();
-          return;
-        }
-        if (!e.shiftKey && key === '/') {
-          e.preventDefault();
-          setNoneColor(activeSwatchTarget);
-          return;
-        }
-
-        if (e.shiftKey) {
-          if (key === 'd') {
+        const match = resolveShortcutMatch(e.key, e.shiftKey, editor.preferences.customShortcuts);
+        if (match) {
+          if (match.actionId === 'swap-target') {
+            e.preventDefault();
+            setActiveSwatchTarget((prev) => {
+              const next = prev === 'fill' ? 'stroke' : 'fill';
+              editor.setStatusMessage(`Active Swatch: ${next === 'fill' ? 'Fill' : 'Stroke'}`);
+              return next;
+            });
+            return;
+          }
+          if (match.actionId === 'swap-colors') {
+            e.preventDefault();
+            swapDefaultOrSelectionColors();
+            return;
+          }
+          if (match.actionId === 'default-colors') {
+            e.preventDefault();
+            resetDefaultColors();
+            return;
+          }
+          if (match.actionId === 'none-color') {
+            e.preventDefault();
+            setNoneColor(activeSwatchTarget);
+            return;
+          }
+          if (match.actionId === 'cycle-draw-mode') {
             e.preventDefault();
             const order: DrawMode[] = ['normal', 'behind', 'inside'];
             const nextMode = order[(order.indexOf(editor.toolOptions.drawMode) + 1) % order.length];
             handleChangeDrawMode(nextMode);
             return;
           }
-          const shiftMap: Record<string, ToolId> = {
-            a: 'group-select',
-            c: 'convert-anchor',
-            '~': 'curvature',
-            '`': 'curvature',
-            b: 'blob-brush',
-            e: 'eraser',
-            m: 'shape-builder',
-            w: 'width',
-            s: 'symbol',
-            o: 'artboard',
-            u: 'preset-shape',
-            p: 'perspective-grid',
-            i: 'perspective-grid',
-            k: 'knife',
-          };
-          if (shiftMap[key]) {
-            editor.setActiveTool(shiftMap[key]);
+          if (match.toolId) {
+            editor.setActiveTool(match.toolId);
             return;
-          }
-        } else {
-          const map: Record<string, ToolId> = {
-            v: 'select',
-            a: 'direct-select',
-            y: 'magic-wand',
-            q: 'lasso',
-            p: 'pen',
-            m: 'rect',
-            l: 'ellipse',
-            t: 'text',
-            n: 'pencil',
-            b: 'paintbrush',
-            i: 'eyedropper',
-            g: 'gradient',
-            u: 'mesh',
-            k: 'corner-radius',
-            w: 'blend',
-            r: 'rotate',
-            o: 'reflect',
-            s: 'scale',
-            e: 'free-transform',
-            c: 'scissors',
-            j: 'graph',
-            '\\': 'line',
-            h: 'hand',
-            z: 'zoom',
-          };
-          if (map[key]) {
-            editor.setActiveTool(map[key]);
           }
         }
       }
@@ -687,6 +681,54 @@ export default function App() {
         editor.setPreferences((p) => ({ ...p, workspaceMode: 'professional' }));
         editor.setStatusMessage('Applied Printing & Proofing Workspace');
       }
+    },
+    [editor]
+  );
+
+  const saveCustomWorkspace = useCallback(
+    (name: string) => {
+      const preset: CustomWorkspacePreset = {
+        id: nextId('ws'),
+        name: name.trim(),
+        openPanels: [...editor.openPanels],
+        activeRightPanel: editor.activeRightPanel,
+        workspaceMode: editor.preferences.workspaceMode,
+        panelDockSide,
+        toolsCollapsed,
+        panelsCollapsed,
+        ribbonCollapsed,
+      };
+      editor.setPreferences((p) => ({
+        ...p,
+        customWorkspaces: [...(p.customWorkspaces ?? []), preset],
+      }));
+      editor.setStatusMessage(`Saved workspace "${preset.name}"`);
+    },
+    [editor, panelDockSide, panelsCollapsed, ribbonCollapsed, toolsCollapsed]
+  );
+
+  const applyCustomWorkspace = useCallback(
+    (id: string) => {
+      const cw = editor.preferences.customWorkspaces?.find((w) => w.id === id);
+      if (!cw) return;
+      editor.setOpenPanels(cw.openPanels);
+      editor.setActiveRightPanel(cw.activeRightPanel);
+      editor.setPreferences((p) => ({ ...p, workspaceMode: cw.workspaceMode }));
+      setPanelDockSide(cw.panelDockSide);
+      setToolsCollapsed(cw.toolsCollapsed);
+      setPanelsCollapsed(cw.panelsCollapsed);
+      setRibbonCollapsed(cw.ribbonCollapsed);
+      editor.setStatusMessage(`Applied custom workspace "${cw.name}"`);
+    },
+    [editor]
+  );
+
+  const deleteCustomWorkspace = useCallback(
+    (id: string) => {
+      editor.setPreferences((p) => ({
+        ...p,
+        customWorkspaces: (p.customWorkspaces ?? []).filter((w) => w.id !== id),
+      }));
     },
     [editor]
   );
@@ -832,6 +874,56 @@ export default function App() {
         return;
       }
 
+      if (actionId.startsWith('prop:x:')) {
+        const val = Number(actionId.slice('prop:x:'.length));
+        if (Number.isFinite(val)) editor.updateSelectedObjects({ x: val }, 'Move X');
+        return;
+      }
+
+      if (actionId.startsWith('prop:y:')) {
+        const val = Number(actionId.slice('prop:y:'.length));
+        if (Number.isFinite(val)) editor.updateSelectedObjects({ y: val }, 'Move Y');
+        return;
+      }
+
+      if (actionId.startsWith('prop:w:')) {
+        const val = Math.max(1, Number(actionId.slice('prop:w:'.length)) || 1);
+        editor.updateSelectedObjects({ width: val }, 'Resize Width');
+        return;
+      }
+
+      if (actionId.startsWith('prop:h:')) {
+        const val = Math.max(1, Number(actionId.slice('prop:h:'.length)) || 1);
+        editor.updateSelectedObjects({ height: val }, 'Resize Height');
+        return;
+      }
+
+      if (actionId.startsWith('prop:wh:')) {
+        const parts = actionId.split(':');
+        const nextW = Math.max(1, Number(parts[2]) || 1);
+        const nextH = Math.max(1, Number(parts[3]) || 1);
+        editor.updateSelectedObjects({ width: nextW, height: nextH }, 'Resize Proportional');
+        return;
+      }
+
+      if (actionId.startsWith('prop:rotation:')) {
+        const rot = Number(actionId.slice('prop:rotation:'.length)) || 0;
+        editor.updateSelectedObjects({ rotation: rot }, 'Rotate');
+        return;
+      }
+
+      if (actionId.startsWith('prop:blendMode:')) {
+        const bm = actionId.slice('prop:blendMode:'.length) as BlendModeType;
+        editor.updateSelectedObjects({ blendMode: bm }, `Blend Mode (${bm})`);
+        return;
+      }
+
+      if (actionId.startsWith('pathfinder:')) {
+        const op = actionId.slice('pathfinder:'.length) as PathfinderOp;
+        editor.applyPathfinder(op);
+        return;
+      }
+
       switch (actionId) {
         case 'file:home':
           setIsHomeView(true);
@@ -921,6 +1013,34 @@ export default function App() {
         case 'edit:duplicate':
           editor.duplicateSelected();
           break;
+        case 'edit:duplicate-in-place':
+          if (editor.selectedObjects.length > 0) {
+            editor.copySelected();
+            editor.pasteClipboard(true);
+            editor.setStatusMessage('Duplicated selection in place');
+          }
+          break;
+        case 'edit:clear-layer':
+          editor.commitDoc((d) => {
+            const activeLyr = d.layers.find((l) => l.id === d.activeLayerId) ?? d.layers[0];
+            if (!activeLyr || activeLyr.locked) return;
+            const kept: string[] = [];
+            for (const oid of activeLyr.objectIds) {
+              const obj = d.objects[oid];
+              if (obj && obj.locked) {
+                kept.push(oid);
+              } else if (obj) {
+                if (obj.childrenIds) {
+                  for (const cid of obj.childrenIds) delete d.objects[cid];
+                }
+                delete d.objects[oid];
+              }
+            }
+            activeLyr.objectIds = kept;
+          }, 'Clear Active Layer');
+          editor.setSelectedIds([]);
+          editor.setStatusMessage('Cleared unlocked objects on active layer');
+          break;
         case 'edit:delete':
           editor.deleteSelected();
           break;
@@ -951,6 +1071,18 @@ export default function App() {
         case 'select:type-path':
           editor.selectByCriteria('type', 'path');
           break;
+        case 'obj:flip-h':
+          editor.flipSelected('horizontal');
+          break;
+        case 'obj:flip-v':
+          editor.flipSelected('vertical');
+          break;
+        case 'obj:rotate-cw':
+          editor.rotateSelected90(90);
+          break;
+        case 'obj:rotate-ccw':
+          editor.rotateSelected90(-90);
+          break;
         case 'obj:front':
           editor.arrangeSelected('front');
           break;
@@ -972,6 +1104,13 @@ export default function App() {
         case 'obj:lock':
           editor.lockSelected();
           break;
+        case 'obj:toggle-lock':
+          if (editor.selectedObjects[0]?.locked) {
+            editor.updateSelectedObjects({ locked: false }, 'Unlock Selection');
+          } else {
+            editor.lockSelected();
+          }
+          break;
         case 'obj:unlock-all':
           editor.unlockAll();
           break;
@@ -984,11 +1123,52 @@ export default function App() {
         case 'obj:expand':
           editor.expandSelectedToPaths();
           break;
+        case 'obj:offset-pos':
+          editor.offsetSelectedPath(8);
+          break;
+        case 'obj:offset-neg':
+          editor.offsetSelectedPath(-8);
+          break;
+        case 'obj:outline-stroke':
+          editor.outlineSelectedStroke();
+          break;
+        case 'obj:simplify':
+          editor.simplifySelectedPath(2.5);
+          break;
+        case 'sym:create':
+          editor.createSymbolFromSelection();
+          break;
+        case 'sym:sync': {
+          const symId = editor.selectedObjects.find((o) => Boolean(o.symbolId))?.symbolId;
+          if (symId) editor.syncSymbolInstances(symId);
+          break;
+        }
+        case 'sym:unlink':
+          editor.unlinkSymbolInstance();
+          break;
+        case 'workspace:save':
+          setStudioModal('save-workspace');
+          break;
+        case 'obj:round-12':
+          editor.selectedObjects.forEach((o) => {
+            const pts = (o.pathData ?? shapeToPathData(o)).points.map((_, idx) => idx);
+            editor.roundAnchorCorners(o.id, pts, 12);
+          });
+          break;
+        case 'obj:smooth':
+          editor.selectedObjects.forEach((o) => {
+            const pts = (o.pathData ?? shapeToPathData(o)).points.map((_, idx) => idx);
+            editor.smoothAnchorPoint(o.id, pts, 0.35);
+          });
+          break;
         case 'obj:clip':
           editor.createClippingMask();
           break;
         case 'obj:compound':
           editor.makeCompoundPath();
+          break;
+        case 'obj:release-compound':
+          editor.releaseCompoundOrMask();
           break;
         case 'obj:create-guides':
           if (editor.selectedObjects[0]) {
@@ -1001,12 +1181,30 @@ export default function App() {
             }, 'Create Guides');
           }
           break;
+        case 'obj:align-left':
+          editor.alignSelected('left', editor.selectedIds.length === 1);
+          break;
         case 'obj:align-center':
           editor.alignSelected('center', true);
           editor.alignSelected('middle', true);
           break;
+        case 'obj:align-right':
+          editor.alignSelected('right', editor.selectedIds.length === 1);
+          break;
+        case 'obj:align-top':
+          editor.alignSelected('top', editor.selectedIds.length === 1);
+          break;
+        case 'obj:align-middle':
+          editor.alignSelected('middle', editor.selectedIds.length === 1);
+          break;
+        case 'obj:align-bottom':
+          editor.alignSelected('bottom', editor.selectedIds.length === 1);
+          break;
         case 'obj:dist-h':
           editor.distributeSelected('horizontal');
+          break;
+        case 'obj:dist-v':
+          editor.distributeSelected('vertical');
           break;
         case 'type:create':
           editor.setActiveTool('text');
@@ -1015,6 +1213,33 @@ export default function App() {
         case 'type:on-path':
           editor.setActiveTool('type-on-path');
           setIsHomeView(false);
+          break;
+        case 'type:bold':
+          editor.updateSelectedObjects(
+            (o) => ({ fontWeight: Number(o.fontWeight ?? 400) >= 700 ? 400 : 700 }),
+            'Toggle Bold'
+          );
+          break;
+        case 'type:size-up':
+          editor.updateSelectedObjects(
+            (o) => ({ fontSize: Math.min(400, (o.fontSize ?? 24) + 4) }),
+            'Increase Font Size'
+          );
+          break;
+        case 'type:size-down':
+          editor.updateSelectedObjects(
+            (o) => ({ fontSize: Math.max(6, (o.fontSize ?? 24) - 4) }),
+            'Decrease Font Size'
+          );
+          break;
+        case 'type:align-left':
+          editor.updateSelectedObjects({ textAlign: 'left' }, 'Align Text Left');
+          break;
+        case 'type:align-center':
+          editor.updateSelectedObjects({ textAlign: 'center' }, 'Align Text Center');
+          break;
+        case 'type:align-right':
+          editor.updateSelectedObjects({ textAlign: 'right' }, 'Align Text Right');
           break;
         case 'type:bangla': {
           const layer = editor.doc.layers.find((l) => l.id === editor.doc.activeLayerId) ?? editor.doc.layers[0];
@@ -1128,6 +1353,36 @@ export default function App() {
           break;
         case 'help:updates':
           editor.setStatusMessage('VECTOR MASTER v1.0 is up to date.');
+          break;
+        case 'dock:toggle-tools':
+          setToolsCollapsed((v) => !v);
+          break;
+        case 'dock:toggle-panels':
+          setPanelsCollapsed((v) => !v);
+          break;
+        case 'dock:toggle-ribbon':
+          setRibbonCollapsed((v) => !v);
+          break;
+        case 'dock:side-left':
+          setPanelDockSide('left');
+          setPanelsCollapsed(false);
+          setPanelFloating(false);
+          break;
+        case 'dock:side-right':
+          setPanelDockSide('right');
+          setPanelsCollapsed(false);
+          setPanelFloating(false);
+          break;
+        case 'dock:toggle-float':
+          setPanelFloating((v) => !v);
+          setPanelsCollapsed(false);
+          break;
+        case 'dock:reset':
+          setToolsCollapsed(false);
+          setPanelsCollapsed(false);
+          setRibbonCollapsed(false);
+          setPanelDockSide('right');
+          setPanelFloating(false);
           break;
       }
     },
@@ -1486,6 +1741,16 @@ export default function App() {
                 });
               }}
               onApplyRepeatGrid={editor.applyRepeatGrid}
+              ribbonCollapsed={ribbonCollapsed}
+              onToggleRibbon={() => setRibbonCollapsed((v) => !v)}
+              panelsCollapsed={panelsCollapsed}
+              toolsCollapsed={toolsCollapsed}
+              panelDockSide={panelDockSide}
+              panelFloating={panelFloating}
+              customWorkspaces={editor.preferences.customWorkspaces ?? []}
+              onSaveCustomWorkspace={() => setStudioModal('save-workspace')}
+              onApplyCustomWorkspace={applyCustomWorkspace}
+              onDeleteCustomWorkspace={deleteCustomWorkspace}
             />
           )}
 
@@ -1513,119 +1778,8 @@ export default function App() {
           ) : (
             <>
               {/* Middle Creative Workspace */}
-              <div className="flex-1 min-h-0 flex overflow-hidden">
-                {!editor.view.presentationMode && (
-                  <ToolsSidebar
-                    activeTool={editor.activeTool}
-                    onSelectTool={editor.setActiveTool}
-                    workspaceMode={editor.preferences.workspaceMode}
-                    fillColor={editor.selectedObjects[0]?.fill.color || editor.toolOptions.defaultFill}
-                    strokeColor={editor.selectedObjects[0]?.stroke.color || editor.toolOptions.defaultStroke}
-                    fillNone={
-                      editor.selectedObjects[0]
-                        ? editor.selectedObjects[0].fill.type === 'none'
-                        : editor.toolOptions.defaultFillNone
-                    }
-                    strokeNone={
-                      editor.selectedObjects[0]
-                        ? editor.selectedObjects[0].stroke.type === 'none'
-                        : editor.toolOptions.defaultStrokeNone
-                    }
-                    activeSwatchTarget={activeSwatchTarget}
-                    onChangeSwatchTarget={setActiveSwatchTarget}
-                    onSwapColors={swapDefaultOrSelectionColors}
-                    onResetDefaultColors={resetDefaultColors}
-                    onSetNoneColor={setNoneColor}
-                    onOpenColorPanel={handleOpenColorPanel}
-                    onApplyQuickGradient={handleApplyQuickGradient}
-                    onChangeFill={handleChangeFill}
-                    onChangeStroke={handleChangeStroke}
-                    drawMode={editor.toolOptions.drawMode}
-                    onChangeDrawMode={handleChangeDrawMode}
-                  />
-                )}
-
-                {/* Central Document Viewport: Tabs above Infinite Pasteboard Canvas */}
-                <div className="flex-1 min-w-0 h-full relative flex flex-col">
-                  {!editor.view.presentationMode && (
-                    <div className="h-[26px] px-1 bg-[var(--vm-bg-app)] border-b border-[var(--vm-border)] flex items-end gap-0.5 overflow-x-auto shrink-0 select-none">
-                      <button
-                        type="button"
-                        onClick={() => setIsHomeView(true)}
-                        title="Home / Start Screen"
-                        className="p-1 mb-0.5 rounded-xs hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] shrink-0"
-                      >
-                        <Home className="w-3 h-3" />
-                      </button>
-
-                      {tabs.map((tab) => {
-                        const isActive = tab.tabId === activeTabId;
-                        const d = isActive ? editor.doc : tab.doc;
-                        return (
-                          <div
-                            key={tab.tabId}
-                            onClick={() => switchToTab(tab.tabId)}
-                            className={`group flex items-center gap-2 px-2.5 h-[23px] rounded-t-xs text-[11px] cursor-pointer border-t border-x shrink-0 transition-colors ${
-                              isActive
-                                ? 'bg-[var(--vm-bg-canvas-void)] border-[var(--vm-border)] text-[var(--vm-text-primary)] font-medium'
-                                : 'bg-[var(--vm-bg-panel)] border-transparent text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]'
-                            }`}
-                          >
-                            <span className="truncate max-w-[230px]">
-                              {d.name} @ {Math.round((isActive ? editor.view.zoom : tab.view.zoom) * 100)}% ({d.colorMode}/GPU Preview)
-                            </span>
-                            <button
-                              type="button"
-                              title="Close Tab"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                closeTab(tab.tabId);
-                              }}
-                              className="p-0.5 rounded-xs opacity-60 group-hover:opacity-100 hover:bg-rose-500/20 hover:text-rose-400"
-                            >
-                              <X className="w-2.5 h-2.5" />
-                            </button>
-                          </div>
-                        );
-                      })}
-
-                      <button
-                        type="button"
-                        onClick={() => setPresetModal({ open: true, tab: 'documents' })}
-                        title="New Document Tab (Ctrl+N)"
-                        className="p-1 mb-0.5 rounded-xs hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)] shrink-0"
-                      >
-                        <Plus className="w-3 h-3" />
-                      </button>
-                    </div>
-                  )}
-
-                  {editor.preferences.workspaceMode === 'beginner' && !editor.preferences.onboardingDismissed && (
-                    <div className="px-4 py-1.5 bg-sky-500/10 border-b border-sky-500/25 flex items-center justify-between text-xs shrink-0">
-                      <span>
-                        <strong className="text-sky-400">Beginner Mode:</strong> Pick a ready-made design in{' '}
-                        <button
-                          type="button"
-                          onClick={() => setPresetModal({ open: true, tab: 'templates' })}
-                          className="underline font-semibold text-sky-400"
-                        >
-                          Templates &amp; Presets
-                        </button>{' '}
-                        or insert shapes from the right-hand Assets panel.
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => editor.setPreferences((p) => ({ ...p, onboardingDismissed: true }))}
-                        className="text-[11px] text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)]"
-                      >
-                        Dismiss
-                      </button>
-                    </div>
-                  )}
-                  {canvasElement}
-                </div>
-
-                {!editor.view.presentationMode && (
+              {(() => {
+                const panelDockNode = !editor.view.presentationMode ? (
                   <RightDockPanels
                     doc={editor.doc}
                     activeArtboard={editor.activeArtboard}
@@ -1677,9 +1831,155 @@ export default function App() {
                     onChangeDefaultStrokeWidth={(w) =>
                       editor.setToolOptions((p) => ({ ...p, strokeWidth: w, defaultStrokeNone: w === 0 }))
                     }
+                    dockSide={panelDockSide}
+                    onChangeDockSide={(side) => {
+                      setPanelDockSide(side);
+                      setPanelsCollapsed(false);
+                      setPanelFloating(false);
+                    }}
+                    collapsed={panelsCollapsed}
+                    onToggleCollapse={() => setPanelsCollapsed((v) => !v)}
+                    floating={panelFloating}
+                    onToggleFloating={() => {
+                      setPanelFloating((v) => !v);
+                      setPanelsCollapsed(false);
+                    }}
+                    onOffsetPath={editor.offsetSelectedPath}
+                    onOutlineStroke={editor.outlineSelectedStroke}
+                    onSimplifyPath={editor.simplifySelectedPath}
+                    onUpdateBlendSteps={editor.updateBlendSteps}
+                    onCreateSymbol={editor.createSymbolFromSelection}
+                    onInsertSymbol={editor.insertSymbolInstance}
+                    onSyncSymbol={editor.syncSymbolInstances}
+                    onUnlinkSymbol={editor.unlinkSymbolInstance}
+                    customFontFamilies={customFontFamilies}
+                    onRefreshCustomFonts={() => {
+                      void refreshCustomFonts();
+                    }}
                   />
-                )}
-              </div>
+                ) : null;
+
+                return (
+                  <div className="flex-1 min-h-0 flex overflow-hidden">
+                    {!editor.view.presentationMode && (
+                      <ToolsSidebar
+                        activeTool={editor.activeTool}
+                        onSelectTool={editor.setActiveTool}
+                        workspaceMode={editor.preferences.workspaceMode}
+                        fillColor={editor.selectedObjects[0]?.fill.color || editor.toolOptions.defaultFill}
+                        strokeColor={editor.selectedObjects[0]?.stroke.color || editor.toolOptions.defaultStroke}
+                        fillNone={
+                          editor.selectedObjects[0]
+                            ? editor.selectedObjects[0].fill.type === 'none'
+                            : editor.toolOptions.defaultFillNone
+                        }
+                        strokeNone={
+                          editor.selectedObjects[0]
+                            ? editor.selectedObjects[0].stroke.type === 'none'
+                            : editor.toolOptions.defaultStrokeNone
+                        }
+                        activeSwatchTarget={activeSwatchTarget}
+                        onChangeSwatchTarget={setActiveSwatchTarget}
+                        onSwapColors={swapDefaultOrSelectionColors}
+                        onResetDefaultColors={resetDefaultColors}
+                        onSetNoneColor={setNoneColor}
+                        onOpenColorPanel={handleOpenColorPanel}
+                        onApplyQuickGradient={handleApplyQuickGradient}
+                        onChangeFill={handleChangeFill}
+                        onChangeStroke={handleChangeStroke}
+                        drawMode={editor.toolOptions.drawMode}
+                        onChangeDrawMode={handleChangeDrawMode}
+                        collapsed={toolsCollapsed}
+                        onToggleCollapse={() => setToolsCollapsed((v) => !v)}
+                      />
+                    )}
+
+                    {panelDockSide === 'left' && panelDockNode}
+
+                    {/* Central Document Viewport: Tabs above Infinite Pasteboard Canvas */}
+                    <div className="flex-1 min-w-0 h-full relative flex flex-col">
+                      {!editor.view.presentationMode && (
+                        <div className="h-[26px] px-1 bg-[var(--vm-bg-app)] border-b border-[var(--vm-border)] flex items-end gap-0.5 overflow-x-auto shrink-0 select-none">
+                          <button
+                            type="button"
+                            onClick={() => setIsHomeView(true)}
+                            title="Home / Start Screen"
+                            className="p-1 mb-0.5 rounded-xs hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] shrink-0"
+                          >
+                            <Home className="w-3 h-3" />
+                          </button>
+
+                          {tabs.map((tab) => {
+                            const isActive = tab.tabId === activeTabId;
+                            const d = isActive ? editor.doc : tab.doc;
+                            return (
+                              <div
+                                key={tab.tabId}
+                                onClick={() => switchToTab(tab.tabId)}
+                                className={`group flex items-center gap-2 px-2.5 h-[23px] rounded-t-xs text-[11px] cursor-pointer border-t border-x shrink-0 transition-colors ${
+                                  isActive
+                                    ? 'bg-[var(--vm-bg-canvas-void)] border-[var(--vm-border)] text-[var(--vm-text-primary)] font-medium'
+                                    : 'bg-[var(--vm-bg-panel)] border-transparent text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]'
+                                }`}
+                              >
+                                <span className="truncate max-w-[230px]">
+                                  {d.name} @ {Math.round((isActive ? editor.view.zoom : tab.view.zoom) * 100)}% ({d.colorMode}/GPU Preview)
+                                </span>
+                                <button
+                                  type="button"
+                                  title="Close Tab"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    closeTab(tab.tabId);
+                                  }}
+                                  className="p-0.5 rounded-xs opacity-60 group-hover:opacity-100 hover:bg-rose-500/20 hover:text-rose-400"
+                                >
+                                  <X className="w-2.5 h-2.5" />
+                                </button>
+                              </div>
+                            );
+                          })}
+
+                          <button
+                            type="button"
+                            onClick={() => setPresetModal({ open: true, tab: 'documents' })}
+                            title="New Document Tab (Ctrl+N)"
+                            className="p-1 mb-0.5 rounded-xs hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)] shrink-0"
+                          >
+                            <Plus className="w-3 h-3" />
+                          </button>
+                        </div>
+                      )}
+
+                      {editor.preferences.workspaceMode === 'beginner' && !editor.preferences.onboardingDismissed && (
+                        <div className="px-4 py-1.5 bg-sky-500/10 border-b border-sky-500/25 flex items-center justify-between text-xs shrink-0">
+                          <span>
+                            <strong className="text-sky-400">Beginner Mode:</strong> Pick a ready-made design in{' '}
+                            <button
+                              type="button"
+                              onClick={() => setPresetModal({ open: true, tab: 'templates' })}
+                              className="underline font-semibold text-sky-400"
+                            >
+                              Templates &amp; Presets
+                            </button>{' '}
+                            or insert shapes from the Assets panel.
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => editor.setPreferences((p) => ({ ...p, onboardingDismissed: true }))}
+                            className="text-[11px] text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)]"
+                          >
+                            Dismiss
+                          </button>
+                        </div>
+                      )}
+                      {canvasElement}
+                    </div>
+
+                    {panelDockSide === 'right' && panelDockNode}
+                  </div>
+                );
+              })()}
 
               {/* Bottom Status Bar with Active Tool & Precision CAD Controls */}
               {!editor.view.presentationMode && (
@@ -2047,6 +2347,8 @@ export default function App() {
         onCommitDoc={editor.commitDoc}
         preferences={editor.preferences}
         setPreferences={editor.setPreferences}
+        onSaveCustomWorkspace={saveCustomWorkspace}
+        onDeleteCustomWorkspace={deleteCustomWorkspace}
       />
     </>
   );

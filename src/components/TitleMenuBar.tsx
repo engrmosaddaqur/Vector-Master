@@ -1,18 +1,50 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlignCenter,
+  AlignCenterHorizontal,
+  AlignCenterVertical,
+  AlignEndHorizontal,
+  AlignEndVertical,
+  AlignLeft,
+  AlignRight,
+  AlignStartHorizontal,
+  AlignStartVertical,
   Ban,
+  Bold,
+  BringToFront,
   Check,
+  ChevronUp,
+  Clipboard,
+  Combine,
+  Copy,
+  CopyPlus,
+  FlipHorizontal2,
+  FlipVertical2,
+  Group,
   Home,
   LayoutTemplate,
+  Link,
+  Lock,
   Minus,
   Moon,
   Redo2,
+  RotateCcw,
+  RotateCw,
   Save,
+  Scissors,
   Search,
+  SendToBack,
   Sparkles,
   Square,
+  SquaresExclude,
+  SquaresIntersect,
+  SquaresSubtract,
   Sun,
+  Trash2,
   Undo2,
+  Ungroup,
+  Unlink,
+  Unlock,
   X,
 } from 'lucide-react';
 import { ToolOptions } from '../app/useVectorEditor';
@@ -20,6 +52,8 @@ import { normalizeHex } from '../engine/colorEngine';
 import { DEFAULT_PERSPECTIVE_SETTINGS, PERSPECTIVE_PRESETS } from '../engine/perspectiveEngine';
 import {
   ArrowHeadType,
+  BlendModeType,
+  CustomWorkspacePreset,
   PanelId,
   PerspectiveMode,
   PerspectivePlane,
@@ -78,6 +112,16 @@ interface TitleMenuBarProps {
   onRoundSelectionCorners?: (radius: number) => void;
   onSmoothSelection?: (tension: number) => void;
   onApplyRepeatGrid?: (rows: number, cols: number, gap: number, radialCount?: number) => void;
+  ribbonCollapsed?: boolean;
+  onToggleRibbon?: () => void;
+  panelsCollapsed?: boolean;
+  toolsCollapsed?: boolean;
+  panelDockSide?: 'left' | 'right';
+  panelFloating?: boolean;
+  customWorkspaces?: CustomWorkspacePreset[];
+  onSaveCustomWorkspace?: () => void;
+  onApplyCustomWorkspace?: (id: string) => void;
+  onDeleteCustomWorkspace?: (id: string) => void;
 }
 
 export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
@@ -110,10 +154,20 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
   onRoundSelectionCorners,
   onSmoothSelection,
   onApplyRepeatGrid,
+  ribbonCollapsed = false,
+  onToggleRibbon,
+  panelsCollapsed = false,
+  toolsCollapsed = false,
+  panelDockSide = 'right',
+  panelFloating = false,
+  customWorkspaces = [],
+  onSaveCustomWorkspace,
+  onApplyCustomWorkspace,
 }) => {
   const [openMenu, setOpenMenu] = useState<{ name: string; top: number; left: number } | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
+  const [aspectLocked, setAspectLocked] = useState(false);
   const menuContainerRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLDivElement>(null);
 
@@ -175,7 +229,9 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
       { label: 'Paste', shortcut: 'Ctrl+V', action: () => onAction('edit:paste') },
       { label: 'Paste in Place', shortcut: 'Ctrl+Shift+V', action: () => onAction('edit:paste-in-place') },
       { label: 'Duplicate', shortcut: 'Ctrl+D', disabled: !hasSelection, action: () => onAction('edit:duplicate') },
+      { label: 'Duplicate in Place', disabled: !hasSelection, action: () => onAction('edit:duplicate-in-place') },
       { label: 'Delete', shortcut: 'Del', disabled: !hasSelection, action: () => onAction('edit:delete'), divider: true },
+      { label: 'Clear Unlocked on Active Layer', action: () => onAction('edit:clear-layer') },
       { label: 'Select All', shortcut: 'Ctrl+A', action: () => onAction('select:all') },
       { label: 'Deselect', shortcut: 'Ctrl+Shift+A', action: () => onAction('select:none'), divider: true },
       { label: 'Preferences...', action: () => onAction('edit:preferences') },
@@ -183,6 +239,10 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
     ],
     Object: [
       { label: 'Transform Panel...', disabled: !hasSelection, action: () => (onFocusPanel ?? onTogglePanel)('transform') },
+      { label: 'Rotate 90° CW', disabled: !hasSelection, action: () => onAction('obj:rotate-cw') },
+      { label: 'Rotate 90° CCW', disabled: !hasSelection, action: () => onAction('obj:rotate-ccw') },
+      { label: 'Flip Horizontal', disabled: !hasSelection, action: () => onAction('obj:flip-h') },
+      { label: 'Flip Vertical', disabled: !hasSelection, action: () => onAction('obj:flip-v'), divider: true },
       { label: 'Bring to Front', shortcut: 'Ctrl+Shift+]', disabled: !hasSelection, action: () => onAction('obj:front') },
       { label: 'Bring Forward', disabled: !hasSelection, action: () => onAction('obj:forward') },
       { label: 'Send Backward', disabled: !hasSelection, action: () => onAction('obj:backward') },
@@ -195,22 +255,53 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
         action: () => onAction('obj:ungroup'),
         divider: true,
       },
-      { label: 'Lock Selection', disabled: !hasSelection, action: () => onAction('obj:lock') },
+      { label: firstSel?.locked ? 'Unlock Selection' : 'Lock Selection', disabled: !hasSelection, action: () => onAction('obj:toggle-lock') },
       { label: 'Unlock All', action: () => onAction('obj:unlock-all') },
       { label: 'Hide Selection', disabled: !hasSelection, action: () => onAction('obj:hide') },
       { label: 'Show All', action: () => onAction('obj:show-all'), divider: true },
       { label: 'Expand to Paths', disabled: !hasSelection, action: () => onAction('obj:expand') },
+      { label: 'Offset Path (+8px)', disabled: !hasSelection, action: () => onAction('obj:offset-pos') },
+      { label: 'Offset Path (-8px)', disabled: !hasSelection, action: () => onAction('obj:offset-neg') },
+      { label: 'Outline Stroke', disabled: !hasSelection, action: () => onAction('obj:outline-stroke') },
+      { label: 'Simplify Path', disabled: !hasSelection, action: () => onAction('obj:simplify') },
+      { label: 'Round Corners (12px)', disabled: !hasSelection, action: () => onAction('obj:round-12') },
+      { label: 'Smooth Path Anchors', disabled: !hasSelection, action: () => onAction('obj:smooth'), divider: true },
+      { label: 'Create Symbol from Selection', disabled: !hasSelection, action: () => onAction('sym:create') },
+      { label: 'Sync Symbol Instances', disabled: !selectedObjects.some((o) => Boolean(o.symbolId)), action: () => onAction('sym:sync') },
+      { label: 'Break Symbol Link', disabled: !selectedObjects.some((o) => Boolean(o.symbolId)), action: () => onAction('sym:unlink'), divider: true },
       { label: 'Make Clipping Mask', disabled: !multiSelection, action: () => onAction('obj:clip') },
       { label: 'Make Compound Path', disabled: !multiSelection, action: () => onAction('obj:compound') },
+      {
+        label: 'Release Compound / Clipping Mask',
+        disabled: !selectedObjects.some((o) => Boolean((o.isCompoundPath && o.compoundPaths && o.compoundPaths.length > 1) || (o.type === 'group' && o.isClippingMask))),
+        action: () => onAction('obj:release-compound'),
+        divider: true,
+      },
+      { label: 'Pathfinder: Unite', disabled: !multiSelection, action: () => onAction('pathfinder:unite') },
+      { label: 'Pathfinder: Minus Front', disabled: !multiSelection, action: () => onAction('pathfinder:minus-front') },
+      { label: 'Pathfinder: Intersect', disabled: !multiSelection, action: () => onAction('pathfinder:intersect') },
+      { label: 'Pathfinder: Exclude', disabled: !multiSelection, action: () => onAction('pathfinder:exclude'), divider: true },
       { label: 'Create Guides from Selection', disabled: !hasSelection, action: () => onAction('obj:create-guides'), divider: true },
+      { label: 'Align Left', disabled: !hasSelection, action: () => onAction('obj:align-left') },
       { label: 'Align Center to Artboard', disabled: !hasSelection, action: () => onAction('obj:align-center') },
+      { label: 'Align Right', disabled: !hasSelection, action: () => onAction('obj:align-right') },
+      { label: 'Align Top', disabled: !hasSelection, action: () => onAction('obj:align-top') },
+      { label: 'Align Middle', disabled: !hasSelection, action: () => onAction('obj:align-middle') },
+      { label: 'Align Bottom', disabled: !hasSelection, action: () => onAction('obj:align-bottom') },
       { label: 'Distribute Horizontally', disabled: selectedObjects.length < 3, action: () => onAction('obj:dist-h') },
+      { label: 'Distribute Vertically', disabled: selectedObjects.length < 3, action: () => onAction('obj:dist-v') },
     ],
     Type: [
       { label: 'Create Text Object', shortcut: 'T', action: () => onAction('type:create') },
       { label: 'Character Panel', action: () => (onFocusPanel ?? onTogglePanel)('character') },
       { label: 'Paragraph Panel', action: () => (onFocusPanel ?? onTogglePanel)('paragraph') },
       { label: 'Insert Bangla Typography (বাংলা)', action: () => onAction('type:bangla'), divider: true },
+      { label: 'Toggle Bold (700 / 400)', disabled: firstSel?.type !== 'text', action: () => onAction('type:bold') },
+      { label: 'Increase Font Size (+4pt)', disabled: firstSel?.type !== 'text', action: () => onAction('type:size-up') },
+      { label: 'Decrease Font Size (-4pt)', disabled: firstSel?.type !== 'text', action: () => onAction('type:size-down'), divider: true },
+      { label: 'Align Text Left', disabled: firstSel?.type !== 'text', action: () => onAction('type:align-left') },
+      { label: 'Align Text Center', disabled: firstSel?.type !== 'text', action: () => onAction('type:align-center') },
+      { label: 'Align Text Right', disabled: firstSel?.type !== 'text', action: () => onAction('type:align-right'), divider: true },
       {
         label: 'Convert to Outlines',
         disabled: !selectedObjects.some((o) => o.type !== 'group' && o.type !== 'image'),
@@ -276,6 +367,12 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
       { label: 'Presentation Mode', checked: view.presentationMode, action: () => setView((v) => ({ ...v, presentationMode: !v.presentationMode })) },
     ],
     Window: [
+      { label: toolsCollapsed ? 'Expand Tools Dock' : 'Collapse Tools Dock', checked: !toolsCollapsed, action: () => onAction('dock:toggle-tools') },
+      { label: panelsCollapsed ? 'Expand Panels Dock' : 'Collapse Panels Dock', checked: !panelsCollapsed, action: () => onAction('dock:toggle-panels') },
+      { label: ribbonCollapsed ? 'Expand Editing Ribbon' : 'Collapse Editing Ribbon', checked: !ribbonCollapsed, action: () => onAction('dock:toggle-ribbon'), divider: true },
+      { label: 'Dock Panels on Left Side', checked: panelDockSide === 'left', action: () => onAction('dock:side-left') },
+      { label: 'Dock Panels on Right Side', checked: panelDockSide === 'right', action: () => onAction('dock:side-right') },
+      { label: panelFloating ? 'Re-Dock Active Panel' : 'Float Active Panel Window', checked: panelFloating, action: () => onAction('dock:toggle-float'), divider: true },
       ...(['properties', 'layers', 'color', 'swatches', 'stroke', 'appearance', 'align', 'pathfinder', 'gradient', 'transform', 'character', 'paragraph', 'artboards', 'history', 'assets', 'export', 'doc-info', 'ai-assistant'] as PanelId[]).map(
         (pid) => ({
           label: pid === 'doc-info' ? 'Document Information' : pid === 'ai-assistant' ? 'AI Design Assistant' : pid.charAt(0).toUpperCase() + pid.slice(1),
@@ -283,7 +380,12 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
           action: () => onTogglePanel(pid),
         })
       ),
-      { label: 'Reset Workspace', divider: true, action: onResetWorkspace },
+      { label: 'Save Current Workspace...', action: () => onSaveCustomWorkspace?.() },
+      ...customWorkspaces.map((cw) => ({
+        label: `Workspace: ${cw.name}`,
+        action: () => onApplyCustomWorkspace?.(cw.id),
+      })),
+      { label: 'Reset Workspace & Docks', divider: true, action: () => { onAction('dock:reset'); onResetWorkspace(); } },
     ],
     Help: [
       { label: 'Documentation & Manual', action: () => onAction('help:docs') },
@@ -395,7 +497,7 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
                   </button>
                   {isMenuOpen && openMenu && (
                     <div
-                      className="fixed z-50 w-64 py-1 rounded-lg bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] shadow-2xl max-h-[75vh] overflow-y-auto"
+                      className="fixed z-50 w-64 py-1 rounded-lg bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] shadow-2xl max-h-[75vh] overflow-y-auto vm-menu-pop"
                       style={{ top: openMenu.top, left: openMenu.left }}
                     >
                       {items.map((item) => (
@@ -467,6 +569,14 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
             value={workspaceMode}
             onChange={(e) => {
               const v = e.target.value;
+              if (v === '__save_workspace__') {
+                onSaveCustomWorkspace?.();
+                return;
+              }
+              if (v.startsWith('cw:')) {
+                onApplyCustomWorkspace?.(v.slice(3));
+                return;
+              }
               if (v === 'beginner' || v === 'standard' || v === 'professional') {
                 setWorkspaceMode(v);
               } else if (v === 'essentials' || v === 'illustration' || v === 'typography' || v === 'printing') {
@@ -486,6 +596,18 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
                 <option value="typography">Layout: Typography</option>
                 <option value="printing">Layout: Printing &amp; Proofing</option>
               </>
+            )}
+            {customWorkspaces.length > 0 && (
+              <optgroup label="Custom Workspaces">
+                {customWorkspaces.map((cw) => (
+                  <option key={cw.id} value={`cw:${cw.id}`}>
+                    {cw.name}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+            {onSaveCustomWorkspace && (
+              <option value="__save_workspace__">+ Save Current Workspace...</option>
             )}
           </select>
 
@@ -555,6 +677,22 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
             {theme === 'dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
           </button>
 
+          {!isHomeView && (
+            <button
+              type="button"
+              onClick={() => (onToggleRibbon ? onToggleRibbon() : onAction('dock:toggle-ribbon'))}
+              title={ribbonCollapsed ? 'Expand Contextual Editing Bar' : 'Collapse Contextual Editing Bar'}
+              aria-expanded={!ribbonCollapsed}
+              className="p-1 rounded text-[var(--vm-text-secondary)] hover:text-sky-400 hover:bg-[var(--vm-bg-elevated)] transition-colors"
+            >
+              <ChevronUp
+                className={`w-3.5 h-3.5 vm-spring-chevron ${
+                  ribbonCollapsed ? 'rotate-180' : 'rotate-0'
+                }`}
+              />
+            </button>
+          )}
+
           <div className="hidden md:flex items-center gap-0.5 pl-1.5 border-l border-[var(--vm-border)]">
             <button
               type="button"
@@ -584,10 +722,21 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
         </div>
       </div>
 
-      {/* Row 2: Classic Vector Studio Contextual Control Bar */}
+      {/* Row 2: Classic Vector Studio Contextual Editing Bar (spring physics collapse/expand transition) */}
       {!isHomeView && (
-        <div className="h-9 px-2.5 bg-[var(--vm-bg-panel)] border-b border-[var(--vm-border)] flex items-center justify-between gap-2 overflow-x-auto text-xs">
-          <div className="flex items-center gap-2 shrink-0">
+        <div
+          aria-hidden={ribbonCollapsed}
+          className={`grid vm-spring-ribbon ${
+            ribbonCollapsed ? 'grid-rows-[0fr] opacity-0 pointer-events-none' : 'grid-rows-[1fr] opacity-100'
+          }`}
+        >
+          <div className="overflow-hidden">
+            <div
+              className={`h-9 px-2 bg-[var(--vm-bg-panel)] border-b border-[var(--vm-border)] flex items-center justify-between gap-1.5 overflow-x-auto text-xs vm-spring-ribbon-inner ${
+                ribbonCollapsed ? '-translate-y-2 opacity-0' : 'translate-y-0 opacity-100'
+              }`}
+            >
+              <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={onToggleHomeView}
@@ -597,9 +746,221 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
               <Home className="w-3.5 h-3.5" />
             </button>
 
-            <span className="text-[11px] font-medium text-[var(--vm-text-secondary)] whitespace-nowrap min-w-[74px]">
+            <span className="text-[11px] font-medium text-[var(--vm-text-secondary)] whitespace-nowrap min-w-[68px]">
               {hasSelection ? `${selectedObjects.length} Selected` : activeTool === 'select' ? 'No Selection' : activeToolDef.name}
             </span>
+
+            {/* Clipboard & Edit Actions */}
+            <div className="flex items-center gap-0.5 border-l border-[var(--vm-border-subtle)] pl-1.5">
+              <button
+                type="button"
+                disabled={!hasSelection}
+                onClick={() => onAction('edit:cut')}
+                title="Cut (Ctrl+X)"
+                className="p-1 rounded hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] disabled:opacity-30"
+              >
+                <Scissors className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                disabled={!hasSelection}
+                onClick={() => onAction('edit:copy')}
+                title="Copy (Ctrl+C)"
+                className="p-1 rounded hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] disabled:opacity-30"
+              >
+                <Copy className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onAction('edit:paste')}
+                title="Paste (Ctrl+V)"
+                className="p-1 rounded hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)]"
+              >
+                <Clipboard className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                disabled={!hasSelection}
+                onClick={() => onAction('edit:duplicate')}
+                title="Duplicate (Ctrl+D)"
+                className="p-1 rounded hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] disabled:opacity-30"
+              >
+                <CopyPlus className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                disabled={!hasSelection}
+                onClick={() => onAction('edit:delete')}
+                title="Delete (Del)"
+                className="p-1 rounded hover:bg-rose-500/15 text-[var(--vm-text-secondary)] hover:text-rose-400 disabled:opacity-30"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            {/* Editable Transform Coordinates & Flip / Rotate */}
+            {hasSelection && firstSel && (
+              <div className="flex items-center gap-1 border-l border-[var(--vm-border-subtle)] pl-1.5">
+                <label className="flex items-center gap-0.5 text-[10px] text-[var(--vm-text-muted)]">
+                  <span>X</span>
+                  <input
+                    type="number"
+                    value={Math.round(firstSel.x)}
+                    onChange={(e) => onAction(`prop:x:${Number(e.target.value) || 0}`)}
+                    className="w-12 px-1 py-0.5 rounded-xs bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-[11px] text-[var(--vm-text-primary)] text-center"
+                    title="X Position"
+                  />
+                </label>
+                <label className="flex items-center gap-0.5 text-[10px] text-[var(--vm-text-muted)]">
+                  <span>Y</span>
+                  <input
+                    type="number"
+                    value={Math.round(firstSel.y)}
+                    onChange={(e) => onAction(`prop:y:${Number(e.target.value) || 0}`)}
+                    className="w-12 px-1 py-0.5 rounded-xs bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-[11px] text-[var(--vm-text-primary)] text-center"
+                    title="Y Position"
+                  />
+                </label>
+                <label className="flex items-center gap-0.5 text-[10px] text-[var(--vm-text-muted)]">
+                  <span>W</span>
+                  <input
+                    type="number"
+                    min={1}
+                    value={Math.round(firstSel.width)}
+                    onChange={(e) => {
+                      const nextW = Math.max(1, Number(e.target.value) || 1);
+                      if (aspectLocked && firstSel.width > 0) {
+                        const nextH = Math.max(1, Math.round((nextW / firstSel.width) * firstSel.height));
+                        onAction(`prop:wh:${nextW}:${nextH}`);
+                      } else {
+                        onAction(`prop:w:${nextW}`);
+                      }
+                    }}
+                    className="w-12 px-1 py-0.5 rounded-xs bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-[11px] text-[var(--vm-text-primary)] text-center"
+                    title="Width"
+                  />
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setAspectLocked((v) => !v)}
+                  title={aspectLocked ? 'Proportional Aspect Locked' : 'Unlock Aspect Ratio'}
+                  className={`p-0.5 rounded ${aspectLocked ? 'text-sky-400 bg-sky-500/15' : 'text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)]'}`}
+                >
+                  {aspectLocked ? <Link className="w-3 h-3" /> : <Unlink className="w-3 h-3" />}
+                </button>
+                <label className="flex items-center gap-0.5 text-[10px] text-[var(--vm-text-muted)]">
+                  <span>H</span>
+                  <input
+                    type="number"
+                    min={1}
+                    value={Math.round(firstSel.height)}
+                    onChange={(e) => {
+                      const nextH = Math.max(1, Number(e.target.value) || 1);
+                      if (aspectLocked && firstSel.height > 0) {
+                        const nextW = Math.max(1, Math.round((nextH / firstSel.height) * firstSel.width));
+                        onAction(`prop:wh:${nextW}:${nextH}`);
+                      } else {
+                        onAction(`prop:h:${nextH}`);
+                      }
+                    }}
+                    className="w-12 px-1 py-0.5 rounded-xs bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-[11px] text-[var(--vm-text-primary)] text-center"
+                    title="Height"
+                  />
+                </label>
+                <label className="hidden xl:flex items-center gap-0.5 text-[10px] text-[var(--vm-text-muted)]">
+                  <span>∠</span>
+                  <input
+                    type="number"
+                    value={Math.round(firstSel.rotation || 0)}
+                    onChange={(e) => onAction(`prop:rotation:${Number(e.target.value) || 0}`)}
+                    className="w-11 px-1 py-0.5 rounded-xs bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-[11px] text-[var(--vm-text-primary)] text-center"
+                    title="Rotation Angle (°)"
+                  />
+                </label>
+
+                <button
+                  type="button"
+                  onClick={() => onAction('obj:flip-h')}
+                  title="Flip Horizontal"
+                  className="p-1 rounded hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)]"
+                >
+                  <FlipHorizontal2 className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onAction('obj:flip-v')}
+                  title="Flip Vertical"
+                  className="p-1 rounded hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)]"
+                >
+                  <FlipVertical2 className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onAction('obj:rotate-ccw')}
+                  title="Rotate 90° Counter-Clockwise"
+                  className="hidden lg:inline-flex p-1 rounded hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)]"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onAction('obj:rotate-cw')}
+                  title="Rotate 90° Clockwise"
+                  className="p-1 rounded hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)]"
+                >
+                  <RotateCw className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            {/* Arrange, Group & Lock */}
+            {hasSelection && (
+              <div className="flex items-center gap-0.5 border-l border-[var(--vm-border-subtle)] pl-1.5">
+                <button
+                  type="button"
+                  onClick={() => onAction('obj:front')}
+                  title="Bring to Front (Ctrl+Shift+])"
+                  className="p-1 rounded hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)]"
+                >
+                  <BringToFront className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onAction('obj:back')}
+                  title="Send to Back (Ctrl+Shift+[)"
+                  className="p-1 rounded hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)]"
+                >
+                  <SendToBack className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  disabled={!multiSelection}
+                  onClick={() => onAction('obj:group')}
+                  title="Group (Ctrl+G)"
+                  className="p-1 rounded hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] disabled:opacity-30"
+                >
+                  <Group className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  disabled={!selectedObjects.some((o) => o.type === 'group' && Boolean(o.childrenIds?.length))}
+                  onClick={() => onAction('obj:ungroup')}
+                  title="Ungroup (Ctrl+Shift+G)"
+                  className="p-1 rounded hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] disabled:opacity-30"
+                >
+                  <Ungroup className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onAction('obj:toggle-lock')}
+                  title={firstSel?.locked ? 'Unlock Selection' : 'Lock Selection'}
+                  className={`p-1 rounded hover:bg-[var(--vm-bg-elevated)] ${firstSel?.locked ? 'text-amber-400' : 'text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)]'}`}
+                >
+                  {firstSel?.locked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
+                </button>
+              </div>
+            )}
+
             <span className="h-4 w-px bg-[var(--vm-border-subtle)]" />
 
             {/* Fill Swatch Control */}
@@ -677,6 +1038,7 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
                 type="number"
                 min={0}
                 max={64}
+                step={0.5}
                 value={currentStrokeWidth}
                 onChange={(e) => {
                   const w = Math.max(0, Number(e.target.value) || 0);
@@ -686,7 +1048,28 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
                 className="w-12 px-1 py-0.5 rounded-xs bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-center text-[11px]"
                 title="Stroke Weight (pt)"
               />
-              <span className="text-[10px] text-[var(--vm-text-muted)]">pt</span>
+              <select
+                aria-label="Quick Stroke Weight"
+                title="Quick Stroke Weight (0.5pt – 16pt)"
+                value={[0.5, 1, 2, 4, 8, 16].includes(currentStrokeWidth) ? String(currentStrokeWidth) : 'custom'}
+                onChange={(e) => {
+                  const w = Number(e.target.value);
+                  if (!Number.isFinite(w)) return;
+                  setToolOptions((p) => ({ ...p, strokeWidth: w, defaultStrokeNone: false }));
+                  if (hasSelection) onAction(`prop:strokeWidth:${w}`);
+                }}
+                className="px-1 py-0.5 rounded-xs bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-[11px]"
+              >
+                {![0.5, 1, 2, 4, 8, 16].includes(currentStrokeWidth) && (
+                  <option value="custom">{currentStrokeWidth}pt</option>
+                )}
+                <option value="0.5">0.5pt</option>
+                <option value="1">1pt</option>
+                <option value="2">2pt</option>
+                <option value="4">4pt</option>
+                <option value="8">8pt</option>
+                <option value="16">16pt</option>
+              </select>
               <select
                 value={dashKind}
                 onChange={(e) => onAction(`prop:dash:${e.target.value}`)}
@@ -710,7 +1093,7 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
               </select>
             </div>
 
-            {/* Opacity */}
+            {/* Opacity & Blend Mode */}
             <label className="flex items-center gap-1 border-l border-[var(--vm-border-subtle)] pl-2 text-[var(--vm-text-muted)]">
               <span className="text-[11px]">Opacity:</span>
               <input
@@ -727,6 +1110,22 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
               />
               <span className="text-[10px]">%</span>
             </label>
+
+            {hasSelection && firstSel && (
+              <select
+                value={firstSel.blendMode}
+                onChange={(e) => onAction(`prop:blendMode:${e.target.value as BlendModeType}`)}
+                title="Blend Mode"
+                className="hidden lg:block px-1.5 py-0.5 rounded-xs bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-[11px]"
+              >
+                <option value="normal">Normal</option>
+                <option value="multiply">Multiply</option>
+                <option value="screen">Screen</option>
+                <option value="overlay">Overlay</option>
+                <option value="darken">Darken</option>
+                <option value="lighten">Lighten</option>
+              </select>
+            )}
 
             {/* Quick Graphic Style Preset Dropdown */}
             <label className="hidden md:flex items-center gap-1 border-l border-[var(--vm-border-subtle)] pl-2 text-[var(--vm-text-muted)]">
@@ -747,6 +1146,48 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
                 ))}
               </select>
             </label>
+
+            {/* Quick Alignment Bar */}
+            {hasSelection && (
+              <div className="hidden xl:flex items-center gap-0.5 border-l border-[var(--vm-border-subtle)] pl-1.5">
+                <button type="button" onClick={() => onAction('obj:align-left')} title="Align Left" className="p-1 rounded hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)]">
+                  <AlignStartVertical className="w-3.5 h-3.5" />
+                </button>
+                <button type="button" onClick={() => onAction('obj:align-center')} title="Align Center" className="p-1 rounded hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)]">
+                  <AlignCenterVertical className="w-3.5 h-3.5" />
+                </button>
+                <button type="button" onClick={() => onAction('obj:align-right')} title="Align Right" className="p-1 rounded hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)]">
+                  <AlignEndVertical className="w-3.5 h-3.5" />
+                </button>
+                <button type="button" onClick={() => onAction('obj:align-top')} title="Align Top" className="p-1 rounded hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)]">
+                  <AlignStartHorizontal className="w-3.5 h-3.5" />
+                </button>
+                <button type="button" onClick={() => onAction('obj:align-middle')} title="Align Middle" className="p-1 rounded hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)]">
+                  <AlignCenterHorizontal className="w-3.5 h-3.5" />
+                </button>
+                <button type="button" onClick={() => onAction('obj:align-bottom')} title="Align Bottom" className="p-1 rounded hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)]">
+                  <AlignEndHorizontal className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            {/* Quick Boolean Pathfinder Bar (when 2+ shapes selected) */}
+            {multiSelection && (
+              <div className="hidden lg:flex items-center gap-0.5 border-l border-[var(--vm-border-subtle)] pl-1.5">
+                <button type="button" onClick={() => onAction('pathfinder:unite')} title="Pathfinder: Unite" className="p-1 rounded hover:bg-sky-500/15 text-sky-400">
+                  <Combine className="w-3.5 h-3.5" />
+                </button>
+                <button type="button" onClick={() => onAction('pathfinder:minus-front')} title="Pathfinder: Minus Front" className="p-1 rounded hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)]">
+                  <SquaresSubtract className="w-3.5 h-3.5" />
+                </button>
+                <button type="button" onClick={() => onAction('pathfinder:intersect')} title="Pathfinder: Intersect" className="p-1 rounded hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)]">
+                  <SquaresIntersect className="w-3.5 h-3.5" />
+                </button>
+                <button type="button" onClick={() => onAction('pathfinder:exclude')} title="Pathfinder: Exclude" className="p-1 rounded hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)]">
+                  <SquaresExclude className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
 
             {/* Tool-specific contextual controls */}
             {(activeTool === 'polygon' || activeTool === 'star') && (
@@ -1013,17 +1454,52 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
                   onChange={(e) => onAction(`prop:fontSize:${Math.max(6, Number(e.target.value) || 24)}`)}
                   className="w-12 px-1 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-center"
                 />
+                <button
+                  type="button"
+                  onClick={() => onAction('type:bold')}
+                  title="Bold"
+                  className={`p-1 rounded ${Number(firstSel.fontWeight ?? 400) >= 700 ? 'bg-sky-500/20 text-sky-400' : 'hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)]'}`}
+                >
+                  <Bold className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onAction('type:align-left')}
+                  title="Align Text Left"
+                  className={`p-1 rounded ${(firstSel.textAlign ?? 'left') === 'left' ? 'bg-sky-500/20 text-sky-400' : 'hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)]'}`}
+                >
+                  <AlignLeft className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onAction('type:align-center')}
+                  title="Align Text Center"
+                  className={`p-1 rounded ${firstSel.textAlign === 'center' ? 'bg-sky-500/20 text-sky-400' : 'hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)]'}`}
+                >
+                  <AlignCenter className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onAction('type:align-right')}
+                  title="Align Text Right"
+                  className={`p-1 rounded ${firstSel.textAlign === 'right' ? 'bg-sky-500/20 text-sky-400' : 'hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)]'}`}
+                >
+                  <AlignRight className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onAction('obj:expand')}
+                  title="Convert Text to Editable Outlines"
+                  className="px-1.5 py-0.5 rounded-xs bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-sky-400 text-[10px] whitespace-nowrap"
+                >
+                  Outlines
+                </button>
               </div>
             )}
           </div>
 
           {/* Right side: Quick Document Setup + Preferences buttons */}
           <div className="flex items-center gap-1.5 shrink-0">
-            {hasSelection && (
-              <span className="hidden xl:inline font-mono-tabular text-[11px] text-[var(--vm-text-muted)] mr-1 whitespace-nowrap">
-                X:{Math.round(firstSel.x)} Y:{Math.round(firstSel.y)} W:{Math.round(firstSel.width)} H:{Math.round(firstSel.height)}
-              </span>
-            )}
             <button
               type="button"
               onClick={() => onAction('file:doc-setup')}
@@ -1038,8 +1514,10 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
             >
               Preferences
             </button>
+            </div>
           </div>
         </div>
+      </div>
       )}
     </div>
   );

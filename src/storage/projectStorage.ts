@@ -1,4 +1,4 @@
-import { EditorPreferences, ProjectSummary, VectorDocument } from '../engine/types';
+import { CustomFontAsset, EditorPreferences, ProjectSummary, VectorDocument } from '../engine/types';
 import { renderDocumentThumbnailSvg } from '../export/exportEngine';
 
 const DB_NAME = 'vector_master_db';
@@ -6,6 +6,7 @@ const DB_VERSION = 1;
 const STORE_PROJECTS = 'projects';
 const AUTOSAVE_KEY = 'vm_autosave_recovery_v1';
 const PREFS_KEY = 'vm_preferences_v1';
+const CUSTOM_FONTS_KEY = 'vm_custom_fonts_v1';
 const LS_PROJ_PREFIX = 'vm_proj_';
 
 function openDb(): Promise<IDBDatabase> {
@@ -205,6 +206,8 @@ export const DEFAULT_PREFERENCES: EditorPreferences = {
   defaultUnits: 'px',
   nudgeStep: 1,
   onboardingDismissed: false,
+  customWorkspaces: [],
+  customShortcuts: {},
 };
 
 export function loadPreferences(): EditorPreferences {
@@ -223,4 +226,62 @@ export function savePreferences(prefs: EditorPreferences): void {
   } catch {
     // Ignore storage errors
   }
+}
+
+export function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+export function base64ToArrayBuffer(b64: string): ArrayBuffer {
+  const binary = atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes.buffer;
+}
+
+export function listCustomFonts(): CustomFontAsset[] {
+  try {
+    if (typeof localStorage === 'undefined') return [];
+    const raw = localStorage.getItem(CUSTOM_FONTS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as CustomFontAsset[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveCustomFont(asset: CustomFontAsset): CustomFontAsset[] {
+  const existing = listCustomFonts().filter(
+    (f) => !(f.family.toLowerCase() === asset.family.toLowerCase() && f.weight === asset.weight)
+  );
+  const next = [...existing, asset];
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(CUSTOM_FONTS_KEY, JSON.stringify(next));
+    }
+  } catch {
+    // Ignore quota limits
+  }
+  return next;
+}
+
+export function deleteCustomFont(id: string): CustomFontAsset[] {
+  const next = listCustomFonts().filter((f) => f.id !== id);
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(CUSTOM_FONTS_KEY, JSON.stringify(next));
+    }
+  } catch {
+    // Ignore
+  }
+  return next;
 }

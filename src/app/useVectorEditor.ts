@@ -18,9 +18,13 @@ import {
   applySmoothToAnchor,
   computePathBoundingBox,
   deleteAnchorAt,
+  generateBlendObjects,
   nextId,
   normalizePathToOrigin,
+  offsetPathData,
+  outlineObjectStroke,
   shapeToPathData,
+  simplifyPathData,
   smoothPathPoints,
   splitPathAtSegment,
   toggleAnchorPointType,
@@ -34,6 +38,7 @@ import {
   HistoryEntry,
   Layer,
   PanelId,
+  SymbolDef,
   ToolId,
   VectorDocument,
   VectorObject,
@@ -1090,6 +1095,101 @@ export function useVectorEditor() {
     setSelectedIds([compoundId]);
   }, [commitDoc, selectedIds, selectedObjects]);
 
+  const flipSelected = useCallback(
+    (axis: 'horizontal' | 'vertical') => {
+      if (selectedIds.length === 0) return;
+      commitDoc((draft) => {
+        for (const id of selectedIds) {
+          const obj = draft.objects[id];
+          if (!obj || obj.locked) continue;
+          if (axis === 'horizontal') {
+            obj.scaleX = (obj.scaleX ?? 1) * -1;
+          } else {
+            obj.scaleY = (obj.scaleY ?? 1) * -1;
+          }
+        }
+      }, axis === 'horizontal' ? 'Flip Horizontal' : 'Flip Vertical');
+      setStatusMessage(axis === 'horizontal' ? 'Flipped horizontally' : 'Flipped vertically');
+    },
+    [commitDoc, selectedIds]
+  );
+
+  const rotateSelected90 = useCallback(
+    (deltaDeg: number) => {
+      if (selectedIds.length === 0) return;
+      commitDoc((draft) => {
+        for (const id of selectedIds) {
+          const obj = draft.objects[id];
+          if (!obj || obj.locked) continue;
+          obj.rotation = ((obj.rotation || 0) + deltaDeg) % 360;
+        }
+      }, `Rotate ${deltaDeg > 0 ? '+' : ''}${deltaDeg}°`);
+      setStatusMessage(`Rotated ${deltaDeg > 0 ? '90° CW' : '90° CCW'}`);
+    },
+    [commitDoc, selectedIds]
+  );
+
+  const releaseCompoundOrMask = useCallback(() => {
+    if (selectedObjects.length === 0) return;
+    const releasedIds: string[] = [];
+    let didRelease = false;
+
+    commitDoc((draft) => {
+      const layer = draft.layers.find((l) => l.id === draft.activeLayerId) ?? draft.layers[0];
+      for (const sel of selectedObjects) {
+        const obj = draft.objects[sel.id];
+        if (!obj) continue;
+
+        if (obj.type === 'group' && obj.isClippingMask && obj.childrenIds?.length) {
+          didRelease = true;
+          const idx = layer.objectIds.indexOf(obj.id);
+          const childList = [...obj.childrenIds];
+          for (const cid of childList) {
+            const child = draft.objects[cid];
+            if (child) {
+              child.x += obj.x;
+              child.y += obj.y;
+              child.parentId = obj.parentId ?? null;
+              releasedIds.push(cid);
+            }
+          }
+          layer.objectIds.splice(Math.max(0, idx), 1, ...childList);
+          delete draft.objects[obj.id];
+        } else if (obj.isCompoundPath && obj.compoundPaths && obj.compoundPaths.length > 1) {
+          didRelease = true;
+          const idx = layer.objectIds.indexOf(obj.id);
+          const createdIds: string[] = [];
+          obj.compoundPaths.forEach((sub, subIdx) => {
+            const norm = normalizePathToOrigin(sub);
+            const piece = createVectorObject('path', obj.layerId || layer.id, {
+              name: `${obj.name} #${subIdx + 1}`,
+              x: obj.x + norm.offsetX,
+              y: obj.y + norm.offsetY,
+              width: norm.width,
+              height: norm.height,
+              pathData: norm.normalized,
+              fill: structuredClone(obj.fill),
+              stroke: structuredClone(obj.stroke),
+              opacity: obj.opacity,
+            });
+            draft.objects[piece.id] = piece;
+            createdIds.push(piece.id);
+            releasedIds.push(piece.id);
+          });
+          layer.objectIds.splice(Math.max(0, idx), 1, ...createdIds);
+          delete draft.objects[obj.id];
+        }
+      }
+    }, 'Release Compound / Mask');
+
+    if (didRelease && releasedIds.length > 0) {
+      setSelectedIds(releasedIds);
+      setStatusMessage(`Released ${releasedIds.length} sub-object(s)`);
+    } else {
+      setStatusMessage('Select a Compound Path or Clipping Mask to release.');
+    }
+  }, [commitDoc, selectedObjects]);
+
   // Layer actions
   const addLayer = useCallback(() => {
     const lid = nextId('lyr');
@@ -1340,6 +1440,253 @@ export function useVectorEditor() {
     [addObjects, selectedObjects]
   );
 
+  // Path Offset, Outline Stroke, Simplify Path
+  const offsetSelectedPath = useCallback(
+    (offsetPx: number) => {
+      if (selectedObjects.length === 0) {
+        setStatusMessage('Select a shape or path to offset.');
+        return;
+      }
+      const created: VectorObject[] = [];
+      for (const obj of selectedObjects) {
+        if (obj.type === 'group' || obj.type === 'image' || obj.type === 'text') continue;
+        const basePd = shapeToPathData(obj);
+        const offsetPd = offsetPathData(basePd, offsetPx);
+        const norm = normalizePathToOrigin(offsetPd);
+        created.push(
+          createVectorObject('path', obj.layerId, {
+            name: `${obj.name} Offset (${offsetPx > 0 ? '+' : ''}${offsetPx}px)`,
+            x: Math.round(obj.x + norm.offsetX),
+            y: Math.round(obj.y + norm.offsetY),
+            width: Math.max(2, norm.width),
+            height: Math.max(2, norm.height),
+            pathData: norm.normalized,
+            opacity: obj.opacity,
+            fill: structuredClone(obj.fill),
+            stroke: structuredClone(obj.stroke),
+          })
+        );
+      }
+      if (created.length > 0) {
+        addObjects(created, true, `Offset Path (${offsetPx}px)`);
+        setStatusMessage(`Created offset path (${offsetPx > 0 ? '+' : ''}${offsetPx} px)`);
+      }
+    },
+    [addObjects, selectedObjects]
+  );
+
+  const outlineSelectedStroke = useCallback(() => {
+    const targets = selectedObjects.filter(
+      (o) => o.type !== 'group' && o.type !== 'image' && o.type !== 'text' && o.stroke.type !== 'none' && o.stroke.width > 0
+    );
+    if (targets.length === 0) {
+      setStatusMessage('Select a shape or path with a visible stroke to outline.');
+      return;
+    }
+    const createdIds: string[] = [];
+    commitDoc((draft) => {
+      const layer = draft.layers.find((l) => l.id === draft.activeLayerId) ?? draft.layers[0];
+      for (const t of targets) {
+        const subpaths = outlineObjectStroke(t);
+        if (subpaths.length === 0) continue;
+        const bbox = computePathBoundingBox(subpaths.flatMap((sp) => sp.points));
+        const normalizedSubs = subpaths.map((sp) => ({
+          closed: sp.closed,
+          points: sp.points.map((pt) => ({ ...pt, x: pt.x - bbox.x, y: pt.y - bbox.y })),
+        }));
+        const outlined = createVectorObject('path', t.layerId || layer.id, {
+          name: `${t.name} (Outlined Stroke)`,
+          x: Math.round(t.x + bbox.x),
+          y: Math.round(t.y + bbox.y),
+          width: Math.max(2, bbox.width),
+          height: Math.max(2, bbox.height),
+          pathData: normalizedSubs[0],
+          compoundPaths: normalizedSubs.length > 1 ? normalizedSubs : undefined,
+          isCompoundPath: normalizedSubs.length > 1,
+          opacity: t.opacity,
+          fill: createDefaultFill({ type: 'solid', color: t.stroke.color }),
+          stroke: createDefaultStroke({ type: 'none', width: 0 }),
+        });
+        draft.objects[outlined.id] = outlined;
+        const targetLyr = draft.layers.find((l) => l.id === outlined.layerId) ?? layer;
+        targetLyr.objectIds.push(outlined.id);
+        createdIds.push(outlined.id);
+      }
+    }, 'Outline Stroke');
+    if (createdIds.length > 0) {
+      setSelectedIds(createdIds);
+      setStatusMessage(`Outlined ${createdIds.length} stroke(s) into editable fills`);
+    }
+  }, [commitDoc, selectedObjects]);
+
+  const simplifySelectedPath = useCallback(
+    (tolerance = 2.5) => {
+      const targets = selectedObjects.filter((o) => o.type !== 'group' && o.type !== 'image' && o.type !== 'text');
+      if (targets.length === 0) {
+        setStatusMessage('Select a path or shape to simplify.');
+        return;
+      }
+      commitDoc((draft) => {
+        for (const t of targets) {
+          const obj = draft.objects[t.id];
+          if (!obj || obj.locked) continue;
+          const base = shapeToPathData(obj);
+          const simplified = simplifyPathData(base, tolerance);
+          const norm = normalizePathToOrigin(simplified);
+          obj.type = 'path';
+          obj.x += norm.offsetX;
+          obj.y += norm.offsetY;
+          obj.width = norm.width;
+          obj.height = norm.height;
+          obj.pathData = norm.normalized;
+        }
+      }, `Simplify Path (${tolerance}px)`);
+      setStatusMessage(`Simplified path points (tolerance ${tolerance}px)`);
+    },
+    [commitDoc, selectedObjects]
+  );
+
+  // Symbols Workflow (Create, Insert Instance, Sync Linked Instances, Break Link)
+  const createSymbolFromSelection = useCallback(
+    (customName?: string) => {
+      if (selectedObjects.length === 0) {
+        setStatusMessage('Select an object to convert into a reusable Symbol.');
+        return;
+      }
+      const source = selectedObjects[0];
+      const symId = nextId('sym');
+      const symName = (customName && customName.trim()) || `${source.name} Symbol`;
+      commitDoc((draft) => {
+        if (!draft.symbols) draft.symbols = {};
+        const masterSnap = structuredClone(source);
+        masterSnap.x = 0;
+        masterSnap.y = 0;
+        masterSnap.parentId = null;
+        masterSnap.symbolId = symId;
+        const symDef: SymbolDef = {
+          id: symId,
+          name: symName,
+          width: masterSnap.width,
+          height: masterSnap.height,
+          objects: [masterSnap],
+          createdAt: new Date().toISOString(),
+        };
+        draft.symbols[symId] = symDef;
+        const live = draft.objects[source.id];
+        if (live) {
+          live.symbolId = symId;
+        }
+      }, `Create Symbol: ${symName}`);
+      setStatusMessage(`Created Symbol "${symName}"`);
+    },
+    [commitDoc, selectedObjects]
+  );
+
+  const insertSymbolInstance = useCallback(
+    (symbolId: string) => {
+      const sym = docRef.current.symbols?.[symbolId];
+      const masterObj = sym?.objects?.[0];
+      if (!sym || !masterObj) return;
+      const layer = docRef.current.layers.find((l) => l.id === docRef.current.activeLayerId) ?? docRef.current.layers[0];
+      const clone = structuredClone(masterObj);
+      clone.id = nextId('obj');
+      clone.name = sym.name;
+      clone.layerId = layer.id;
+      clone.parentId = null;
+      clone.symbolId = symbolId;
+      clone.x = Math.round(activeArtboard.x + activeArtboard.width / 2 - clone.width / 2);
+      clone.y = Math.round(activeArtboard.y + activeArtboard.height / 2 - clone.height / 2);
+      addObjects([clone], true, `Insert Symbol: ${sym.name}`);
+      setStatusMessage(`Inserted Symbol instance "${sym.name}"`);
+    },
+    [activeArtboard.height, activeArtboard.width, activeArtboard.x, activeArtboard.y, addObjects]
+  );
+
+  const syncSymbolInstances = useCallback(
+    (symbolId: string) => {
+      const editedSource = selectedObjects.find((o) => o.symbolId === symbolId) ?? null;
+      let updatedCount = 0;
+      commitDoc((draft) => {
+        const sym = draft.symbols?.[symbolId];
+        if (!sym) return;
+        if (editedSource && draft.objects[editedSource.id]) {
+          const freshMaster = structuredClone(draft.objects[editedSource.id]);
+          freshMaster.x = 0;
+          freshMaster.y = 0;
+          freshMaster.parentId = null;
+          sym.width = freshMaster.width;
+          sym.height = freshMaster.height;
+          sym.objects = [freshMaster];
+        }
+        const master = sym.objects?.[0];
+        if (!master) return;
+        for (const obj of Object.values(draft.objects)) {
+          if (obj.symbolId !== symbolId) continue;
+          if (editedSource && obj.id === editedSource.id) continue;
+          const keepId = obj.id;
+          const keepX = obj.x;
+          const keepY = obj.y;
+          const keepLayer = obj.layerId;
+          const keepParent = obj.parentId;
+          Object.assign(obj, structuredClone(master));
+          obj.id = keepId;
+          obj.x = keepX;
+          obj.y = keepY;
+          obj.layerId = keepLayer;
+          obj.parentId = keepParent;
+          obj.symbolId = symbolId;
+          updatedCount++;
+        }
+      }, 'Sync Symbol Instances');
+      setStatusMessage(`Synced ${updatedCount} linked Symbol instance(s)`);
+    },
+    [commitDoc, selectedObjects]
+  );
+
+  const unlinkSymbolInstance = useCallback(() => {
+    const linked = selectedObjects.filter((o) => Boolean(o.symbolId));
+    if (linked.length === 0) return;
+    commitDoc((draft) => {
+      for (const o of linked) {
+        if (draft.objects[o.id]) {
+          delete draft.objects[o.id].symbolId;
+        }
+      }
+    }, 'Unlink Symbol Instance');
+    setStatusMessage(`Unlinked ${linked.length} symbol instance(s)`);
+  }, [commitDoc, selectedObjects]);
+
+  const updateBlendSteps = useCallback(
+    (sourceAId: string, sourceBId: string, steps: number) => {
+      const a = docRef.current.objects[sourceAId];
+      const b = docRef.current.objects[sourceBId];
+      if (!a || !b) {
+        setStatusMessage('Original blend source objects were removed.');
+        return;
+      }
+      const nextBlends = generateBlendObjects(a, b, steps, a.layerId);
+      const newIds = nextBlends.map((o) => o.id);
+      commitDoc((draft) => {
+        const oldIds = Object.values(draft.objects)
+          .filter((o) => o.blendGroup?.sourceAId === sourceAId && o.blendGroup?.sourceBId === sourceBId)
+          .map((o) => o.id);
+        const removeSet = new Set(oldIds);
+        for (const id of removeSet) delete draft.objects[id];
+        for (const l of draft.layers) {
+          l.objectIds = l.objectIds.filter((oid) => !removeSet.has(oid));
+        }
+        const targetLayer = draft.layers.find((l) => l.id === a.layerId) ?? draft.layers[0];
+        for (const nb of nextBlends) {
+          draft.objects[nb.id] = nb;
+          targetLayer.objectIds.push(nb.id);
+        }
+      }, `Update Blend (${steps} steps)`);
+      setSelectedIds(newIds);
+      setStatusMessage(`Updated blend to ${steps} step(s)`);
+    },
+    [commitDoc]
+  );
+
   // Artboard operations
   const addArtboard = useCallback(
     (width = 1080, height = 1080, name?: string) => {
@@ -1486,6 +1833,9 @@ export function useVectorEditor() {
       showAll,
       createClippingMask,
       makeCompoundPath,
+      flipSelected,
+      rotateSelected90,
+      releaseCompoundOrMask,
       addLayer,
       deleteLayer,
       duplicateLayer,
@@ -1493,6 +1843,14 @@ export function useVectorEditor() {
       roundAnchorCorners,
       smoothAnchorPoint,
       applyRepeatGrid,
+      offsetSelectedPath,
+      outlineSelectedStroke,
+      simplifySelectedPath,
+      createSymbolFromSelection,
+      insertSymbolInstance,
+      syncSymbolInstances,
+      unlinkSymbolInstance,
+      updateBlendSteps,
       addArtboard,
       saveCurrentProject,
       zoomToFit,
@@ -1553,6 +1911,9 @@ export function useVectorEditor() {
       showAll,
       createClippingMask,
       makeCompoundPath,
+      flipSelected,
+      rotateSelected90,
+      releaseCompoundOrMask,
       addLayer,
       deleteLayer,
       duplicateLayer,
@@ -1560,6 +1921,14 @@ export function useVectorEditor() {
       roundAnchorCorners,
       smoothAnchorPoint,
       applyRepeatGrid,
+      offsetSelectedPath,
+      outlineSelectedStroke,
+      simplifySelectedPath,
+      createSymbolFromSelection,
+      insertSymbolInstance,
+      syncSymbolInstances,
+      unlinkSymbolInstance,
+      updateBlendSteps,
       addArtboard,
       saveCurrentProject,
       zoomToFit,

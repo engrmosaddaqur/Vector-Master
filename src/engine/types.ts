@@ -162,15 +162,27 @@ export interface StrokeStyle {
   widthProfile?: WidthProfileNode[];
 }
 
+export interface DropShadowEffect {
+  enabled: boolean;
+  dx: number;
+  dy: number;
+  blur: number;
+  color: string;
+  opacity: number;
+}
+
+export interface GlowEffect {
+  enabled: boolean;
+  dx: number;
+  dy: number;
+  radius: number;
+  color: string;
+  opacity: number;
+}
+
 export interface ObjectEffects {
-  dropShadow?: {
-    enabled: boolean;
-    dx: number;
-    dy: number;
-    blur: number;
-    color: string;
-    opacity: number;
-  };
+  dropShadow?: DropShadowEffect;
+  glow?: GlowEffect;
   blur?: {
     enabled: boolean;
     radius: number;
@@ -243,14 +255,31 @@ export interface VectorObject {
   verticalText?: boolean;
   textBoxMode?: 'point' | 'area';
   textOnPathData?: PathData;
+  textPathStartOffset?: number;
 
   // Image
   src?: string;
   mimeType?: string;
 
-  // Group / Clipping
+  // Group / Clipping / Symbols / Blend / Print
   childrenIds?: string[];
   isClippingMask?: boolean;
+  symbolId?: string;
+  blendGroup?: {
+    steps: number;
+    sourceAId?: string;
+    sourceBId?: string;
+  };
+  overprintFill?: boolean;
+}
+
+export interface SymbolDef {
+  id: string;
+  name: string;
+  createdAt: string;
+  width: number;
+  height: number;
+  objects: VectorObject[];
 }
 
 export interface Artboard {
@@ -284,6 +313,7 @@ export interface SwatchItem {
   name: string;
   color: string;
   custom?: boolean;
+  isSpot?: boolean;
 }
 
 export interface VectorDocument {
@@ -306,6 +336,7 @@ export interface VectorDocument {
   guides: GuideLine[];
   gridSize: number;
   gridSubdivisions: number;
+  symbols?: Record<string, SymbolDef>;
 }
 
 export type SnapPointType =
@@ -379,6 +410,27 @@ export interface ProjectSummary {
   previewSvg?: string;
 }
 
+export interface CustomFontAsset {
+  id: string;
+  family: string;
+  weight: number;
+  format: 'ttf' | 'otf' | 'woff' | 'woff2';
+  dataBase64: string;
+  addedAt: string;
+}
+
+export interface CustomWorkspacePreset {
+  id: string;
+  name: string;
+  workspaceMode: WorkspaceMode;
+  openPanels: PanelId[];
+  activeRightPanel: PanelId;
+  panelDockSide: 'left' | 'right';
+  toolsCollapsed: boolean;
+  panelsCollapsed: boolean;
+  ribbonCollapsed: boolean;
+}
+
 export interface EditorPreferences {
   theme: ThemeMode;
   workspaceMode: WorkspaceMode;
@@ -386,4 +438,6 @@ export interface EditorPreferences {
   defaultUnits: UnitType;
   nudgeStep: number;
   onboardingDismissed: boolean;
+  customWorkspaces?: CustomWorkspacePreset[];
+  customShortcuts?: Record<string, string>;
 }

@@ -1,9 +1,23 @@
-import React from 'react';
-import { X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { RotateCcw, X } from 'lucide-react';
+import {
+  SHORTCUT_DEFINITIONS,
+  eventToShortcutString,
+  getShortcutKeyForBinding,
+  normalizeShortcutString,
+} from '../engine/shortcutRegistry';
 import { EditorPreferences, UnitType, VectorDocument, WorkspaceMode } from '../engine/types';
 import { GRID_SPACING_PRESETS } from '../presets/presetsData';
 
-export type StudioModalType = null | 'doc-setup' | 'preferences' | 'shortcuts' | 'docs' | 'tutorial' | 'about';
+export type StudioModalType =
+  | null
+  | 'doc-setup'
+  | 'preferences'
+  | 'shortcuts'
+  | 'docs'
+  | 'tutorial'
+  | 'about'
+  | 'save-workspace';
 
 interface StudioModalsProps {
   modal: StudioModalType;
@@ -12,6 +26,8 @@ interface StudioModalsProps {
   onCommitDoc: (updater: (draft: VectorDocument) => void, label?: string) => void;
   preferences: EditorPreferences;
   setPreferences: React.Dispatch<React.SetStateAction<EditorPreferences>>;
+  onSaveCustomWorkspace?: (name: string) => void;
+  onDeleteCustomWorkspace?: (id: string) => void;
 }
 
 export const StudioModals: React.FC<StudioModalsProps> = ({
@@ -21,7 +37,47 @@ export const StudioModals: React.FC<StudioModalsProps> = ({
   onCommitDoc,
   preferences,
   setPreferences,
+  onSaveCustomWorkspace,
+  onDeleteCustomWorkspace,
 }) => {
+  const [recordingId, setRecordingId] = useState<string | null>(null);
+  const [workspaceName, setWorkspaceName] = useState('');
+
+  useEffect(() => {
+    if (modal !== 'shortcuts') setRecordingId(null);
+    if (modal === 'save-workspace') {
+      setWorkspaceName(`Custom Layout ${(preferences.customWorkspaces?.length ?? 0) + 1}`);
+    }
+  }, [modal, preferences.customWorkspaces?.length]);
+
+  useEffect(() => {
+    if (!recordingId || modal !== 'shortcuts') return;
+    const onKey = (e: KeyboardEvent) => {
+      if (['Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === 'Escape') {
+        setRecordingId(null);
+        return;
+      }
+      const nextKey = normalizeShortcutString(eventToShortcutString(e.key, e.shiftKey));
+      if (!nextKey) return;
+      setPreferences((prev) => {
+        const nextMap: Record<string, string> = { ...(prev.customShortcuts ?? {}) };
+        for (const [k, v] of Object.entries(nextMap)) {
+          if (k !== recordingId && normalizeShortcutString(v) === nextKey) {
+            delete nextMap[k];
+          }
+        }
+        nextMap[recordingId] = nextKey;
+        return { ...prev, customShortcuts: nextMap };
+      });
+      setRecordingId(null);
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [modal, recordingId, setPreferences]);
+
   if (!modal) return null;
 
   return (
@@ -34,10 +90,11 @@ export const StudioModals: React.FC<StudioModalsProps> = ({
           <h3 className="font-display text-sm font-bold text-[var(--vm-text-primary)]">
             {modal === 'doc-setup' && 'Document Setup'}
             {modal === 'preferences' && 'VECTOR MASTER Preferences'}
-            {modal === 'shortcuts' && 'Keyboard Shortcuts'}
+            {modal === 'shortcuts' && 'Keyboard Shortcuts (Click Key to Remap)'}
             {modal === 'docs' && 'Documentation & Feature Guide'}
             {modal === 'tutorial' && 'Beginner Quick-Start Tutorial'}
             {modal === 'about' && 'About VECTOR MASTER'}
+            {modal === 'save-workspace' && 'Save Custom Workspace'}
           </h3>
           <button type="button" onClick={onClose} className="p-1 rounded hover:bg-[var(--vm-bg-elevated)]">
             <X className="w-4 h-4" />
@@ -205,36 +262,122 @@ export const StudioModals: React.FC<StudioModalsProps> = ({
         )}
 
         {modal === 'shortcuts' && (
-          <div className="grid grid-cols-2 gap-x-6 gap-y-1.5">
-            {[
-              ['V / A', 'Selection / Direct Selection'],
-              ['Shift+A', 'Group Selection Tool'],
-              ['P / Shift+~', 'Pen / Curvature Tool'],
-              ['M / L / \\', 'Rectangle / Ellipse / Line'],
-              ['T', 'Type Tool'],
-              ['N / B', 'Pencil / Paintbrush Tool'],
-              ['I / G', 'Eyedropper / Gradient Tool'],
-              ['K', 'Corner Radius Tool'],
-              ['U / Shift+U', 'Mesh / Preset Shape Tool'],
-              ['Shift+M', 'Shape Builder Tool'],
-              ['Shift+E / Shift+K', 'Eraser / Slice & Knife'],
-              ['Shift+P / Shift+I', 'Perspective Grid Tool'],
-              ['Shift+D', 'Cycle Draw Mode'],
-              ['X / Shift+X', 'Switch Target / Swap Colors'],
-              ['D / /', 'Default Colors / Set None'],
-              ['H / Space / Z', 'Hand Pan / Zoom Tool'],
-              ['Ctrl+Z / Ctrl+Y', 'Undo / Redo'],
-              ['Ctrl+C / Ctrl+V', 'Copy / Paste'],
-              ['Ctrl+D / Ctrl+G', 'Duplicate / Group'],
-              ['Ctrl+0 / Ctrl+1', 'Fit Artboard / 100%'],
-              ['Ctrl+E', 'Open Export Panel'],
-              ['Delete', 'Delete Selected'],
-            ].map(([k, v]) => (
-              <div key={k} className="flex items-center justify-between py-1 border-b border-[var(--vm-border-subtle)]">
-                <span className="text-[var(--vm-text-secondary)]">{v}</span>
-                <span className="font-mono-tabular font-semibold text-sky-400">{k}</span>
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--vm-text-muted)]">
+              <span>Click any shortcut key badge and press a key (or Shift+Key) to customize. Esc cancels.</span>
+              <button
+                type="button"
+                onClick={() => setPreferences((p) => ({ ...p, customShortcuts: {} }))}
+                className="px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500 text-[11px] text-[var(--vm-text-primary)] flex items-center gap-1 shrink-0"
+              >
+                <RotateCcw className="w-3 h-3" />
+                Reset Defaults
+              </button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-5 gap-y-1 max-h-[55vh] overflow-y-auto pr-1">
+              {SHORTCUT_DEFINITIONS.map((def) => {
+                const activeKey = getShortcutKeyForBinding(def.id, preferences.customShortcuts);
+                const isCustom = Boolean(preferences.customShortcuts?.[def.id]);
+                const isRecording = recordingId === def.id;
+                return (
+                  <div key={def.id} className="flex items-center justify-between py-1 border-b border-[var(--vm-border-subtle)] gap-2">
+                    <span className="text-[var(--vm-text-secondary)] truncate">{def.label}</span>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setRecordingId(isRecording ? null : def.id)}
+                        className={`px-2 py-0.5 rounded font-mono-tabular font-semibold text-[11px] border ${
+                          isRecording
+                            ? 'bg-amber-500/20 border-amber-400 text-amber-300 animate-pulse'
+                            : isCustom
+                              ? 'bg-sky-500/20 border-sky-400 text-sky-300'
+                              : 'bg-[var(--vm-bg-elevated)] border-[var(--vm-border)] text-sky-400 hover:border-sky-500'
+                        }`}
+                      >
+                        {isRecording ? 'Press key...' : activeKey}
+                      </button>
+                      {isCustom && (
+                        <button
+                          type="button"
+                          title={`Reset to ${def.defaultKey}`}
+                          onClick={() =>
+                            setPreferences((p) => {
+                              const nextMap = { ...(p.customShortcuts ?? {}) };
+                              delete nextMap[def.id];
+                              return { ...p, customShortcuts: nextMap };
+                            })
+                          }
+                          className="p-0.5 text-[var(--vm-text-muted)] hover:text-rose-400"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {modal === 'save-workspace' && (
+          <div className="space-y-3">
+            <label className="block space-y-1">
+              <span className="text-[var(--vm-text-muted)]">Workspace Name</span>
+              <input
+                type="text"
+                value={workspaceName}
+                onChange={(e) => setWorkspaceName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && workspaceName.trim()) {
+                    onSaveCustomWorkspace?.(workspaceName.trim());
+                    onClose();
+                  }
+                }}
+                placeholder="e.g. Packaging & Print"
+                className="w-full px-2.5 py-1.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] focus:outline-none focus:border-sky-500"
+              />
+            </label>
+            {(preferences.customWorkspaces?.length ?? 0) > 0 && (
+              <div className="space-y-1">
+                <span className="text-[11px] text-[var(--vm-text-muted)]">Saved Custom Workspaces</span>
+                <div className="space-y-1 max-h-32 overflow-y-auto">
+                  {preferences.customWorkspaces?.map((cw) => (
+                    <div key={cw.id} className="flex items-center justify-between px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)]">
+                      <span className="truncate">{cw.name}</span>
+                      <button
+                        type="button"
+                        onClick={() => onDeleteCustomWorkspace?.(cw.id)}
+                        className="text-rose-400 hover:text-rose-300 text-[11px]"
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  ))}
+                </div>
               </div>
-            ))}
+            )}
+            <div className="flex justify-end gap-2 pt-2 border-t border-[var(--vm-border-subtle)]">
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-3 py-1.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)]"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={!workspaceName.trim()}
+                onClick={() => {
+                  if (!workspaceName.trim()) return;
+                  onSaveCustomWorkspace?.(workspaceName.trim());
+                  onClose();
+                }}
+                className="px-3 py-1.5 rounded bg-sky-600 hover:bg-sky-500 disabled:opacity-45 text-white font-medium"
+              >
+                Save Workspace
+              </button>
+            </div>
           </div>
         )}
 

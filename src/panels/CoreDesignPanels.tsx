@@ -71,6 +71,10 @@ interface SharedPanelProps {
   onSwapDefaultColors?: () => void;
   onChangeDefaultFill?: (hex: string | null) => void;
   onChangeDefaultStroke?: (hex: string | null) => void;
+  onOffsetPath?: (offsetPx: number) => void;
+  onOutlineStroke?: () => void;
+  onSimplifyPath?: (tolerance?: number) => void;
+  onUpdateBlendSteps?: (sourceAId: string, sourceBId: string, steps: number) => void;
 }
 
 export const PropertiesPanel: React.FC<SharedPanelProps> = ({
@@ -242,7 +246,7 @@ export const PropertiesPanel: React.FC<SharedPanelProps> = ({
         </div>
         <div className="flex items-center justify-between gap-2">
           <span className="text-[var(--vm-text-muted)]">Stroke</span>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1">
             <input
               type="color"
               value={normalizeHex(obj.stroke.color || '#0F172A')}
@@ -252,19 +256,44 @@ export const PropertiesPanel: React.FC<SharedPanelProps> = ({
                   'Stroke Color'
                 )
               }
-              className="w-7 h-6 rounded border border-[var(--vm-border)] bg-transparent cursor-pointer"
+              className="w-6 h-6 rounded border border-[var(--vm-border)] bg-transparent cursor-pointer shrink-0"
             />
             <input
               type="number"
               min={0}
               max={64}
+              step={0.5}
               value={obj.stroke.width}
               onChange={(e) => {
                 const w = Math.max(0, Number(e.target.value) || 0);
                 onUpdateSelected((o) => ({ stroke: { ...o.stroke, type: w === 0 ? 'none' : 'solid', width: w } }), 'Stroke Width');
               }}
-              className="w-12 px-1.5 py-0.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] text-right font-mono-tabular"
+              className="w-11 px-1 py-0.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] text-right font-mono-tabular"
             />
+            <select
+              aria-label="Quick Stroke Weight"
+              title="Quick Stroke Weight (0.5pt – 16pt)"
+              value={[0.5, 1, 2, 4, 8, 16].includes(obj.stroke.width) ? String(obj.stroke.width) : 'custom'}
+              onChange={(e) => {
+                const w = Number(e.target.value);
+                if (!Number.isFinite(w)) return;
+                onUpdateSelected(
+                  (o) => ({ stroke: { ...o.stroke, type: w === 0 ? 'none' : 'solid', width: w } }),
+                  `Stroke ${w}pt`
+                );
+              }}
+              className="px-1 py-0.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] font-mono-tabular text-[11px] text-[var(--vm-text-primary)]"
+            >
+              {![0.5, 1, 2, 4, 8, 16].includes(obj.stroke.width) && (
+                <option value="custom">{obj.stroke.width}pt</option>
+              )}
+              <option value="0.5">0.5pt</option>
+              <option value="1">1pt</option>
+              <option value="2">2pt</option>
+              <option value="4">4pt</option>
+              <option value="8">8pt</option>
+              <option value="16">16pt</option>
+            </select>
           </div>
         </div>
       </div>
@@ -1037,11 +1066,37 @@ export const SwatchesPanel: React.FC<SharedPanelProps> = ({
           <div key={sw.id} className="group relative">
             <button
               type="button"
-              title={sw.name}
+              title={`${sw.name}${sw.isSpot ? ' (Spot Ink)' : ''}`}
               onClick={() => applySwatch(sw)}
-              className="w-full aspect-square rounded border border-white/20 hover:scale-105 transition-transform"
+              className="w-full aspect-square rounded border border-white/20 hover:scale-105 transition-transform relative overflow-hidden"
               style={{ backgroundColor: sw.color }}
-            />
+            >
+              {sw.isSpot && (
+                <span
+                  aria-label="Spot Color"
+                  className="absolute bottom-0 right-0 w-2.5 h-2.5 bg-white text-[7px] font-bold text-slate-900 flex items-center justify-center leading-none rounded-tl-xs"
+                >
+                  S
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              title={sw.isSpot ? 'Unmark Spot Ink' : 'Mark as Spot Ink'}
+              onClick={() =>
+                onCommitDoc((d) => {
+                  const found = d.swatches.find((x) => x.id === sw.id);
+                  if (found) found.isSpot = !found.isSpot;
+                }, 'Toggle Spot Swatch')
+              }
+              className={`hidden group-hover:flex absolute -top-1 -left-1 w-4 h-4 rounded-full items-center justify-center text-[8px] font-bold border ${
+                sw.isSpot
+                  ? 'bg-sky-500 text-white border-white/40'
+                  : 'bg-[var(--vm-bg-panel)] text-[var(--vm-text-secondary)] border-[var(--vm-border)]'
+              }`}
+            >
+              S
+            </button>
             {sw.custom && (
               <button
                 type="button"
@@ -1059,11 +1114,14 @@ export const SwatchesPanel: React.FC<SharedPanelProps> = ({
           </div>
         ))}
       </div>
+      <div className="text-[10px] text-[var(--vm-text-muted)]">
+        Hover any swatch and click <span className="font-mono-tabular font-semibold text-sky-400">S</span> to toggle Spot Ink metadata for print SVG export.
+      </div>
     </div>
   );
 };
 
-export const StrokePanel: React.FC<SharedPanelProps> = ({ selectedObjects, onUpdateSelected }) => {
+export const StrokePanel: React.FC<SharedPanelProps> = ({ selectedObjects, onUpdateSelected, onOutlineStroke }) => {
   const obj = selectedObjects[0];
   if (!obj) return <div className="p-3 text-xs text-[var(--vm-text-muted)]">Select an object to configure stroke settings.</div>;
 
@@ -1262,6 +1320,18 @@ export const StrokePanel: React.FC<SharedPanelProps> = ({ selectedObjects, onUpd
           })}
         </div>
       </div>
+
+      {onOutlineStroke && (
+        <div className="pt-2 border-t border-[var(--vm-border-subtle)]">
+          <button
+            type="button"
+            onClick={onOutlineStroke}
+            className="w-full py-1.5 rounded bg-[var(--vm-bg-elevated)] hover:bg-sky-500/20 border border-[var(--vm-border)] hover:border-sky-500 font-medium"
+          >
+            Outline Stroke to Compound Fill
+          </button>
+        </div>
+      )}
     </div>
   );
 };
@@ -1324,7 +1394,25 @@ export const AlignPanel: React.FC<SharedPanelProps> = ({ onAlign, onDistribute }
   );
 };
 
-export const PathfinderPanel: React.FC<SharedPanelProps> = ({ selectedObjects, onPathfinder }) => {
+export const PathfinderPanel: React.FC<SharedPanelProps> = ({
+  selectedObjects,
+  onPathfinder,
+  onOffsetPath,
+  onOutlineStroke,
+  onSimplifyPath,
+  onUpdateBlendSteps,
+}) => {
+  const [offsetDist, setOffsetDist] = useState(8);
+  const [simplifyTol, setSimplifyTol] = useState(2.5);
+  const firstBlend = selectedObjects.find((o) => Boolean(o.blendGroup))?.blendGroup;
+  const [blendSteps, setBlendSteps] = useState<number>(firstBlend?.steps ?? 5);
+
+  useEffect(() => {
+    if (firstBlend?.steps) {
+      setBlendSteps(firstBlend.steps);
+    }
+  }, [firstBlend?.steps]);
+
   const ops: Array<{ id: PathfinderOp; label: string }> = [
     { id: 'unite', label: 'Unite' },
     { id: 'minus-front', label: 'Minus Front' },
@@ -1337,25 +1425,109 @@ export const PathfinderPanel: React.FC<SharedPanelProps> = ({ selectedObjects, o
   ];
 
   return (
-    <div className="p-3 space-y-2 text-xs">
-      <p className="text-[11px] text-[var(--vm-text-muted)]">
-        {selectedObjects.length < 2
-          ? 'Select 2 or more shapes to combine boolean geometry.'
-          : `${selectedObjects.length} shapes ready for Pathfinder operation.`}
-      </p>
-      <div className="grid grid-cols-2 gap-1.5">
-        {ops.map((op) => (
-          <button
-            key={op.id}
-            type="button"
-            disabled={selectedObjects.length < 2}
-            onClick={() => onPathfinder(op.id)}
-            className="px-2.5 py-1.5 rounded bg-[var(--vm-bg-elevated)] hover:bg-sky-500/20 border border-[var(--vm-border)] text-left font-medium disabled:opacity-40"
-          >
-            {op.label}
-          </button>
-        ))}
+    <div className="p-3 space-y-3 text-xs">
+      <div className="space-y-2">
+        <p className="text-[11px] text-[var(--vm-text-muted)]">
+          {selectedObjects.length < 2
+            ? 'Select 2 or more shapes to combine boolean geometry.'
+            : `${selectedObjects.length} shapes ready for Pathfinder operation.`}
+        </p>
+        <div className="grid grid-cols-2 gap-1.5">
+          {ops.map((op) => (
+            <button
+              key={op.id}
+              type="button"
+              disabled={selectedObjects.length < 2}
+              onClick={() => onPathfinder(op.id)}
+              className="px-2.5 py-1.5 rounded bg-[var(--vm-bg-elevated)] hover:bg-sky-500/20 border border-[var(--vm-border)] text-left font-medium disabled:opacity-40"
+            >
+              {op.label}
+            </button>
+          ))}
+        </div>
       </div>
+
+      {/* CAD Path Operations */}
+      <div className="pt-2.5 border-t border-[var(--vm-border-subtle)] space-y-2">
+        <div className="text-[11px] font-semibold text-[var(--vm-text-secondary)]">Path Utilities</div>
+        <div className="flex items-center gap-1.5">
+          <span className="text-[11px] text-[var(--vm-text-muted)] shrink-0">Offset (px)</span>
+          <input
+            type="number"
+            step={1}
+            min={-120}
+            max={120}
+            value={offsetDist}
+            onChange={(e) => setOffsetDist(Number(e.target.value) || 0)}
+            className="w-16 px-1.5 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] text-right font-mono-tabular"
+          />
+          <button
+            type="button"
+            disabled={selectedObjects.length === 0 || !onOffsetPath}
+            onClick={() => onOffsetPath?.(offsetDist)}
+            className="flex-1 py-1 px-2 rounded bg-[var(--vm-bg-elevated)] hover:bg-sky-500/20 border border-[var(--vm-border)] disabled:opacity-40 font-medium"
+          >
+            Offset Path
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <span className="text-[11px] text-[var(--vm-text-muted)] shrink-0">Simplify</span>
+          <input
+            type="number"
+            step={0.5}
+            min={0.5}
+            max={20}
+            value={simplifyTol}
+            onChange={(e) => setSimplifyTol(Math.max(0.5, Number(e.target.value) || 2.5))}
+            className="w-16 px-1.5 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] text-right font-mono-tabular"
+            title="Simplification Tolerance (px)"
+          />
+          <button
+            type="button"
+            disabled={selectedObjects.length === 0 || !onSimplifyPath}
+            onClick={() => onSimplifyPath?.(simplifyTol)}
+            className="flex-1 py-1 px-2 rounded bg-[var(--vm-bg-elevated)] hover:bg-sky-500/20 border border-[var(--vm-border)] disabled:opacity-40 font-medium"
+          >
+            Simplify
+          </button>
+        </div>
+
+        <button
+          type="button"
+          disabled={selectedObjects.length === 0 || !onOutlineStroke}
+          onClick={() => onOutlineStroke?.()}
+          className="w-full py-1.5 rounded bg-[var(--vm-bg-elevated)] hover:bg-sky-500/20 border border-[var(--vm-border)] disabled:opacity-40 font-medium"
+        >
+          Outline Stroke
+        </button>
+      </div>
+
+      {firstBlend && firstBlend.sourceAId && firstBlend.sourceBId && onUpdateBlendSteps && (
+        <div className="pt-2.5 border-t border-[var(--vm-border-subtle)] space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-semibold text-[var(--vm-text-secondary)]">Blend Steps</span>
+            <span className="font-mono-tabular text-[11px] text-sky-400">{blendSteps}</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <input
+              type="range"
+              min={1}
+              max={24}
+              value={blendSteps}
+              onChange={(e) => setBlendSteps(Math.max(1, Number(e.target.value) || 1))}
+              className="flex-1 accent-sky-500"
+            />
+            <button
+              type="button"
+              onClick={() => onUpdateBlendSteps(firstBlend.sourceAId!, firstBlend.sourceBId!, blendSteps)}
+              className="px-2 py-1 rounded bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-medium"
+            >
+              Update
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

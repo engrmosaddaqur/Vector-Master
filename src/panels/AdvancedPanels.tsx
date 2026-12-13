@@ -1,14 +1,34 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Download, Plus, Trash2 } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Check, Download, Layers, Plus, Trash2 } from 'lucide-react';
 import { normalizeHex } from '../engine/colorEngine';
 import { createDefaultFill, createDefaultStroke, createVectorObject } from '../engine/documentFactory';
+import {
+  DEFAULT_DROP_SHADOW,
+  DEFAULT_GLOW,
+  hasActiveObjectEffects,
+  normalizeAngleDeg,
+  offsetToPolar,
+  polarToOffset,
+} from '../engine/effectsEngine';
+import { getRegisteredCustomFonts, registerCustomFontBuffer } from '../engine/fontOutlineEngine';
 import { nextId, normalizePathToOrigin, svgDToPathData } from '../engine/pathEngine';
 import { Artboard, HistoryEntry, VectorDocument, VectorObject } from '../engine/types';
-import { ExportOptions, PrintMarksOptions, exportDocument, runPrintPreflight } from '../export/exportEngine';
+import { arrayBufferToBase64, deleteCustomFont, saveCustomFont } from '../storage/projectStorage';
+import {
+  BatchExportFormat,
+  BatchExportProgress,
+  ExportOptions,
+  PrintMarksOptions,
+  batchExportAllArtboards,
+  buildBatchExportPlan,
+  exportDocument,
+  runPrintPreflight,
+} from '../export/exportEngine';
 import {
   AVAILABLE_FONTS,
   COLOR_PALETTE_PRESETS,
   EXPORT_PRESETS,
+  GLOW_EFFECT_PRESETS,
   SHADOW_EFFECT_PRESETS,
   SHAPE_LIBRARY,
   TYPOGRAPHY_PRESETS,
@@ -35,6 +55,12 @@ interface AdvancedPanelProps {
   onChangeDefaultStroke?: (hex: string | null) => void;
   onChangeDefaultStrokeWidth?: (w: number) => void;
   onMutateDocSilent?: (updater: (draft: VectorDocument) => void) => void;
+  onCreateSymbol?: (name?: string) => void;
+  onInsertSymbol?: (symbolId: string) => void;
+  onSyncSymbol?: (symbolId: string) => void;
+  onUnlinkSymbol?: () => void;
+  customFontFamilies?: string[];
+  onRefreshCustomFonts?: (selectedFamily?: string) => void;
 }
 
 export const TransformPanel: React.FC<AdvancedPanelProps> = ({ selectedObjects, onUpdateSelected }) => {
@@ -123,6 +149,151 @@ export const TransformPanel: React.FC<AdvancedPanelProps> = ({ selectedObjects, 
   );
 };
 
+const AngleWheel: React.FC<{
+  angle: number;
+  label: string;
+  onChange: (angleDeg: number) => void;
+}> = ({ angle, label, onChange }) => {
+  const dialRef = useRef<SVGSVGElement | null>(null);
+  const draggingRef = useRef(false);
+  const normalized = normalizeAngleDeg(angle);
+  const rad = (normalized * Math.PI) / 180;
+  const cx = 28;
+  const cy = 28;
+  const r = 19;
+  const hx = cx + Math.cos(rad) * r;
+  const hy = cy + Math.sin(rad) * r;
+
+  const updateFromPointer = (clientX: number, clientY: number, snap15: boolean) => {
+    const el = dialRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const dx = clientX - (rect.left + rect.width / 2);
+    const dy = clientY - (rect.top + rect.height / 2);
+    if (Math.hypot(dx, dy) < 1) return;
+    let deg = (Math.atan2(dy, dx) * 180) / Math.PI;
+    if (snap15) deg = Math.round(deg / 15) * 15;
+    onChange(normalizeAngleDeg(deg));
+  };
+
+  return (
+    <svg
+      ref={dialRef}
+      viewBox="0 0 56 56"
+      role="slider"
+      tabIndex={0}
+      aria-label={label}
+      aria-valuemin={0}
+      aria-valuemax={359}
+      aria-valuenow={normalized}
+      onPointerDown={(e) => {
+        e.preventDefault();
+        draggingRef.current = true;
+        e.currentTarget.setPointerCapture(e.pointerId);
+        updateFromPointer(e.clientX, e.clientY, e.shiftKey);
+      }}
+      onPointerMove={(e) => {
+        if (!draggingRef.current) return;
+        updateFromPointer(e.clientX, e.clientY, e.shiftKey);
+      }}
+      onPointerUp={(e) => {
+        if (!draggingRef.current) return;
+        draggingRef.current = false;
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+      }}
+      onPointerCancel={() => {
+        draggingRef.current = false;
+      }}
+      onKeyDown={(e) => {
+        const step = e.shiftKey ? 15 : 5;
+        if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
+          e.preventDefault();
+          onChange(normalizeAngleDeg(normalized + step));
+        } else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
+          e.preventDefault();
+          onChange(normalizeAngleDeg(normalized - step));
+        }
+      }}
+      className="w-14 h-14 shrink-0 touch-none select-none cursor-grab active:cursor-grabbing rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
+    >
+      <circle
+        cx={cx}
+        cy={cy}
+        r={23}
+        fill="var(--vm-bg-panel)"
+        stroke="var(--vm-border)"
+        strokeWidth={1.25}
+      />
+      {[0, 45, 90, 135, 180, 225, 270, 315].map((tick) => {
+        const tr = (tick * Math.PI) / 180;
+        const inner = tick % 90 === 0 ? 19 : 20.5;
+        return (
+          <line
+            key={tick}
+            x1={cx + Math.cos(tr) * inner}
+            y1={cy + Math.sin(tr) * inner}
+            x2={cx + Math.cos(tr) * 23}
+            y2={cy + Math.sin(tr) * 23}
+            stroke="var(--vm-text-muted)"
+            strokeWidth={tick % 90 === 0 ? 1.1 : 0.75}
+            opacity={0.7}
+          />
+        );
+      })}
+      <line x1={cx} y1={cy} x2={hx} y2={hy} stroke="#38BDF8" strokeWidth={1.75} strokeLinecap="round" />
+      <circle cx={cx} cy={cy} r={2.2} fill="var(--vm-text-muted)" />
+      <circle cx={hx} cy={hy} r={4} fill="#0EA5E9" stroke="#FFFFFF" strokeWidth={1.25} />
+    </svg>
+  );
+};
+
+const EffectAngleDistanceControl: React.FC<{
+  wheelLabel: string;
+  angle: number;
+  distance: number;
+  maxDistance?: number;
+  onChangePolar: (angleDeg: number, distance: number) => void;
+}> = ({ wheelLabel, angle, distance, maxDistance = 64, onChangePolar }) => (
+  <div className="flex items-center gap-2.5 pt-0.5">
+    <AngleWheel angle={angle} label={wheelLabel} onChange={(nextAngle) => onChangePolar(nextAngle, distance)} />
+    <div className="flex-1 min-w-0 space-y-1.5">
+      <div className="flex items-center justify-between gap-1.5">
+        <span className="text-[10px] text-[var(--vm-text-muted)]">Angle</span>
+        <div className="flex items-center gap-1">
+          <input
+            type="number"
+            min={0}
+            max={359}
+            aria-label={`${wheelLabel} Degrees`}
+            value={normalizeAngleDeg(angle)}
+            onChange={(e) => onChangePolar(normalizeAngleDeg(Number(e.target.value) || 0), distance)}
+            className="w-12 px-1 py-0.5 rounded-xs bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-right font-mono-tabular text-[10px]"
+          />
+          <span className="text-[10px] text-[var(--vm-text-muted)]">°</span>
+        </div>
+      </div>
+      <div className="space-y-0.5">
+        <div className="flex items-center justify-between text-[10px]">
+          <span className="text-[var(--vm-text-muted)]">Distance</span>
+          <span className="font-mono-tabular text-[var(--vm-text-secondary)]">{Math.round(distance * 10) / 10}px</span>
+        </div>
+        <input
+          type="range"
+          min={0}
+          max={maxDistance}
+          step={1}
+          aria-label={`${wheelLabel} Distance`}
+          value={Math.min(maxDistance, Math.max(0, distance))}
+          onChange={(e) => onChangePolar(angle, Number(e.target.value))}
+          className="w-full accent-sky-500"
+        />
+      </div>
+    </div>
+  </div>
+);
+
 export const AppearancePanel: React.FC<AdvancedPanelProps> = ({
   selectedObjects,
   onUpdateSelected,
@@ -134,6 +305,8 @@ export const AppearancePanel: React.FC<AdvancedPanelProps> = ({
   onChangeDefaultStrokeWidth,
 }) => {
   const [showFx, setShowFx] = useState(false);
+  const [rememberedShadowAngle, setRememberedShadowAngle] = useState(63);
+  const [rememberedGlowAngle, setRememberedGlowAngle] = useState(45);
   const obj = selectedObjects[0];
   const strokeColor = normalizeHex(obj?.stroke.color ?? defaultStrokeColor);
   const strokeWidth = obj ? obj.stroke.width : defaultStrokeWidth;
@@ -255,6 +428,17 @@ export const AppearancePanel: React.FC<AdvancedPanelProps> = ({
           </div>
         </div>
 
+        {obj && (
+          <label className="px-2.5 py-1.5 flex items-center justify-between gap-2 hover:bg-[var(--vm-bg-elevated)]/40 cursor-pointer">
+            <span className="text-[var(--vm-text-secondary)]">Overprint Fill (Print)</span>
+            <input
+              type="checkbox"
+              checked={Boolean(obj.overprintFill)}
+              onChange={(e) => onUpdateSelected({ overprintFill: e.target.checked }, 'Overprint Fill')}
+            />
+          </label>
+        )}
+
         {/* Opacity Row */}
         <div className="px-2.5 py-1.5 flex items-center justify-between gap-2 hover:bg-[var(--vm-bg-elevated)]/40">
           <span className="text-[var(--vm-text-secondary)]">Opacity</span>
@@ -279,98 +463,408 @@ export const AppearancePanel: React.FC<AdvancedPanelProps> = ({
           </div>
         </div>
 
-        {/* FX Expandable Section (Drop Shadow & Gaussian Blur) */}
-        {(showFx || (obj && (obj.effects.dropShadow?.enabled || obj.effects.blur?.enabled))) && obj && (
-          <div className="p-2 space-y-2 bg-[var(--vm-bg-app)]/50">
-            <div className="space-y-1.5">
-              <label className="flex items-center justify-between font-medium">
-                <span>Drop Shadow</span>
-                <input
-                  type="checkbox"
-                  checked={Boolean(obj.effects.dropShadow?.enabled)}
-                  onChange={(e) =>
-                    onUpdateSelected(
-                      (o) => ({
-                        effects: {
-                          ...o.effects,
-                          dropShadow: {
-                            enabled: e.target.checked,
-                            dx: o.effects.dropShadow?.dx ?? 4,
-                            dy: o.effects.dropShadow?.dy ?? 8,
-                            blur: o.effects.dropShadow?.blur ?? 10,
-                            color: o.effects.dropShadow?.color ?? '#000000',
-                            opacity: o.effects.dropShadow?.opacity ?? 0.35,
-                          },
-                        },
-                      }),
-                      'Toggle Drop Shadow'
-                    )
-                  }
+        {/* FX Expandable Section (Drop Shadow, Glow & Gaussian Blur) */}
+        {(showFx || (obj && hasActiveObjectEffects(obj.effects))) && obj && (() => {
+          const shadow = obj.effects.dropShadow ?? { ...DEFAULT_DROP_SHADOW, enabled: false };
+          const shadowPolar = offsetToPolar(shadow.dx, shadow.dy, rememberedShadowAngle);
+          const glow = obj.effects.glow ?? { ...DEFAULT_GLOW, enabled: false };
+          const glowPolar = offsetToPolar(glow.dx ?? 0, glow.dy ?? 0, rememberedGlowAngle);
+
+          const updateShadowPolar = (nextAngle: number, nextDist: number) => {
+            const cleanAngle = normalizeAngleDeg(nextAngle);
+            setRememberedShadowAngle(cleanAngle);
+            const { dx, dy } = polarToOffset(cleanAngle, nextDist);
+            onUpdateSelected(
+              (o) => ({
+                effects: {
+                  ...o.effects,
+                  dropShadow: {
+                    ...(o.effects.dropShadow ?? DEFAULT_DROP_SHADOW),
+                    enabled: true,
+                    dx,
+                    dy,
+                  },
+                },
+              }),
+              'Shadow Angle & Distance'
+            );
+          };
+
+          const updateGlowPolar = (nextAngle: number, nextDist: number) => {
+            const cleanAngle = normalizeAngleDeg(nextAngle);
+            setRememberedGlowAngle(cleanAngle);
+            const { dx, dy } = polarToOffset(cleanAngle, nextDist);
+            onUpdateSelected(
+              (o) => ({
+                effects: {
+                  ...o.effects,
+                  glow: {
+                    ...(o.effects.glow ?? DEFAULT_GLOW),
+                    enabled: true,
+                    dx,
+                    dy,
+                  },
+                },
+              }),
+              'Glow Angle & Distance'
+            );
+          };
+
+          return (
+            <div className="p-2.5 space-y-3 bg-[var(--vm-bg-app)]/50">
+              {/* Drop Shadow Controls */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="flex items-center gap-1.5 font-medium cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(obj.effects.dropShadow?.enabled)}
+                      onChange={(e) =>
+                        onUpdateSelected(
+                          (o) => ({
+                            effects: {
+                              ...o.effects,
+                              dropShadow: {
+                                ...(o.effects.dropShadow ?? DEFAULT_DROP_SHADOW),
+                                enabled: e.target.checked,
+                              },
+                            },
+                          }),
+                          'Toggle Drop Shadow'
+                        )
+                      }
+                    />
+                    <span>Drop Shadow</span>
+                  </label>
+                  <label className="relative w-5 h-4 rounded-[1px] border border-[var(--vm-border)] cursor-pointer overflow-hidden" title="Shadow Color">
+                    <input
+                      type="color"
+                      aria-label="Drop Shadow Color"
+                      value={normalizeHex(shadow.color)}
+                      onChange={(e) =>
+                        onUpdateSelected(
+                          (o) => ({
+                            effects: {
+                              ...o.effects,
+                              dropShadow: {
+                                ...(o.effects.dropShadow ?? DEFAULT_DROP_SHADOW),
+                                enabled: true,
+                                color: e.target.value,
+                              },
+                            },
+                          }),
+                          'Shadow Color'
+                        )
+                      }
+                      className="opacity-0 w-full h-full cursor-pointer"
+                    />
+                    <span className="absolute inset-0 pointer-events-none" style={{ backgroundColor: normalizeHex(shadow.color) }} />
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-4 gap-1">
+                  {SHADOW_EFFECT_PRESETS.map((sp) => (
+                    <button
+                      key={sp.id}
+                      type="button"
+                      onClick={() => {
+                        if (sp.enabled) {
+                          const p = offsetToPolar(sp.dx, sp.dy, rememberedShadowAngle);
+                          setRememberedShadowAngle(p.angleDeg);
+                        }
+                        onUpdateSelected(
+                          (o) => ({
+                            effects: {
+                              ...o.effects,
+                              dropShadow: {
+                                enabled: sp.enabled,
+                                dx: sp.dx,
+                                dy: sp.dy,
+                                blur: sp.blur,
+                                color: o.effects.dropShadow?.color ?? '#000000',
+                                opacity: sp.opacity,
+                              },
+                            },
+                          }),
+                          `Shadow: ${sp.name}`
+                        );
+                      }}
+                      className="px-1 py-0.5 rounded-xs bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] hover:border-sky-500 text-[10px] truncate"
+                    >
+                      {sp.name}
+                    </button>
+                  ))}
+                </div>
+
+                <EffectAngleDistanceControl
+                  wheelLabel="Shadow Angle Wheel"
+                  angle={shadowPolar.angleDeg}
+                  distance={shadowPolar.distance}
+                  maxDistance={64}
+                  onChangePolar={updateShadowPolar}
                 />
-              </label>
-              <div className="grid grid-cols-4 gap-1">
-                {SHADOW_EFFECT_PRESETS.map((sp) => (
-                  <button
-                    key={sp.id}
-                    type="button"
-                    onClick={() =>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="space-y-0.5">
+                    <div className="flex items-center justify-between text-[10px]">
+                      <span className="text-[var(--vm-text-muted)]">Blur</span>
+                      <span className="font-mono-tabular text-[var(--vm-text-secondary)]">{shadow.blur}px</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={48}
+                      aria-label="Shadow Blur"
+                      value={shadow.blur}
+                      onChange={(e) =>
+                        onUpdateSelected(
+                          (o) => ({
+                            effects: {
+                              ...o.effects,
+                              dropShadow: {
+                                ...(o.effects.dropShadow ?? DEFAULT_DROP_SHADOW),
+                                enabled: true,
+                                blur: Number(e.target.value),
+                              },
+                            },
+                          }),
+                          'Shadow Blur'
+                        )
+                      }
+                      className="w-full accent-sky-500"
+                    />
+                  </div>
+                  <div className="space-y-0.5">
+                    <div className="flex items-center justify-between text-[10px]">
+                      <span className="text-[var(--vm-text-muted)]">Opacity</span>
+                      <span className="font-mono-tabular text-[var(--vm-text-secondary)]">{Math.round(shadow.opacity * 100)}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      aria-label="Shadow Opacity"
+                      value={Math.round(shadow.opacity * 100)}
+                      onChange={(e) =>
+                        onUpdateSelected(
+                          (o) => ({
+                            effects: {
+                              ...o.effects,
+                              dropShadow: {
+                                ...(o.effects.dropShadow ?? DEFAULT_DROP_SHADOW),
+                                enabled: true,
+                                opacity: Number(e.target.value) / 100,
+                              },
+                            },
+                          }),
+                          'Shadow Opacity'
+                        )
+                      }
+                      className="w-full accent-sky-500"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Glow Effect Controls */}
+              <div className="space-y-2 pt-2 border-t border-[var(--vm-border-subtle)]">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="flex items-center gap-1.5 font-medium cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(obj.effects.glow?.enabled)}
+                      onChange={(e) =>
+                        onUpdateSelected(
+                          (o) => ({
+                            effects: {
+                              ...o.effects,
+                              glow: {
+                                ...(o.effects.glow ?? DEFAULT_GLOW),
+                                enabled: e.target.checked,
+                              },
+                            },
+                          }),
+                          'Toggle Outer Glow'
+                        )
+                      }
+                    />
+                    <span>Outer Glow</span>
+                  </label>
+                  <label className="relative w-5 h-4 rounded-[1px] border border-[var(--vm-border)] cursor-pointer overflow-hidden" title="Glow Color">
+                    <input
+                      type="color"
+                      aria-label="Glow Color"
+                      value={normalizeHex(glow.color)}
+                      onChange={(e) =>
+                        onUpdateSelected(
+                          (o) => ({
+                            effects: {
+                              ...o.effects,
+                              glow: {
+                                ...(o.effects.glow ?? DEFAULT_GLOW),
+                                enabled: true,
+                                color: e.target.value,
+                              },
+                            },
+                          }),
+                          'Glow Color'
+                        )
+                      }
+                      className="opacity-0 w-full h-full cursor-pointer"
+                    />
+                    <span className="absolute inset-0 pointer-events-none" style={{ backgroundColor: normalizeHex(glow.color) }} />
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-4 gap-1">
+                  {GLOW_EFFECT_PRESETS.map((gp) => (
+                    <button
+                      key={gp.id}
+                      type="button"
+                      onClick={() => {
+                        if (gp.enabled && (gp.dx !== 0 || gp.dy !== 0)) {
+                          const p = offsetToPolar(gp.dx, gp.dy, rememberedGlowAngle);
+                          setRememberedGlowAngle(p.angleDeg);
+                        }
+                        onUpdateSelected(
+                          (o) => ({
+                            effects: {
+                              ...o.effects,
+                              glow: {
+                                enabled: gp.enabled,
+                                dx: gp.dx,
+                                dy: gp.dy,
+                                radius: gp.radius,
+                                color: gp.enabled ? gp.color : (o.effects.glow?.color ?? '#38BDF8'),
+                                opacity: gp.opacity,
+                              },
+                            },
+                          }),
+                          `Glow: ${gp.name}`
+                        );
+                      }}
+                      className="px-1 py-0.5 rounded-xs bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] hover:border-sky-500 text-[10px] truncate"
+                    >
+                      {gp.name}
+                    </button>
+                  ))}
+                </div>
+
+                <EffectAngleDistanceControl
+                  wheelLabel="Glow Angle Wheel"
+                  angle={glowPolar.angleDeg}
+                  distance={glowPolar.distance}
+                  maxDistance={32}
+                  onChangePolar={updateGlowPolar}
+                />
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="space-y-0.5">
+                    <div className="flex items-center justify-between text-[10px]">
+                      <span className="text-[var(--vm-text-muted)]">Glow Size</span>
+                      <span className="font-mono-tabular text-[var(--vm-text-secondary)]">{glow.radius}px</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={1}
+                      max={48}
+                      aria-label="Glow Size"
+                      value={Math.max(1, glow.radius)}
+                      onChange={(e) =>
+                        onUpdateSelected(
+                          (o) => ({
+                            effects: {
+                              ...o.effects,
+                              glow: {
+                                ...(o.effects.glow ?? DEFAULT_GLOW),
+                                enabled: true,
+                                radius: Number(e.target.value),
+                              },
+                            },
+                          }),
+                          'Glow Size'
+                        )
+                      }
+                      className="w-full accent-sky-500"
+                    />
+                  </div>
+                  <div className="space-y-0.5">
+                    <div className="flex items-center justify-between text-[10px]">
+                      <span className="text-[var(--vm-text-muted)]">Intensity</span>
+                      <span className="font-mono-tabular text-[var(--vm-text-secondary)]">{Math.round(glow.opacity * 100)}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      aria-label="Glow Intensity"
+                      value={Math.round(glow.opacity * 100)}
+                      onChange={(e) =>
+                        onUpdateSelected(
+                          (o) => ({
+                            effects: {
+                              ...o.effects,
+                              glow: {
+                                ...(o.effects.glow ?? DEFAULT_GLOW),
+                                enabled: true,
+                                opacity: Number(e.target.value) / 100,
+                              },
+                            },
+                          }),
+                          'Glow Intensity'
+                        )
+                      }
+                      className="w-full accent-sky-500"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Gaussian Blur Controls */}
+              <div className="space-y-1.5 pt-2 border-t border-[var(--vm-border-subtle)]">
+                <label className="flex items-center justify-between font-medium cursor-pointer">
+                  <span>Gaussian Blur</span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(obj.effects.blur?.enabled)}
+                    onChange={(e) =>
                       onUpdateSelected(
                         (o) => ({
                           effects: {
                             ...o.effects,
-                            dropShadow: {
-                              enabled: sp.enabled,
-                              dx: sp.dx,
-                              dy: sp.dy,
-                              blur: sp.blur,
-                              color: o.effects.dropShadow?.color ?? '#000000',
-                              opacity: sp.opacity,
-                            },
+                            blur: { enabled: e.target.checked, radius: o.effects.blur?.radius ?? 4 },
                           },
                         }),
-                        `Shadow: ${sp.name}`
+                        'Toggle Blur'
                       )
                     }
-                    className="px-1 py-0.5 rounded-xs bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] hover:border-sky-500 text-[10px] truncate"
-                  >
-                    {sp.name}
-                  </button>
-                ))}
+                  />
+                </label>
+                {obj.effects.blur?.enabled && (
+                  <div className="space-y-0.5">
+                    <div className="flex items-center justify-between text-[10px]">
+                      <span className="text-[var(--vm-text-muted)]">Radius</span>
+                      <span className="font-mono-tabular text-[var(--vm-text-secondary)]">{obj.effects.blur.radius}px</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={24}
+                      value={obj.effects.blur.radius}
+                      onChange={(e) =>
+                        onUpdateSelected(
+                          (o) => ({ effects: { ...o.effects, blur: { enabled: true, radius: Number(e.target.value) } } }),
+                          'Blur Radius'
+                        )
+                      }
+                      className="w-full accent-sky-500"
+                    />
+                  </div>
+                )}
               </div>
             </div>
-
-            <label className="flex items-center justify-between font-medium pt-1">
-              <span>Gaussian Blur</span>
-              <input
-                type="checkbox"
-                checked={Boolean(obj.effects.blur?.enabled)}
-                onChange={(e) =>
-                  onUpdateSelected(
-                    (o) => ({
-                      effects: {
-                        ...o.effects,
-                        blur: { enabled: e.target.checked, radius: o.effects.blur?.radius ?? 4 },
-                      },
-                    }),
-                    'Toggle Blur'
-                  )
-                }
-              />
-            </label>
-            {obj.effects.blur?.enabled && (
-              <input
-                type="range"
-                min={0}
-                max={24}
-                value={obj.effects.blur.radius}
-                onChange={(e) =>
-                  onUpdateSelected((o) => ({ effects: { ...o.effects, blur: { enabled: true, radius: Number(e.target.value) } } }), 'Blur Radius')
-                }
-                className="w-full accent-sky-500"
-              />
-            )}
-          </div>
-        )}
+          );
+        })()}
       </div>
 
       {/* Bottom Appearance Toolbar Footer (+Stroke, +Fill, fx.) */}
@@ -400,7 +894,7 @@ export const AppearancePanel: React.FC<AdvancedPanelProps> = ({
             type="button"
             disabled={!obj}
             onClick={() => setShowFx((s) => !s)}
-            title="Add / Toggle Effects (Drop Shadow & Blur)"
+            title="Add / Toggle Effects (Drop Shadow, Glow & Blur)"
             className="px-1.5 py-0.5 rounded-xs text-[10px] italic font-serif text-[var(--vm-text-secondary)] hover:text-sky-400 hover:bg-[var(--vm-bg-elevated)] disabled:opacity-40"
           >
             fx.
@@ -420,12 +914,64 @@ export const CharacterParagraphPanel: React.FC<AdvancedPanelProps> = ({
   selectedObjects,
   onUpdateSelected,
   onExpandToPaths,
+  customFontFamilies = [],
+  onRefreshCustomFonts,
 }) => {
+  const [fontMsg, setFontMsg] = useState<string | null>(null);
   const obj = selectedObjects.find((o) => o.type === 'text');
+  const allFontFamilies = useMemo(
+    () => Array.from(new Set([...AVAILABLE_FONTS, ...customFontFamilies])),
+    [customFontFamilies]
+  );
+  const customFonts = getRegisteredCustomFonts();
+
+  const handleUploadFont = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const buf = await file.arrayBuffer();
+      const baseName = file.name.replace(/\.(ttf|otf|woff2?)$/i, '').replace(/[_-]+/g, ' ').trim() || 'Custom Font';
+      const weight = /bold/i.test(file.name) ? 700 : 400;
+      registerCustomFontBuffer(baseName, buf, weight);
+      if (typeof FontFace !== 'undefined' && document.fonts) {
+        try {
+          const face = new FontFace(baseName, buf, { weight: String(weight) });
+          await face.load();
+          document.fonts.add(face);
+        } catch {
+          // Canvas preview fallback uses registered font-family if supported
+        }
+      }
+      const ext = file.name.split('.').pop()?.toLowerCase();
+      const format = ext === 'otf' || ext === 'woff' || ext === 'woff2' ? ext : 'ttf';
+      await saveCustomFont({
+        id: `${baseName.toLowerCase()}::${weight}`,
+        family: baseName,
+        weight,
+        format,
+        dataBase64: arrayBufferToBase64(buf),
+        addedAt: new Date().toISOString(),
+      });
+      onRefreshCustomFonts?.(baseName);
+      if (obj) {
+        onUpdateSelected({ fontFamily: baseName, fontWeight: weight }, `Font: ${baseName}`);
+      }
+      setFontMsg(`Loaded "${baseName}" (${weight})`);
+    } catch {
+      setFontMsg('Could not parse font file.');
+    }
+  };
+
   if (!obj) {
     return (
-      <div className="p-3 text-xs text-[var(--vm-text-muted)]">
-        Select a Text object (or use the Type Tool) to edit English &amp; বাংলা typography.
+      <div className="p-3 text-xs text-[var(--vm-text-muted)] space-y-2.5">
+        <p>Select a Text object (or use the Type Tool) to edit English &amp; বাংলা typography.</p>
+        <label className="block w-full text-center py-1.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500 cursor-pointer text-[var(--vm-text-primary)] font-medium">
+          Upload Custom Font (.ttf/.otf/.woff)
+          <input type="file" accept=".ttf,.otf,.woff,.woff2" className="hidden" onChange={handleUploadFont} />
+        </label>
+        {fontMsg && <div className="text-[11px] text-sky-400">{fontMsg}</div>}
       </div>
     );
   }
@@ -441,18 +987,55 @@ export const CharacterParagraphPanel: React.FC<AdvancedPanelProps> = ({
         placeholder="Type English or বাংলা text..."
       />
 
-      <label className="block space-y-1">
-        <span className="text-[11px] text-[var(--vm-text-muted)]">Font Family (English &amp; বাংলা)</span>
+      <div className="space-y-1">
+        <div className="flex items-center justify-between">
+          <span className="text-[11px] text-[var(--vm-text-muted)]">Font Family (English &amp; বাংলা)</span>
+          <label className="text-[10px] text-sky-400 hover:underline cursor-pointer">
+            + Upload Font
+            <input type="file" accept=".ttf,.otf,.woff,.woff2" className="hidden" onChange={handleUploadFont} />
+          </label>
+        </div>
         <select
           value={obj.fontFamily ?? 'Plus Jakarta Sans'}
           onChange={(e) => onUpdateSelected({ fontFamily: e.target.value }, 'Font Family')}
           className="w-full px-2 py-1.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)]"
         >
-          {AVAILABLE_FONTS.map((f) => (
+          {allFontFamilies.map((f) => (
             <option key={f} value={f}>{f}</option>
           ))}
         </select>
-      </label>
+        {fontMsg && <div className="text-[10px] text-sky-400">{fontMsg}</div>}
+      </div>
+
+      {customFonts.length > 0 && (
+        <div className="space-y-1">
+          <span className="text-[10px] text-[var(--vm-text-muted)]">Custom Uploaded Fonts</span>
+          <div className="space-y-1 max-h-24 overflow-y-auto">
+            {customFonts.map((cf) => (
+              <div key={`${cf.family}-${cf.weight}`} className="flex items-center justify-between px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] text-[10px]">
+                <button
+                  type="button"
+                  onClick={() => onUpdateSelected({ fontFamily: cf.family, fontWeight: cf.weight }, `Font: ${cf.family}`)}
+                  className="truncate text-left hover:text-sky-400"
+                >
+                  {cf.family} ({cf.weight})
+                </button>
+                <button
+                  type="button"
+                  title="Remove Custom Font"
+                  onClick={async () => {
+                    await deleteCustomFont(`${cf.family.toLowerCase()}::${cf.weight}`);
+                    onRefreshCustomFonts?.();
+                  }}
+                  className="text-rose-400 hover:text-rose-300 ml-2"
+                >
+                  <Trash2 className="w-3 h-3" />
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       <div className="grid grid-cols-2 gap-2">
         <label className="space-y-1">
@@ -501,6 +1084,46 @@ export const CharacterParagraphPanel: React.FC<AdvancedPanelProps> = ({
           />
         </label>
       </div>
+
+      {/* Text Box Mode */}
+      {!obj.textOnPathData && (
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] text-[var(--vm-text-muted)]">Text Box</span>
+          <div className="flex rounded bg-[var(--vm-bg-elevated)] p-0.5 border border-[var(--vm-border)]">
+            <button
+              type="button"
+              onClick={() => onUpdateSelected({ textBoxMode: 'point' }, 'Point Text')}
+              className={`px-2 py-0.5 rounded text-[10px] ${(obj.textBoxMode ?? 'point') === 'point' ? 'bg-sky-600 text-white' : 'text-[var(--vm-text-secondary)]'}`}
+            >
+              Point
+            </button>
+            <button
+              type="button"
+              onClick={() => onUpdateSelected({ textBoxMode: 'area' }, 'Area Text Wrap')}
+              className={`px-2 py-0.5 rounded text-[10px] ${obj.textBoxMode === 'area' ? 'bg-sky-600 text-white' : 'text-[var(--vm-text-secondary)]'}`}
+            >
+              Area Wrap
+            </button>
+          </div>
+        </div>
+      )}
+
+      {obj.textOnPathData && (
+        <label className="block space-y-1">
+          <div className="flex items-center justify-between text-[11px]">
+            <span className="text-[var(--vm-text-muted)]">Path Start Offset</span>
+            <span className="font-mono-tabular text-sky-400">{Math.round(obj.textPathStartOffset ?? 5)}%</span>
+          </div>
+          <input
+            type="range"
+            min={0}
+            max={95}
+            value={Math.round(obj.textPathStartOffset ?? 5)}
+            onChange={(e) => onUpdateSelected({ textPathStartOffset: Number(e.target.value) }, 'Text Path Offset')}
+            className="w-full accent-sky-500"
+          />
+        </label>
+      )}
 
       <div className="flex items-center gap-1">
         <button
@@ -678,12 +1301,20 @@ export const HistoryPanel: React.FC<AdvancedPanelProps> = ({ history, historyInd
 export const AssetLibraryPanel: React.FC<AdvancedPanelProps> = ({
   doc,
   activeArtboard,
+  selectedObjects,
   onAddObjects,
   onApplyPalette,
+  onCommitDoc,
+  onCreateSymbol,
+  onInsertSymbol,
+  onSyncSymbol,
+  onUnlinkSymbol,
 }) => {
-  const [tab, setTab] = useState<'shapes' | 'palettes' | 'type'>('shapes');
+  const [tab, setTab] = useState<'shapes' | 'palettes' | 'type' | 'symbols'>('shapes');
   const [catFilter, setCatFilter] = useState<string>('All');
   const categories = ['All', ...Array.from(new Set(SHAPE_LIBRARY.map((s) => s.category)))];
+  const symbolsList = Object.values(doc.symbols ?? {});
+  const selectedSymId = selectedObjects.find((o) => Boolean(o.symbolId))?.symbolId;
 
   const insertShape = (item: (typeof SHAPE_LIBRARY)[number]) => {
     const pd = svgDToPathData(item.d);
@@ -712,13 +1343,13 @@ export const AssetLibraryPanel: React.FC<AdvancedPanelProps> = ({
 
   return (
     <div className="p-2.5 space-y-2.5 text-xs">
-      <div className="grid grid-cols-3 gap-1 p-0.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)]">
-        {(['shapes', 'palettes', 'type'] as const).map((t) => (
+      <div className="grid grid-cols-4 gap-1 p-0.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)]">
+        {(['shapes', 'palettes', 'type', 'symbols'] as const).map((t) => (
           <button
             key={t}
             type="button"
             onClick={() => setTab(t)}
-            className={`py-1 rounded capitalize text-[11px] font-medium ${tab === t ? 'bg-sky-600 text-white' : 'text-[var(--vm-text-secondary)]'}`}
+            className={`py-1 rounded capitalize text-[10px] font-medium ${tab === t ? 'bg-sky-600 text-white' : 'text-[var(--vm-text-secondary)]'}`}
           >
             {t}
           </button>
@@ -817,6 +1448,84 @@ export const AssetLibraryPanel: React.FC<AdvancedPanelProps> = ({
           ))}
         </div>
       )}
+
+      {tab === 'symbols' && (
+        <div className="space-y-2">
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={selectedObjects.length === 0 || !onCreateSymbol}
+              onClick={() => onCreateSymbol?.()}
+              className="flex-1 py-1.5 px-2 rounded bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white font-medium text-[11px]"
+            >
+              + Create Symbol
+            </button>
+            {selectedSymId && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => onSyncSymbol?.(selectedSymId)}
+                  className="py-1.5 px-2 rounded bg-[var(--vm-bg-elevated)] hover:border-sky-500 border border-[var(--vm-border)] text-[11px]"
+                >
+                  Sync
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onUnlinkSymbol?.()}
+                  className="py-1.5 px-2 rounded bg-[var(--vm-bg-elevated)] hover:border-amber-500 border border-[var(--vm-border)] text-[11px]"
+                >
+                  Unlink
+                </button>
+              </>
+            )}
+          </div>
+
+          {symbolsList.length === 0 ? (
+            <div className="p-3 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] text-[11px] text-[var(--vm-text-muted)]">
+              Select an object or group and click Create Symbol to build a linked reusable symbol library.
+            </div>
+          ) : (
+            <div className="space-y-1.5 max-h-64 overflow-y-auto">
+              {symbolsList.map((sym) => (
+                <div
+                  key={sym.id}
+                  className="p-2 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] flex items-center justify-between gap-2"
+                >
+                  <span className="truncate font-medium text-[11px]">{sym.name}</span>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onInsertSymbol?.(sym.id)}
+                      className="px-1.5 py-0.5 rounded bg-sky-600/25 border border-sky-500/40 text-sky-300 text-[10px]"
+                    >
+                      Insert
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onSyncSymbol?.(sym.id)}
+                      className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-[10px]"
+                    >
+                      Sync
+                    </button>
+                    <button
+                      type="button"
+                      title="Delete Symbol Definition"
+                      onClick={() =>
+                        onCommitDoc((d) => {
+                          if (d.symbols) delete d.symbols[sym.id];
+                        }, `Delete Symbol: ${sym.name}`)
+                      }
+                      className="p-0.5 text-rose-400 hover:text-rose-300"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 };
@@ -845,6 +1554,11 @@ export const ExportPanel: React.FC<{
   });
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
+  const [batchFormats, setBatchFormats] = useState<BatchExportFormat[]>(['svg', 'png', 'pdf', 'vmp']);
+  const [bundleZip, setBundleZip] = useState(false);
+  const [batchRunning, setBatchRunning] = useState(false);
+  const [batchProgress, setBatchProgress] = useState<BatchExportProgress | null>(null);
+  const [batchResultMsg, setBatchResultMsg] = useState<string | null>(null);
 
   useEffect(() => {
     setOpts((prev) => ({ ...prev, filename: toSlug(doc.name) }));
@@ -862,6 +1576,15 @@ export const ExportPanel: React.FC<{
     [doc, selectedIds, opts.scope]
   );
 
+  const batchPlan = useMemo(
+    () => buildBatchExportPlan(doc, opts.filename, batchFormats),
+    [doc, opts.filename, batchFormats]
+  );
+
+  const toggleBatchFormat = (fmt: BatchExportFormat) => {
+    setBatchFormats((prev) => (prev.includes(fmt) ? prev.filter((f) => f !== fmt) : [...prev, fmt]));
+  };
+
   const runExport = async () => {
     setExporting(true);
     setExportError(null);
@@ -874,6 +1597,45 @@ export const ExportPanel: React.FC<{
       onStatus?.(msg);
     } finally {
       setExporting(false);
+    }
+  };
+
+  const runBatchExport = async () => {
+    if (batchFormats.length === 0) {
+      setExportError('Select at least one format for batch export.');
+      return;
+    }
+    setBatchRunning(true);
+    setExportError(null);
+    setBatchResultMsg(null);
+    setBatchProgress({ completed: 0, total: batchPlan.length, currentFile: batchPlan[0]?.filename ?? '' });
+    try {
+      const result = await batchExportAllArtboards(
+        doc,
+        selectedIds,
+        {
+          formats: batchFormats,
+          scale: opts.scale,
+          transparentBg: opts.transparentBg,
+          backgroundColor: opts.backgroundColor,
+          quality: opts.quality,
+          filename: opts.filename,
+          printMarks: opts.printMarks,
+          bundleZip,
+        },
+        (prog) => setBatchProgress(prog)
+      );
+      const msg = result.zipFilename
+        ? `Bundled ${result.count} file(s) into ${result.zipFilename}`
+        : `Batch exported ${result.count} file(s) across ${batchFormats.map((f) => f.toUpperCase()).join(', ')}`;
+      setBatchResultMsg(msg);
+      onStatus?.(msg);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Batch export failed.';
+      setExportError(msg);
+      onStatus?.(msg);
+    } finally {
+      setBatchRunning(false);
     }
   };
 
@@ -1045,13 +1807,111 @@ export const ExportPanel: React.FC<{
 
       <button
         type="button"
-        disabled={exporting}
+        disabled={exporting || batchRunning}
         onClick={runExport}
-        className="w-full py-2 rounded bg-sky-600 hover:bg-sky-500 text-white font-medium flex items-center justify-center gap-1.5"
+        className="w-full py-2 rounded bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white font-medium flex items-center justify-center gap-1.5"
       >
         <Download className="w-3.5 h-3.5" />
         <span>{exporting ? 'Exporting...' : `Export ${opts.format.toUpperCase()}`}</span>
       </button>
+
+      {/* Multi-Format Batch Export All Artboards */}
+      <div className="pt-3 border-t border-[var(--vm-border)] space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 font-semibold text-[var(--vm-text-primary)]">
+            <Layers className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+            <span>Batch Export All Artboards</span>
+          </div>
+          <span className="text-[10px] text-[var(--vm-text-muted)] font-mono-tabular whitespace-nowrap">
+            {doc.artboards.length} artboard{doc.artboards.length === 1 ? '' : 's'} · {batchPlan.length} file
+            {batchPlan.length === 1 ? '' : 's'}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-4 gap-1" role="group" aria-label="Batch Export Formats">
+          {(['svg', 'png', 'pdf', 'vmp'] as BatchExportFormat[]).map((fmt) => {
+            const active = batchFormats.includes(fmt);
+            return (
+              <button
+                key={fmt}
+                type="button"
+                aria-pressed={active}
+                onClick={() => toggleBatchFormat(fmt)}
+                className={`px-1.5 py-1.5 rounded border text-[11px] font-medium uppercase flex items-center justify-center gap-1 transition-colors ${
+                  active
+                    ? 'bg-sky-500/20 border-sky-400 text-sky-300'
+                    : 'bg-[var(--vm-bg-elevated)] border-[var(--vm-border)] text-[var(--vm-text-secondary)] hover:border-sky-500'
+                }`}
+              >
+                {active && <Check className="w-3 h-3 shrink-0" />}
+                <span>{fmt}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex items-center justify-between gap-2 text-[10px] text-[var(--vm-text-muted)]">
+          <span>Uses current filename, {opts.scale}x scale, and print marks</span>
+          {batchFormats.length < 4 && (
+            <button
+              type="button"
+              onClick={() => setBatchFormats(['svg', 'png', 'pdf', 'vmp'])}
+              className="text-sky-400 hover:underline whitespace-nowrap"
+            >
+              Select All
+            </button>
+          )}
+        </div>
+
+        {batchProgress && batchRunning && (
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-[10px] text-[var(--vm-text-secondary)] font-mono-tabular">
+              <span className="truncate">{batchProgress.currentFile}</span>
+              <span className="shrink-0 ml-2">
+                {batchProgress.completed}/{batchProgress.total}
+              </span>
+            </div>
+            <div className="w-full h-1.5 rounded-xs bg-[var(--vm-bg-elevated)] overflow-hidden">
+              <div
+                className="h-full bg-sky-500 transition-[width] duration-150"
+                style={{
+                  width: `${batchProgress.total > 0 ? Math.round((batchProgress.completed / batchProgress.total) * 100) : 0}%`,
+                }}
+              />
+            </div>
+          </div>
+        )}
+
+        {batchResultMsg && !batchRunning && (
+          <div className="text-[11px] text-emerald-400 leading-snug">{batchResultMsg}</div>
+        )}
+
+        <label className="flex items-center gap-1.5 text-[11px] text-[var(--vm-text-secondary)] cursor-pointer">
+          <input
+            type="checkbox"
+            checked={bundleZip}
+            onChange={(e) => setBundleZip(e.target.checked)}
+          />
+          <span>Bundle all files into single ZIP (.zip)</span>
+        </label>
+
+        <button
+          type="button"
+          disabled={exporting || batchRunning || batchFormats.length === 0}
+          onClick={runBatchExport}
+          aria-label="Batch Export All Artboards"
+          className="w-full py-2 rounded bg-[var(--vm-bg-elevated)] hover:bg-sky-600 border border-sky-500/60 hover:border-sky-500 hover:text-white disabled:opacity-45 font-medium flex items-center justify-center gap-1.5 transition-colors"
+        >
+          <Download className="w-3.5 h-3.5" />
+          <span>
+            {batchRunning
+              ? `Batch Exporting (${batchProgress?.completed ?? 0}/${batchPlan.length})...`
+              : bundleZip
+                ? `Export ZIP (${batchPlan.length} File${batchPlan.length === 1 ? '' : 's'})`
+                : `Batch Export (${batchPlan.length} File${batchPlan.length === 1 ? '' : 's'})`}
+          </span>
+        </button>
+      </div>
     </div>
   );
 };

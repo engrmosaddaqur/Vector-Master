@@ -1,5 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowLeftRight, ChevronsLeft, ChevronsRight, MoreHorizontal } from 'lucide-react';
+import {
+  ArrowLeftRight,
+  ChevronsLeft,
+  ChevronsRight,
+  MoreHorizontal,
+  PanelLeftClose,
+  PanelLeftOpen,
+} from 'lucide-react';
 import { DrawMode } from '../app/useVectorEditor';
 import { normalizeHex } from '../engine/colorEngine';
 import { ToolId, WorkspaceMode } from '../engine/types';
@@ -25,6 +32,8 @@ interface ToolsSidebarProps {
   onApplyQuickGradient?: () => void;
   drawMode?: DrawMode;
   onChangeDrawMode?: (mode: DrawMode) => void;
+  collapsed?: boolean;
+  onToggleCollapse?: () => void;
 }
 
 export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
@@ -46,9 +55,17 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
   onApplyQuickGradient,
   drawMode = 'normal',
   onChangeDrawMode,
+  collapsed: controlledCollapsed,
+  onToggleCollapse,
 }) => {
   // Default to classic 2-column Illustrator toolbar layout matching the reference layout
   const [twoCol, setTwoCol] = useState(true);
+  const [localCollapsed, setLocalCollapsed] = useState(false);
+  const collapsed = controlledCollapsed ?? localCollapsed;
+  const toggleCollapsed = () => {
+    if (onToggleCollapse) onToggleCollapse();
+    else setLocalCollapsed((v) => !v);
+  };
   const [localTarget, setLocalTarget] = useState<'fill' | 'stroke'>('fill');
   const activeSwatchTarget = controlledTarget ?? localTarget;
   const setActiveSwatchTarget = (t: 'fill' | 'stroke') => {
@@ -118,29 +135,92 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
   return (
     <aside
       ref={sidebarRef}
-      className={`relative z-30 shrink-0 h-full bg-[var(--vm-bg-panel)] border-r border-[var(--vm-border)] flex flex-col items-center justify-between select-none transition-[width] duration-150 ${
-        twoCol ? 'w-[68px]' : 'w-[42px]'
+      className={`relative z-30 shrink-0 h-full bg-[var(--vm-bg-panel)] border-r border-[var(--vm-border)] flex flex-col items-center justify-between select-none overflow-hidden vm-dock-panel ${
+        collapsed ? 'w-7' : twoCol ? 'w-[68px]' : 'w-[42px]'
       }`}
     >
-      {/* Top Grip & 1-Col / 2-Col Toggle Bar */}
-      <div className="w-full h-5 border-b border-[var(--vm-border)] bg-[var(--vm-bg-app)] flex items-center justify-between px-1.5 shrink-0">
-        <button
-          type="button"
-          onClick={() => setTwoCol((v) => !v)}
-          title={twoCol ? 'Collapse to Single-Column Toolbar' : 'Expand to Double-Column Toolbar'}
-          className="text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)] flex items-center"
-        >
-          {twoCol ? <ChevronsLeft className="w-3 h-3" /> : <ChevronsRight className="w-3 h-3" />}
-        </button>
-        {twoCol && (
-          <div className="flex items-center gap-[2px] opacity-40" aria-hidden="true">
-            <span className="w-0.5 h-2.5 bg-current rounded-full" />
-            <span className="w-0.5 h-2.5 bg-current rounded-full" />
-            <span className="w-0.5 h-2.5 bg-current rounded-full" />
-          </div>
+      {/* Top Grip, 1-Col / 2-Col Toggle & Dock Collapse/Expand Button */}
+      <div className="w-full h-5 border-b border-[var(--vm-border)] bg-[var(--vm-bg-app)] flex items-center justify-between px-1 shrink-0">
+        {collapsed ? (
+          <button
+            type="button"
+            onClick={toggleCollapsed}
+            title="Expand Tools Dock"
+            aria-label="Expand Tools Dock"
+            className="w-full h-4 rounded-xs flex items-center justify-center text-[var(--vm-text-secondary)] hover:text-[var(--vm-accent)] hover:bg-[var(--vm-bg-elevated)] transition-colors"
+          >
+            <PanelLeftOpen className="w-3.5 h-3.5" />
+          </button>
+        ) : (
+          <>
+            <button
+              type="button"
+              onClick={() => setTwoCol((v) => !v)}
+              title={twoCol ? 'Switch to Single-Column Tools' : 'Switch to Double-Column Tools'}
+              className="p-0.5 rounded-xs text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)] flex items-center"
+            >
+              {twoCol ? <ChevronsLeft className="w-3 h-3" /> : <ChevronsRight className="w-3 h-3" />}
+            </button>
+            {twoCol && (
+              <div className="flex items-center gap-[2px] opacity-35" aria-hidden="true">
+                <span className="w-0.5 h-2.5 bg-current rounded-full" />
+                <span className="w-0.5 h-2.5 bg-current rounded-full" />
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={toggleCollapsed}
+              title="Collapse Tools Dock"
+              aria-label="Collapse Tools Dock"
+              className="p-0.5 rounded-xs text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)] flex items-center transition-colors"
+            >
+              <PanelLeftClose className="w-3 h-3" />
+            </button>
+          </>
         )}
       </div>
 
+      {/* Sliding Dock Body Container */}
+      <div className="relative flex-1 w-full overflow-hidden">
+        {/* Collapsed Mini Indicator Strip (slides in from left when collapsed) */}
+        <div
+          aria-hidden={!collapsed}
+          className={`absolute inset-0 flex flex-col items-center justify-between py-1.5 vm-spring-drawer ${
+            collapsed ? 'translate-x-0 scale-100 opacity-100' : '-translate-x-5 scale-95 opacity-0 pointer-events-none'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={toggleCollapsed}
+            title={`Active Tool: ${activeTool} — Click to Expand Tools Dock`}
+            className="w-5 h-5 rounded-xs flex items-center justify-center bg-[var(--vm-bg-app)] text-[var(--vm-accent)] border border-[var(--vm-border-subtle)]"
+          >
+            {TOOL_ICONS[activeTool]}
+          </button>
+          <button
+            type="button"
+            onClick={toggleCollapsed}
+            title="Expand Tools Dock"
+            className="flex flex-col items-center gap-1 pb-1"
+          >
+            <span
+              className="w-3.5 h-3.5 rounded-[1px] border border-[var(--vm-border)]"
+              style={{ backgroundColor: fillNone ? '#ffffff' : safeFill }}
+            />
+            <span
+              className="w-3.5 h-3.5 rounded-[1px] border-2 bg-[var(--vm-bg-panel)]"
+              style={{ borderColor: strokeNone ? '#94A3B8' : safeStroke }}
+            />
+          </button>
+        </div>
+
+        {/* Expanded Full Toolbar Drawer (slides cleanly out/in horizontally) */}
+        <div
+          aria-hidden={collapsed}
+          className={`h-full flex flex-col items-center justify-between vm-spring-drawer ${
+            twoCol ? 'w-[68px]' : 'w-[42px]'
+          } ${collapsed ? '-translate-x-6 scale-95 opacity-0 pointer-events-none' : 'translate-x-0 scale-100 opacity-100'}`}
+        >
       {/* 14-Row x 2-Column Tool Grid */}
       <div
         className={`flex-1 w-full overflow-y-auto py-1 px-1 ${
@@ -196,7 +276,7 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
 
               {isFlyoutOpen && openFlyout && (
                 <div
-                  className="fixed z-50 w-60 p-1.5 rounded-lg bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] shadow-2xl"
+                  className="fixed z-50 w-60 p-1.5 rounded-lg bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] shadow-2xl vm-menu-pop"
                   style={{ top: openFlyout.top, left: flyoutLeft }}
                 >
                   <div className="px-2 py-1 text-[10px] font-semibold text-[var(--vm-text-muted)] uppercase tracking-wider border-b border-[var(--vm-border-subtle)] mb-1">
@@ -386,7 +466,7 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
 
         {showAllToolsDrawer && (
           <div
-            className="fixed bottom-8 z-50 w-72 max-h-[70vh] overflow-y-auto p-2 rounded-lg bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] shadow-2xl"
+            className="fixed bottom-8 z-50 w-72 max-h-[70vh] overflow-y-auto p-2 rounded-lg bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] shadow-2xl vm-menu-pop"
             style={{ left: flyoutLeft }}
           >
             <div className="flex items-center justify-between pb-1.5 mb-2 border-b border-[var(--vm-border-subtle)]">
@@ -428,6 +508,8 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
             </div>
           </div>
         )}
+      </div>
+        </div>
       </div>
     </aside>
   );

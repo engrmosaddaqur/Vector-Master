@@ -981,3 +981,368 @@ export function buildVariableWidthOutlinePathData(
   };
 }
 
+function perpendicularDistance(pt: Point2D, a: Point2D, b: Point2D): number {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq < 1e-8) return Math.hypot(pt.x - a.x, pt.y - a.y);
+  const cross = Math.abs(dy * pt.x - dx * pt.y + b.x * a.y - b.y * a.x);
+  return cross / Math.sqrt(lenSq);
+}
+
+function rdpFilter(points: AnchorPoint[], tolerance: number): AnchorPoint[] {
+  if (points.length <= 2) return points;
+  let maxDist = 0;
+  let index = 0;
+  const first = points[0];
+  const last = points[points.length - 1];
+  for (let i = 1; i < points.length - 1; i++) {
+    const d = perpendicularDistance(points[i], first, last);
+    if (d > maxDist) {
+      maxDist = d;
+      index = i;
+    }
+  }
+  if (maxDist > tolerance) {
+    const left = rdpFilter(points.slice(0, index + 1), tolerance);
+    const right = rdpFilter(points.slice(index), tolerance);
+    return [...left.slice(0, -1), ...right];
+  }
+  return [first, last];
+}
+
+export function simplifyPathData(pathData: PathData, tolerance = 2.5): PathData {
+  const tol = Math.max(0.25, tolerance);
+  if (pathData.points.length <= 3) return structuredClone(pathData);
+
+  const sampled = samplePathToPolyline(pathData, 6);
+  if (sampled.length <= 3) return structuredClone(pathData);
+  const asAnchors: AnchorPoint[] = sampled.map((p) => ({
+    id: nextId(),
+    x: p.x,
+    y: p.y,
+    pointType: 'smooth',
+  }));
+
+  let simplified = rdpFilter(asAnchors, tol);
+  if (pathData.closed && simplified.length >= 3) {
+    // Drop duplicated closing point if very close to start
+    const first = simplified[0];
+    const last = simplified[simplified.length - 1];
+    if (Math.hypot(first.x - last.x, first.y - last.y) < tol * 1.2 && simplified.length > 3) {
+      simplified = simplified.slice(0, -1);
+    }
+  }
+  if (simplified.length < 2) {
+    simplified = asAnchors.slice(0, Math.min(2, asAnchors.length));
+  }
+
+  const out: PathData = { closed: pathData.closed, points: simplified };
+  const smoothedPoints = out.points.map((pt, idx) => {
+    const handles = computeSmoothHandlesForAnchor(out, idx, 0.25);
+    return {
+      ...pt,
+      x: Number(pt.x.toFixed(2)),
+      y: Number(pt.y.toFixed(2)),
+      inHandle: handles.inHandle,
+      outHandle: handles.outHandle,
+      pointType: 'smooth' as const,
+    };
+  });
+  return { closed: pathData.closed, points: smoothedPoints };
+}
+
+function dedupePolyline(pts: Point2D[], eps = 0.05): Point2D[] {
+  const out: Point2D[] = [];
+  for (const p of pts) {
+    const prev = out[out.length - 1];
+    if (!prev || Math.hypot(p.x - prev.x, p.y - prev.y) > eps) {
+      out.push(p);
+    }
+  }
+  if (out.length > 2 && Math.hypot(out[0].x - out[out.length - 1].x, out[0].y - out[out.length - 1].y) <= eps) {
+    out.pop();
+  }
+  return out;
+}
+
+function computeSignedPolygonArea(pts: Point2D[]): number {
+  let area = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % pts.length];
+    area += a.x * b.y - b.x * a.y;
+  }
+  return area / 2;
+}
+
+export function offsetPathData(pathData: PathData, offsetPx: number): PathData {
+  if (Math.abs(offsetPx) < 0.05 || pathData.points.length < 2) {
+    return structuredClone(pathData);
+  }
+  const rawPoly = dedupePolyline(samplePathToPolyline(pathData, 10));
+  if (rawPoly.length < 2) return structuredClone(pathData);
+
+  const isClosed = pathData.closed && rawPoly.length >= 3;
+  // In SVG Y-down, positive signed area = clockwise outer loop -> outward edge normal is (dy, -dx).
+  const area = isClosed ? computeSignedPolygonArea(rawPoly) : 1;
+  const sign = area >= 0 ? 1 : -1;
+
+  const edgeNormals: Point2D[] = [];
+  const segCount = isClosed ? rawPoly.length : rawPoly.length - 1;
+  for (let i = 0; i < segCount; i++) {
+    const p0 = rawPoly[i];
+    const p1 = rawPoly[(i + 1) % rawPoly.length];
+    const dx = p1.x - p0.x;
+    const dy = p1.y - p0.y;
+    const len = Math.hypot(dx, dy) || 1;
+    edgeNormals.push({ x: (sign * dy) / len, y: (-sign * dx) / len });
+  }
+
+  const miterLimit = Math.max(4, Math.abs(offsetPx) * 2.5);
+  const resultPts: Point2D[] = [];
+
+  for (let i = 0; i < rawPoly.length; i++) {
+    const curr = rawPoly[i];
+    if (!isClosed && (i === 0 || i === rawPoly.length - 1)) {
+      const n = i === 0 ? edgeNormals[0] : edgeNormals[edgeNormals.length - 1];
+      resultPts.push({ x: curr.x + n.x * offsetPx, y: curr.y + n.y * offsetPx });
+      continue;
+    }
+
+    const nPrev = edgeNormals[(i - 1 + segCount) % segCount];
+    const nCurr = edgeNormals[i % segCount];
+    let bx = nPrev.x + nCurr.x;
+    let by = nPrev.y + nCurr.y;
+    const bLen = Math.hypot(bx, by);
+    if (bLen < 1e-4) {
+      resultPts.push({ x: curr.x + nCurr.x * offsetPx, y: curr.y + nCurr.y * offsetPx });
+      continue;
+    }
+    bx /= bLen;
+    by /= bLen;
+    const cosHalf = Math.max(0.25, bx * nCurr.x + by * nCurr.y);
+    const miterDist = Math.max(-miterLimit, Math.min(miterLimit, offsetPx / cosHalf));
+    resultPts.push({ x: curr.x + bx * miterDist, y: curr.y + by * miterDist });
+  }
+
+  return {
+    closed: pathData.closed,
+    points: resultPts.map((p) => ({
+      id: nextId(),
+      x: Number(p.x.toFixed(2)),
+      y: Number(p.y.toFixed(2)),
+      pointType: 'corner',
+    })),
+  };
+}
+
+function buildDashedSegments(pts: Point2D[], closed: boolean, dashArray: number[]): Point2D[][] {
+  const pattern = dashArray.filter((d) => d > 0);
+  if (pattern.length === 0 || pts.length < 2) return [pts];
+  const fullPts = closed ? [...pts, pts[0]] : pts;
+  const segments: Point2D[][] = [];
+
+  let patIdx = 0;
+  let patRemaining = pattern[0];
+  let drawing = true;
+  let activeSeg: Point2D[] = [fullPts[0]];
+
+  for (let i = 0; i < fullPts.length - 1; i++) {
+    let ax = fullPts[i].x;
+    let ay = fullPts[i].y;
+    const bx = fullPts[i + 1].x;
+    const by = fullPts[i + 1].y;
+    let segLen = Math.hypot(bx - ax, by - ay);
+    if (segLen < 1e-5) continue;
+    const ux = (bx - ax) / segLen;
+    const uy = (by - ay) / segLen;
+
+    while (segLen > 1e-5) {
+      const step = Math.min(segLen, patRemaining);
+      ax += ux * step;
+      ay += uy * step;
+      segLen -= step;
+      patRemaining -= step;
+      if (drawing) {
+        activeSeg.push({ x: ax, y: ay });
+      }
+      if (patRemaining <= 1e-5) {
+        if (drawing && activeSeg.length >= 2) {
+          segments.push(activeSeg);
+        }
+        patIdx = (patIdx + 1) % pattern.length;
+        patRemaining = pattern[patIdx];
+        drawing = patIdx % 2 === 0;
+        activeSeg = drawing ? [{ x: ax, y: ay }] : [];
+      }
+    }
+  }
+  if (drawing && activeSeg.length >= 2) {
+    segments.push(activeSeg);
+  }
+  return segments;
+}
+
+export function outlineObjectStroke(obj: VectorObject): PathData[] {
+  const strokeWidth = Math.max(0.5, obj.stroke.width || 1);
+  const pd = shapeToPathData(obj);
+
+  if (obj.stroke.widthProfile && obj.stroke.widthProfile.length >= 2) {
+    const varOut = buildVariableWidthOutlinePathData(pd, strokeWidth, obj.stroke.widthProfile);
+    return varOut ? [varOut] : [];
+  }
+
+  if (obj.stroke.dashArray && obj.stroke.dashArray.length > 0) {
+    const poly = samplePathToPolyline(pd, 10);
+    const segs = buildDashedSegments(poly, pd.closed, obj.stroke.dashArray);
+    const outlines: PathData[] = [];
+    const profile = [
+      { t: 0, scale: 1 },
+      { t: 1, scale: 1 },
+    ];
+    for (const seg of segs) {
+      const segPd: PathData = {
+        closed: false,
+        points: seg.map((p) => ({ id: nextId(), x: p.x, y: p.y, pointType: 'corner' })),
+      };
+      const ribbon = buildVariableWidthOutlinePathData(segPd, strokeWidth, profile);
+      if (ribbon) outlines.push(ribbon);
+    }
+    return outlines;
+  }
+
+  if (pd.closed) {
+    const outer = offsetPathData(pd, strokeWidth / 2);
+    const inner = offsetPathData(pd, -strokeWidth / 2);
+    return [outer, { closed: true, points: [...inner.points].reverse() }];
+  }
+
+  const ribbon = buildVariableWidthOutlinePathData(pd, strokeWidth, [
+    { t: 0, scale: 1 },
+    { t: 1, scale: 1 },
+  ]);
+  return ribbon ? [ribbon] : [];
+}
+
+function parseHexColorRgb(hex: string): [number, number, number] {
+  const clean = hex.replace('#', '');
+  const norm =
+    clean.length === 3
+      ? clean
+          .split('')
+          .map((c) => `${c}${c}`)
+          .join('')
+      : clean.padEnd(6, '0').slice(0, 6);
+  const num = parseInt(norm, 16);
+  if (!Number.isFinite(num)) return [56, 189, 248];
+  return [(num >> 16) & 255, (num >> 8) & 255, num & 255];
+}
+
+function lerpHexColor(a: string, b: string, t: number): string {
+  const [r1, g1, b1] = parseHexColorRgb(a);
+  const [r2, g2, b2] = parseHexColorRgb(b);
+  const toHex = (n: number) => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, '0');
+  return `#${toHex(r1 + (r2 - r1) * t)}${toHex(g1 + (g2 - g1) * t)}${toHex(b1 + (b2 - b1) * t)}`.toUpperCase();
+}
+
+function resamplePolylineUniform(pts: Point2D[], count: number): Point2D[] {
+  if (pts.length === 0) return [];
+  if (pts.length === 1) return Array.from({ length: count }, () => ({ ...pts[0] }));
+  const dists: number[] = [0];
+  let total = 0;
+  for (let i = 1; i < pts.length; i++) {
+    total += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+    dists.push(total);
+  }
+  if (total < 1e-4) return Array.from({ length: count }, () => ({ ...pts[0] }));
+  const out: Point2D[] = [];
+  for (let k = 0; k < count; k++) {
+    const target = (k / Math.max(1, count - 1)) * total;
+    let segIdx = 0;
+    while (segIdx < dists.length - 2 && dists[segIdx + 1] < target) {
+      segIdx += 1;
+    }
+    const segStart = dists[segIdx];
+    const segEnd = dists[segIdx + 1];
+    const span = Math.max(1e-5, segEnd - segStart);
+    const u = Math.max(0, Math.min(1, (target - segStart) / span));
+    out.push({
+      x: pts[segIdx].x + (pts[segIdx + 1].x - pts[segIdx].x) * u,
+      y: pts[segIdx].y + (pts[segIdx + 1].y - pts[segIdx].y) * u,
+    });
+  }
+  return out;
+}
+
+export function generateBlendObjects(
+  objA: VectorObject,
+  objB: VectorObject,
+  steps: number,
+  layerId: string
+): VectorObject[] {
+  const clampedSteps = Math.max(1, Math.min(48, Math.round(steps)));
+  const pdA = shapeToPathData(objA);
+  const pdB = shapeToPathData(objB);
+  const polyA = samplePathToPolyline(pdA, 8).map((p) => ({ x: objA.x + p.x, y: objA.y + p.y }));
+  const polyB = samplePathToPolyline(pdB, 8).map((p) => ({ x: objB.x + p.x, y: objB.y + p.y }));
+  const sampleCount = Math.max(16, polyA.length, polyB.length);
+  const resampledA = resamplePolylineUniform(polyA, sampleCount);
+  const resampledB = resamplePolylineUniform(polyB, sampleCount);
+  const closed = pdA.closed && pdB.closed;
+
+  const results: VectorObject[] = [];
+  for (let s = 1; s <= clampedSteps; s++) {
+    const t = s / (clampedSteps + 1);
+    const morphedPts: AnchorPoint[] = resampledA.map((pa, idx) => {
+      const pb = resampledB[idx] ?? pa;
+      return {
+        id: nextId(),
+        x: pa.x + (pb.x - pa.x) * t,
+        y: pa.y + (pb.y - pa.y) * t,
+        pointType: 'corner',
+      };
+    });
+    const norm = normalizePathToOrigin({ closed, points: morphedPts });
+    const fillCol = lerpHexColor(objA.fill.color || '#38BDF8', objB.fill.color || '#A855F7', t);
+    const strokeCol = lerpHexColor(objA.stroke.color || '#0F172A', objB.stroke.color || '#0F172A', t);
+    const fillNone = objA.fill.type === 'none' && objB.fill.type === 'none';
+    const strokeNone = objA.stroke.type === 'none' && objB.stroke.type === 'none';
+
+    results.push({
+      id: nextId('blend'),
+      name: `Blend Step ${s}/${clampedSteps}`,
+      type: 'path',
+      layerId,
+      parentId: null,
+      x: Number(norm.offsetX.toFixed(2)),
+      y: Number(norm.offsetY.toFixed(2)),
+      width: Number(norm.width.toFixed(2)),
+      height: Number(norm.height.toFixed(2)),
+      rotation: Number(((objA.rotation || 0) + ((objB.rotation || 0) - (objA.rotation || 0)) * t).toFixed(1)),
+      scaleX: 1,
+      scaleY: 1,
+      skewX: 0,
+      skewY: 0,
+      fill: { type: fillNone ? 'none' : 'solid', color: fillCol },
+      stroke: {
+        ...structuredClone(objA.stroke),
+        type: strokeNone ? 'none' : 'solid',
+        color: strokeCol,
+        width: Number(((objA.stroke.width || 0) + ((objB.stroke.width || 0) - (objA.stroke.width || 0)) * t).toFixed(2)),
+      },
+      opacity: Number((objA.opacity + (objB.opacity - objA.opacity) * t).toFixed(2)),
+      blendMode: objA.blendMode,
+      effects: {},
+      visible: true,
+      locked: false,
+      pathData: norm.normalized,
+      blendGroup: {
+        steps: clampedSteps,
+        sourceAId: objA.id,
+        sourceBId: objB.id,
+      },
+    });
+  }
+  return results;
+}

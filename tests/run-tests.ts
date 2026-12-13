@@ -22,7 +22,13 @@ import {
   pxToUnit,
   unitToPx,
 } from '../src/engine/documentFactory';
-import { convertTextObjectToGlyphOutlines } from '../src/engine/fontOutlineEngine';
+import { hasActiveObjectEffects, offsetToPolar, polarToOffset } from '../src/engine/effectsEngine';
+import {
+  convertTextObjectToGlyphOutlines,
+  getRegisteredCustomFonts,
+  registerCustomFontBuffer,
+  wrapTextLines,
+} from '../src/engine/fontOutlineEngine';
 import { traceBitmapToVectorPaths } from '../src/engine/imageTraceEngine';
 import {
   WIDTH_PROFILE_PRESETS,
@@ -34,12 +40,17 @@ import {
   computeAnchorCornerInfo,
   deleteAnchorAt,
   findClosestSegmentOnPath,
+  generateBlendObjects,
+  offsetPathData,
+  outlineObjectStroke,
   pathDataToSvgD,
   shapeToPathData,
+  simplifyPathData,
   splitPathAtSegment,
   svgDToPathData,
   toggleAnchorPointType,
 } from '../src/engine/pathEngine';
+import { resolveShortcutMatch } from '../src/engine/shortcutRegistry';
 import {
   buildPerspectiveGridGeometry,
   buildPerspectiveQuadFromDrag,
@@ -64,6 +75,7 @@ import {
 import { buildSpatialIndexFromBounds } from '../src/engine/spatialIndex';
 import { ViewSettings } from '../src/engine/types';
 import {
+  buildBatchExportPlan,
   buildNativePdfBytes,
   canExportNativePdfVectors,
   renderDocumentThumbnailSvg,
@@ -898,6 +910,13 @@ test('Interactive Guide Lines, Resize Smart Guides & Ruler Units (px/mm/in) + CI
   assert.ok(wfText.includes('softprops/action-gh-release@v3'), 'Must use non-deprecated action-gh-release@v3');
   assert.ok(wfText.includes('packages: |\n'), 'Android SDK packages must use multiline YAML block');
   assert.ok(wfText.includes('--win nsis portable --x64'), 'Windows build must explicitly build NSIS and Portable x64');
+  assert.ok(wfText.includes('--projectDir .win-stage'), 'Windows build must stage clean package dir to bypass bun.lock collector failure');
+  assert.ok(wfText.includes('"-xr!darwin*"'), 'Windows winCodeSign extraction must exclude darwin symlinks');
+  assert.ok(wfText.includes('sdkmanager" --licenses'), 'Android build must accept SDK licenses cleanly');
+
+  const cfgAndroidPath = path.resolve(process.cwd(), 'scripts/configure-android.mjs');
+  const cfgAndroidText = fs.readFileSync(cfgAndroidPath, 'utf8');
+  assert.ok(cfgAndroidText.includes('ic_launcher_background'), 'Android config script must deduplicate ic_launcher_background');
 
   const ebPath = path.resolve(process.cwd(), 'electron-builder.yml');
   assert.ok(fs.existsSync(ebPath), 'electron-builder.yml must exist');
@@ -905,15 +924,206 @@ test('Interactive Guide Lines, Resize Smart Guides & Ruler Units (px/mm/in) + CI
   assert.ok(ebText.includes('signExecutable: false'), 'signExecutable: false avoids winCodeSign symlink failure on Windows CI');
 });
 
-test('Studio Wiring Regression Checks: Style Presets, Shortcuts Modal, Panel Focus & Tool Definitions', () => {
+test('Studio Wiring Regression Checks: Style Presets, Shortcuts Modal, Panel Focus, Docking & Menu Controls', () => {
   const appText = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
   assert.ok(!appText.includes('dropShadow: {\n                      enabled: true'), 'Drop shadow preset must nest inside effects.dropShadow');
   assert.ok(appText.includes('effects: {'), 'Style preset must update effects.dropShadow');
   assert.ok(appText.includes('editor.focusPanel('), 'Panel opens from menus/shortcuts must use focusPanel');
+  assert.ok(appText.includes('panelDockSide'), 'App must support left/right panel docking');
+  assert.ok(appText.includes('ribbonCollapsed'), 'App must support collapsible editing ribbon');
+
+  const dockText = fs.readFileSync(path.resolve(process.cwd(), 'src/panels/RightDockPanels.tsx'), 'utf8');
+  assert.ok(dockText.includes('onToggleCollapse'), 'Panel dock must support collapse/expand toggle');
+  assert.ok(dockText.includes('onChangeDockSide'), 'Panel dock must support left/right docking');
+  assert.ok(dockText.includes('onToggleFloating'), 'Panel dock must support floating inspector window');
+  assert.ok(dockText.includes('vm-dock-panel') && dockText.includes('transition-[flex-grow'), 'Panel dock must animate width, slide, and accordion collapse/expand transitions');
+
+  const toolsText = fs.readFileSync(path.resolve(process.cwd(), 'src/components/ToolsSidebar.tsx'), 'utf8');
+  assert.ok(toolsText.includes('PanelLeftClose') && toolsText.includes('PanelLeftOpen'), 'Tools dock must provide collapse and expand icons');
+  assert.ok(toolsText.includes('vm-dock-panel'), 'Tools dock must animate collapse/expand width transition via vm-dock-panel');
+
+  const menuText = fs.readFileSync(path.resolve(process.cwd(), 'src/components/TitleMenuBar.tsx'), 'utf8');
+  assert.ok(menuText.includes('obj:flip-h') && menuText.includes('pathfinder:unite'), 'Menu bar must include transform and pathfinder editing controls');
+  assert.ok(menuText.includes('dock:toggle-panels') && menuText.includes('dock:toggle-tools'), 'Window menu must expose dock collapse/expand actions');
+  assert.ok(menuText.includes('grid-rows-[0fr]') && menuText.includes('grid-rows-[1fr]'), 'Menu bar contextual ribbon must animate collapse/expand');
+  assert.ok(menuText.includes('aria-label="Quick Stroke Weight"') && menuText.includes('0.5pt') && menuText.includes('16pt'), 'Menu bar must include quick stroke weight preset dropdown');
+
+  const corePanelsText = fs.readFileSync(path.resolve(process.cwd(), 'src/panels/CoreDesignPanels.tsx'), 'utf8');
+  assert.ok(corePanelsText.includes('aria-label="Quick Stroke Weight"') && corePanelsText.includes('0.5pt') && corePanelsText.includes('16pt'), 'Properties panel must include quick stroke weight preset dropdown');
 
   const modalsText = fs.readFileSync(path.resolve(process.cwd(), 'src/components/StudioModals.tsx'), 'utf8');
+  const regText = fs.readFileSync(path.resolve(process.cwd(), 'src/engine/shortcutRegistry.ts'), 'utf8');
   assert.ok(!modalsText.includes("['Shift+D', 'Measure & Dimension Tool']"), 'Shift+D shortcut label must match Cycle Draw Mode');
-  assert.ok(modalsText.includes("['Shift+D', 'Cycle Draw Mode']"), 'Shortcuts modal must list Shift+D as Cycle Draw Mode');
+  assert.ok(modalsText.includes('SHORTCUT_DEFINITIONS') && regText.includes("label: 'Cycle Draw Mode', defaultKey: 'Shift+D'"), 'Shortcuts modal must read Cycle Draw Mode from shortcutRegistry');
+});
+
+test('Effects Angle Wheel Polar Math, Glow SVG Filters & Multi-Format Batch Export Plan', () => {
+  // Polar angle/distance <-> Cartesian dx/dy round-trip
+  assert.deepEqual(polarToOffset(0, 12), { dx: 12, dy: 0 });
+  assert.deepEqual(polarToOffset(90, 10), { dx: 0, dy: 10 });
+  assert.deepEqual(polarToOffset(180, 8), { dx: -8, dy: 0 });
+  assert.deepEqual(polarToOffset(270, 6), { dx: 0, dy: -6 });
+  const diag = polarToOffset(45, 10);
+  assert.ok(Math.abs(diag.dx - 7.1) < 0.05 && Math.abs(diag.dy - 7.1) < 0.05);
+  assert.deepEqual(offsetToPolar(diag.dx, diag.dy), { angleDeg: 45, distance: 10 });
+  assert.deepEqual(offsetToPolar(0, 0, 135), { angleDeg: 135, distance: 0 });
+
+  // Glow + DropShadow SVG filter generation & PDF raster fallback
+  const doc = createNewDocument({ name: 'FX Batch Deck', width: 640, height: 480, artboardCount: 2, starterContent: false });
+  const glowingRect = createVectorObject('rect', doc.layers[0].id, {
+    x: 40,
+    y: 40,
+    width: 160,
+    height: 100,
+    effects: {
+      dropShadow: { enabled: true, dx: 6, dy: 8, blur: 10, color: '#0F172A', opacity: 0.35 },
+      glow: { enabled: true, dx: 3, dy: -3, radius: 14, color: '#A855F7', opacity: 0.85 },
+    },
+  });
+  doc.objects[glowingRect.id] = glowingRect;
+  doc.layers[0].objectIds.push(glowingRect.id);
+
+  assert.equal(hasActiveObjectEffects(glowingRect.effects), true);
+  assert.equal(canExportNativePdfVectors(doc, [], false), false, 'Glow effects require rasterized PDF filter output');
+
+  const svgOut = serializeArtboardToSvg(doc, doc.artboards[0]);
+  assert.ok(svgOut.includes(`id="fx_${glowingRect.id}"`));
+  assert.ok(svgOut.includes('flood-color="#A855F7"'));
+  assert.ok(svgOut.includes('<feMerge>'));
+
+  // Multi-artboard batch export plan across SVG, PNG, PDF, VMP
+  const plan = buildBatchExportPlan(doc, 'Campaign Deck', ['svg', 'png', 'pdf', 'vmp']);
+  // 2 artboards -> 2 SVGs + 2 PNGs + 1 multi-page PDF + 1 VMP = 6 files
+  assert.equal(plan.length, 6);
+  assert.equal(plan.filter((i) => i.format === 'svg').length, 2);
+  assert.equal(plan.filter((i) => i.format === 'png').length, 2);
+  assert.equal(plan.filter((i) => i.format === 'pdf').length, 1);
+  assert.equal(plan.filter((i) => i.format === 'vmp').length, 1);
+  assert.ok(plan.some((i) => i.filename === 'campaign-deck-all-artboards.pdf'));
+  assert.ok(plan.some((i) => i.filename === 'campaign-deck.vmp'));
+
+  const advText = fs.readFileSync(path.resolve(process.cwd(), 'src/panels/AdvancedPanels.tsx'), 'utf8');
+  assert.ok(advText.includes('Shadow Angle Wheel') && advText.includes('Glow Angle Wheel'), 'AppearancePanel must render interactive angle wheels');
+  assert.ok(advText.includes('Outer Glow') && advText.includes('Batch Export All Artboards'), 'AdvancedPanels must include Outer Glow and Batch Export controls');
+});
+
+test('Path Offset, Outline Stroke, Simplify, Blend Interpolation, Text Wrap, Spot/Overprint, Shortcuts & Artboard Quick Export', () => {
+  // 1. Offset Path
+  const sq = svgDToPathData('M 0 0 L 100 0 L 100 100 L 0 100 Z');
+  const expanded = offsetPathData(sq, 10);
+  const xs = expanded.points.map((p) => p.x);
+  assert.ok(Math.max(...xs) - Math.min(...xs) >= 118, 'Positive offset must expand square bounds');
+
+  // 2. Outline Stroke
+  const stroked = createVectorObject('rect', 'l1', {
+    x: 20,
+    y: 20,
+    width: 100,
+    height: 60,
+    stroke: createDefaultStroke({ color: '#0EA5E9', width: 12 }),
+  });
+  const outlined = outlineObjectStroke(stroked);
+  assert.equal(outlined.length, 2, 'Closed shape outline stroke must produce outer & inner contours');
+  assert.equal(outlined[0].closed && outlined[1].closed, true);
+
+  // 3. Simplify Path (Ramer-Douglas-Peucker)
+  const dense = svgDToPathData('M 0 0 L 25 0.2 L 50 0.1 L 75 0.3 L 100 0 L 100 100 L 0 100 Z');
+  const simplified = simplifyPathData(dense, 2);
+  assert.ok(simplified.points.length < dense.points.length, 'Collinear points should simplify');
+
+  // 4. Live Blend Objects
+  const blendA = createVectorObject('rect', 'l1', { x: 0, y: 0, width: 40, height: 40, fill: createDefaultFill({ color: '#000000' }) });
+  const blendB = createVectorObject('rect', 'l1', { x: 100, y: 0, width: 80, height: 80, fill: createDefaultFill({ color: '#FFFFFF' }) });
+  const steps = generateBlendObjects(blendA, blendB, 3, 'l1');
+  assert.equal(steps.length, 3);
+  assert.equal(steps[1].blendGroup?.sourceAId, blendA.id);
+  assert.ok(steps[1].width > 55 && steps[1].width < 65);
+
+  // 5. Area Text Line Wrapping & Custom Font Registry
+  const lines = wrapTextLines('Vector Master precision typography wrapping test', 120, 20);
+  assert.ok(lines.length >= 2, 'Long line must wrap within 120px width');
+  const dummyFontBuf = new Uint8Array([0, 1, 0, 0]).buffer;
+  registerCustomFontBuffer('TestDisplay', dummyFontBuf, 400);
+  assert.ok(getRegisteredCustomFonts().some((f) => f.family === 'TestDisplay'));
+
+  // 6. Overprint Fill, Spot Swatch & Text-on-Path Start Offset in SVG Export
+  const doc = createNewDocument({ name: 'Print Spec', width: 500, height: 400, starterContent: false });
+  doc.swatches.push({ id: 'sw_spot', name: 'Pantone 185 C', color: '#E4002B', isSpot: true });
+  const spotRect = createVectorObject('rect', doc.layers[0].id, {
+    x: 30,
+    y: 30,
+    width: 100,
+    height: 80,
+    fill: createDefaultFill({ color: '#E4002B' }),
+    overprintFill: true,
+  });
+  const basePath = createVectorObject('line', doc.layers[0].id, {
+    x: 40,
+    y: 200,
+    width: 300,
+    height: 1,
+  });
+  const topText = createVectorObject('text', doc.layers[0].id, {
+    x: 40,
+    y: 200,
+    width: 240,
+    height: 40,
+    text: 'Curved Label',
+    textOnPathData: shapeToPathData(basePath),
+    textPathStartOffset: 37,
+  });
+  doc.objects[spotRect.id] = spotRect;
+  doc.objects[topText.id] = topText;
+  doc.layers[0].objectIds.push(spotRect.id, topText.id);
+
+  const printSvg = serializeArtboardToSvg(doc, doc.artboards[0]);
+  assert.ok(printSvg.includes('Spot Inks: Pantone 185 C(#E4002B)'), 'SVG export must list spot inks');
+  assert.ok(printSvg.includes('data-spot="true"') && printSvg.includes('data-overprint="true"'));
+  assert.ok(printSvg.includes('startOffset="37%"'));
+
+  // 7. Custom Keyboard Shortcut Remapping
+  const customMatch = resolveShortcutMatch('k', true, { 'tool:pen': 'Shift+K' });
+  assert.equal(customMatch?.toolId, 'pen');
+
+  // 8. Artboard Quick-Export & Smooth Slide Transitions Checks
+  const canvasText = fs.readFileSync(path.resolve(process.cwd(), 'src/canvas/VectorCanvas.tsx'), 'utf8');
+  assert.ok(canvasText.includes('data-quick-export="png"') && canvasText.includes('data-quick-export="svg"'), 'Artboard header bar must include quick PNG & SVG export buttons');
+  const exportText = fs.readFileSync(path.resolve(process.cwd(), 'src/export/exportEngine.ts'), 'utf8');
+  assert.ok(exportText.includes('zipSync') && exportText.includes('bundleZip'), 'Export engine must support ZIP batch bundling');
+});
+
+test('UI/UX Wireframe & Isometric Branding Templates + Spring Physics Panel Transitions', () => {
+  const uxTemplates = DESIGN_TEMPLATES.filter((t) => t.category === 'UI/UX Wireframe');
+  const isoTemplates = DESIGN_TEMPLATES.filter((t) => t.category === 'Isometric Branding');
+  assert.ok(uxTemplates.length >= 3, 'Expected at least 3 UI/UX Wireframe templates');
+  assert.ok(isoTemplates.length >= 3, 'Expected at least 3 Isometric Branding templates');
+
+  for (const tpl of [...uxTemplates, ...isoTemplates]) {
+    const built = tpl.build();
+    const objectList = Object.values(built.objects);
+    assert.ok(objectList.length >= 10, `${tpl.name} should generate at least 10 editable objects`);
+    for (const obj of objectList) {
+      assert.ok(Number.isFinite(obj.x) && Number.isFinite(obj.y), `${tpl.name} object ${obj.name} must have finite coordinates`);
+      assert.ok(obj.width >= 1 && obj.height >= 1, `${tpl.name} object ${obj.name} must have valid positive bounds`);
+    }
+    const thumbSvg = renderDocumentThumbnailSvg(built);
+    assert.ok(thumbSvg.includes('<svg') && thumbSvg.includes('</svg>'), `${tpl.name} must render valid SVG thumbnail`);
+  }
+
+  // Spring physics CSS easing & component wiring checks
+  const cssText = fs.readFileSync(path.resolve(process.cwd(), 'src/index.css'), 'utf8');
+  assert.ok(cssText.includes('--vm-spring-ease:') && cssText.includes('--vm-spring-dock:'), 'index.css must define spring physics CSS custom properties');
+  assert.ok(cssText.includes('transition-timing-function: linear(0, 1)') && cssText.includes('1.078 28%'), 'index.css must define damped linear() spring physics curve');
+  assert.ok(cssText.includes('.vm-spring-drawer') && cssText.includes('.vm-spring-ribbon') && cssText.includes('.vm-spring-chevron'), 'index.css must define spring drawer, ribbon, and chevron transition classes');
+
+  const toolsText = fs.readFileSync(path.resolve(process.cwd(), 'src/components/ToolsSidebar.tsx'), 'utf8');
+  assert.ok(toolsText.includes('vm-spring-drawer') && toolsText.includes('vm-menu-pop'), 'ToolsSidebar must use spring drawer and menu animations');
+
+  const dockText = fs.readFileSync(path.resolve(process.cwd(), 'src/panels/RightDockPanels.tsx'), 'utf8');
+  assert.ok(dockText.includes('var(--vm-spring-ease)') && dockText.includes('vm-spring-drawer') && dockText.includes('vm-spring-chevron'), 'RightDockPanels must use spring physics easing curves');
+
+  const menuText = fs.readFileSync(path.resolve(process.cwd(), 'src/components/TitleMenuBar.tsx'), 'utf8');
+  assert.ok(menuText.includes('vm-spring-ribbon') && menuText.includes('vm-spring-ribbon-inner') && menuText.includes('vm-spring-chevron'), 'TitleMenuBar must use spring physics ribbon and chevron transitions');
 });
 
 async function runAll() {

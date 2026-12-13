@@ -58,6 +58,7 @@ if (renderVectorMasterIconRgba) {
     path.join(androidResDir, 'drawable', 'ic_launcher_background.xml'),
     path.join(androidResDir, 'drawable', 'ic_launcher_foreground.xml'),
     path.join(androidResDir, 'drawable-v24', 'ic_launcher_foreground.xml'),
+    path.join(androidResDir, 'drawable-anydpi-v24', 'ic_launcher_foreground.xml'),
   ];
   for (const filePath of legacyDrawables) {
     if (fs.existsSync(filePath)) {
@@ -96,6 +97,16 @@ if (renderVectorMasterIconRgba) {
 
   const valuesDir = path.join(androidResDir, 'values');
   fs.mkdirSync(valuesDir, { recursive: true });
+  for (const entry of fs.readdirSync(valuesDir)) {
+    if (entry.endsWith('.xml') && entry !== 'ic_launcher_background.xml') {
+      const xmlPath = path.join(valuesDir, entry);
+      const xmlText = fs.readFileSync(xmlPath, 'utf8');
+      if (xmlText.includes('name="ic_launcher_background"')) {
+        const cleaned = xmlText.replace(/\s*<color\s+name="ic_launcher_background">[^<]*<\/color>/g, '');
+        fs.writeFileSync(xmlPath, cleaned);
+      }
+    }
+  }
   fs.writeFileSync(
     path.join(valuesDir, 'ic_launcher_background.xml'),
     `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n  <color name="ic_launcher_background">#121417</color>\n</resources>\n`

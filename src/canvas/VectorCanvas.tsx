@@ -2,6 +2,9 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { objectToWorldPolygon, pointInPolygon, runPathfinderOperation } from '../engine/booleanOps';
 import { getSelectionBounds } from '../engine/documentFactory';
 import { createDefaultFill, createDefaultStroke, createVectorObject } from '../engine/documentFactory';
+import { hasActiveObjectEffects } from '../engine/effectsEngine';
+import { convertTextObjectToGlyphOutlines, wrapTextLines } from '../engine/fontOutlineEngine';
+import { exportDocument } from '../export/exportEngine';
 import {
   applyCornerRadiusToPath,
   applyCustomHandleToAnchor,
@@ -11,6 +14,7 @@ import {
   createArcPathData,
   createSpiralPathData,
   findClosestSegmentOnPath,
+  generateBlendObjects,
   nextId,
   normalizePathToOrigin,
   pathDataToSvgD,
@@ -189,6 +193,23 @@ type DragMode =
       startWorld: Point2D;
       baseWidth: number;
       origProfile: Array<{ t: number; scale: number }>;
+    }
+  | {
+      kind: 'live-rect-corner';
+      objId: string;
+      cornerX: number;
+      cornerY: number;
+      dirX: number;
+      dirY: number;
+      maxRadius: number;
+      radius: number;
+    }
+  | {
+      kind: 'text-path-offset';
+      objId: string;
+      startPt: Point2D;
+      endPt: Point2D;
+      offsetPct: number;
     };
 
 export const VectorCanvas: React.FC<VectorCanvasProps> = ({
@@ -989,51 +1010,26 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     }
 
     if (activeTool === 'blend') {
+      const layer = doc.layers.find((l) => l.id === doc.activeLayerId) ?? doc.layers[0];
+      let sourceA: VectorObject | undefined;
+      let sourceB: VectorObject | undefined;
       if (selectedObjects.length >= 2) {
-        const a = selectedObjects[0];
-        const b = selectedObjects[1];
-        const steps = 3;
-        const created: VectorObject[] = [];
-        const lerpHex = (hexA: string, hexB: string, t: number) => {
-          const ca = hexToRgb(hexA);
-          const cb = hexToRgb(hexB);
-          return rgbToHex({
-            r: Math.round(ca.r + (cb.r - ca.r) * t),
-            g: Math.round(ca.g + (cb.g - ca.g) * t),
-            b: Math.round(ca.b + (cb.b - ca.b) * t),
-          });
-        };
-        for (let i = 1; i <= steps; i++) {
-          const t = i / (steps + 1);
-          const stepFill = structuredClone(a.fill);
-          if (a.fill.type === 'solid' && b.fill.type === 'solid') {
-            stepFill.color = lerpHex(a.fill.color, b.fill.color, t);
-          }
-          const stepStroke = structuredClone(a.stroke);
-          if (a.stroke.type !== 'none' && b.stroke.type !== 'none') {
-            stepStroke.color = lerpHex(a.stroke.color, b.stroke.color, t);
-            stepStroke.width = Number((a.stroke.width + (b.stroke.width - a.stroke.width) * t).toFixed(2));
-          }
-          created.push(
-            createVectorObject(a.type === 'text' || a.type === 'image' || a.type === 'group' ? 'rect' : a.type, a.layerId, {
-              name: `Blend Step ${i}`,
-              x: Math.round(a.x + (b.x - a.x) * t),
-              y: Math.round(a.y + (b.y - a.y) * t),
-              width: Math.max(4, Math.round(a.width + (b.width - a.width) * t)),
-              height: Math.max(4, Math.round(a.height + (b.height - a.height) * t)),
-              rx: Math.round((a.rx ?? 0) + ((b.rx ?? 0) - (a.rx ?? 0)) * t),
-              ry: Math.round((a.ry ?? 0) + ((b.ry ?? 0) - (a.ry ?? 0)) * t),
-              sides: Math.max(3, Math.round((a.sides ?? 6) + ((b.sides ?? 6) - (a.sides ?? 6)) * t)),
-              spikes: Math.max(3, Math.round((a.spikes ?? 5) + ((b.spikes ?? 5) - (a.spikes ?? 5)) * t)),
-              opacity: Number((a.opacity + (b.opacity - a.opacity) * t).toFixed(2)),
-              fill: stepFill,
-              stroke: stepStroke,
-            })
-          );
-        }
+        sourceA = selectedObjects[0];
+        sourceB = selectedObjects[1];
+      } else if (selectedObjects.length === 1 && hit && hit.id !== selectedObjects[0].id) {
+        sourceA = selectedObjects[0];
+        sourceB = hit;
+      }
+
+      if (sourceA && sourceB) {
+        const created = generateBlendObjects(sourceA, sourceB, 5, sourceA.layerId || layer.id);
         onAddObjects(created, true, 'Blend Objects');
+        onSetStatus(`Created ${created.length}-step blend between "${sourceA.name}" & "${sourceB.name}"`);
+      } else if (hit) {
+        setSelectedIds([hit.id]);
+        onSetStatus(`Selected "${hit.name}" — click a second object with Blend Tool to interpolate.`);
       } else {
-        onSetStatus('Select 2 objects, then click with Blend Tool to interpolate steps.');
+        onSetStatus('Select 2 objects (or click 1st then 2nd object) with Blend Tool to create blend.');
       }
       return;
     }
@@ -1427,6 +1423,34 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         }
         target.stroke.widthProfile = nextProfile;
       });
+      return;
+    }
+
+    if (drag.kind === 'live-rect-corner') {
+      const proj = ((world.x - drag.cornerX) * drag.dirX + (world.y - drag.cornerY) * drag.dirY) * Math.SQRT1_2;
+      const radius = Math.max(0, Math.min(drag.maxRadius, Math.round(proj)));
+      onMutateSilent((draft) => {
+        const target = draft.objects[drag.objId];
+        if (!target || target.locked) return;
+        target.rx = radius;
+        target.ry = radius;
+      });
+      setDrag({ ...drag, radius });
+      return;
+    }
+
+    if (drag.kind === 'text-path-offset') {
+      const vx = drag.endPt.x - drag.startPt.x;
+      const vy = drag.endPt.y - drag.startPt.y;
+      const lenSq = Math.max(1, vx * vx + vy * vy);
+      const t = ((world.x - drag.startPt.x) * vx + (world.y - drag.startPt.y) * vy) / lenSq;
+      const offsetPct = Math.max(0, Math.min(85, Math.round(t * 100)));
+      onMutateSilent((draft) => {
+        const target = draft.objects[drag.objId];
+        if (!target || target.locked) return;
+        target.textPathStartOffset = offsetPct;
+      });
+      setDrag({ ...drag, offsetPct });
       return;
     }
 
@@ -2114,6 +2138,10 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       onPushSnapshot('Adjust Mesh Gradient');
     } else if (drag.kind === 'width-profile') {
       onPushSnapshot('Adjust Variable Stroke Width');
+    } else if (drag.kind === 'live-rect-corner') {
+      onPushSnapshot(`Round Corners (${drag.radius}px)`);
+    } else if (drag.kind === 'text-path-offset') {
+      onPushSnapshot(`Text Path Offset (${drag.offsetPct}%)`);
     } else if (drag.kind === 'pen-handle') {
       setDrag({ kind: 'none' });
       return;
@@ -2537,8 +2565,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       : null;
     const variableWidthRibbonD = variableWidthOutline ? pathDataToSvgD(variableWidthOutline) : null;
 
-    const filterAttr =
-      obj.effects.dropShadow?.enabled || obj.effects.blur?.enabled ? `url(#fx_${obj.id})` : undefined;
+    const filterAttr = hasActiveObjectEffects(obj.effects) ? `url(#fx_${obj.id})` : undefined;
 
     const commonProps = {
       fill: fillVal,
@@ -2646,16 +2673,20 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
               userSelect: 'none',
             }}
           >
-            {(obj.text ?? '').split('\n').map((line, idx) => {
+            {(() => {
               const fs = obj.fontSize ?? 24;
               const lh = fs * (obj.lineHeight ?? 1.3);
               const tx = obj.textAlign === 'center' ? obj.width / 2 : obj.textAlign === 'right' ? obj.width : 0;
-              return (
+              const isArea = obj.textBoxMode === 'area' && obj.width > 12;
+              const renderedLines = isArea
+                ? wrapTextLines(obj.text ?? '', obj.width, fs, obj.letterSpacing ?? 0)
+                : (obj.text ?? '').split('\n');
+              return renderedLines.map((line, idx) => (
                 <tspan key={idx} x={tx} dy={idx === 0 ? fs : lh}>
                   {line || ' '}
                 </tspan>
-              );
-            })}
+              ));
+            })()}
           </text>
         )}
 
@@ -2668,7 +2699,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
               fontSize={obj.fontSize ?? 24}
               fontWeight={obj.fontWeight ?? 600}
             >
-              <textPath href={`#tpath_${obj.id}`} startOffset="5%">
+              <textPath href={`#tpath_${obj.id}`} startOffset={`${Math.max(0, Math.min(95, obj.textPathStartOffset ?? 5))}%`}>
                 {obj.text}
               </textPath>
             </text>
@@ -2996,19 +3027,76 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
 
               {/* Object Effects Filters */}
               {Object.values(doc.objects).map((obj) => {
-                if (!obj.effects.dropShadow?.enabled && !obj.effects.blur?.enabled) return null;
+                if (!hasActiveObjectEffects(obj.effects)) return null;
+                const hasBlur = Boolean(obj.effects.blur?.enabled);
+                const hasShadow = Boolean(obj.effects.dropShadow?.enabled);
+                const hasGlow = Boolean(obj.effects.glow?.enabled);
+                const baseInput = hasBlur ? 'fxBlurBase' : 'SourceGraphic';
+
+                if (hasBlur && !hasShadow && !hasGlow) {
+                  return (
+                    <filter key={`fx_${obj.id}`} id={`fx_${obj.id}`} x="-60%" y="-60%" width="220%" height="220%">
+                      <feGaussianBlur stdDeviation={obj.effects.blur!.radius} />
+                    </filter>
+                  );
+                }
+
                 return (
-                  <filter key={`fx_${obj.id}`} id={`fx_${obj.id}`} x="-30%" y="-30%" width="160%" height="160%">
-                    {obj.effects.blur?.enabled && <feGaussianBlur stdDeviation={obj.effects.blur.radius} />}
-                    {obj.effects.dropShadow?.enabled && (
-                      <feDropShadow
-                        dx={obj.effects.dropShadow.dx}
-                        dy={obj.effects.dropShadow.dy}
-                        stdDeviation={obj.effects.dropShadow.blur}
-                        floodColor={obj.effects.dropShadow.color}
-                        floodOpacity={obj.effects.dropShadow.opacity}
+                  <filter key={`fx_${obj.id}`} id={`fx_${obj.id}`} x="-60%" y="-60%" width="220%" height="220%">
+                    {hasBlur && (
+                      <feGaussianBlur
+                        in="SourceGraphic"
+                        stdDeviation={obj.effects.blur!.radius}
+                        result="fxBlurBase"
                       />
                     )}
+                    {hasShadow && obj.effects.dropShadow && (
+                      <>
+                        <feGaussianBlur
+                          in={baseInput}
+                          stdDeviation={obj.effects.dropShadow.blur}
+                          result="fxShadowBlur"
+                        />
+                        <feFlood
+                          floodColor={obj.effects.dropShadow.color}
+                          floodOpacity={obj.effects.dropShadow.opacity}
+                          result="fxShadowColor"
+                        />
+                        <feComposite in="fxShadowColor" in2="fxShadowBlur" operator="in" result="fxShadowMasked" />
+                        <feOffset
+                          in="fxShadowMasked"
+                          dx={obj.effects.dropShadow.dx}
+                          dy={obj.effects.dropShadow.dy}
+                          result="fxShadowOut"
+                        />
+                      </>
+                    )}
+                    {hasGlow && obj.effects.glow && (
+                      <>
+                        <feGaussianBlur
+                          in={baseInput}
+                          stdDeviation={obj.effects.glow.radius}
+                          result="fxGlowBlur"
+                        />
+                        <feFlood
+                          floodColor={obj.effects.glow.color}
+                          floodOpacity={obj.effects.glow.opacity}
+                          result="fxGlowColor"
+                        />
+                        <feComposite in="fxGlowColor" in2="fxGlowBlur" operator="in" result="fxGlowMasked" />
+                        <feOffset
+                          in="fxGlowMasked"
+                          dx={obj.effects.glow.dx ?? 0}
+                          dy={obj.effects.glow.dy ?? 0}
+                          result="fxGlowOut"
+                        />
+                      </>
+                    )}
+                    <feMerge>
+                      {hasShadow && <feMergeNode in="fxShadowOut" />}
+                      {hasGlow && <feMergeNode in="fxGlowOut" />}
+                      <feMergeNode in={baseInput} />
+                    </feMerge>
                   </filter>
                 );
               })}
@@ -3061,18 +3149,6 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                     stroke={isActive ? '#38BDF8' : '#334155'}
                     strokeWidth={(isActive ? 2 : 1) / view.zoom}
                   />
-                  {!view.presentationMode && (
-                    <text
-                      x={ab.x}
-                      y={ab.y - 10 / view.zoom}
-                      fill={isActive ? '#38BDF8' : '#94A3B8'}
-                      fontSize={12 / view.zoom}
-                      fontFamily="Plus Jakarta Sans"
-                      fontWeight={600}
-                    >
-                      {ab.name} ({ab.width}×{ab.height})
-                    </text>
-                  )}
                   {view.showGrid && (
                     <rect
                       x={ab.x}
@@ -4068,8 +4144,125 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                 );
               })}
 
-            {/* Interactive On-Canvas Gradient & 2x2 Mesh Node Gizmos */}
-            {(activeTool === 'gradient' || activeTool === 'mesh') &&
+            {/* Live Corner Widgets for selected Rectangle in Select mode */}
+            {activeTool === 'select' &&
+              !view.presentationMode &&
+              selectedObjects.length === 1 &&
+              selectedObjects[0].type === 'rect' &&
+              (() => {
+                const obj = selectedObjects[0];
+                const ox = obj.x + (isolatedGroup && obj.parentId === isolatedGroup.id ? isolatedGroup.x : 0);
+                const oy = obj.y + (isolatedGroup && obj.parentId === isolatedGroup.id ? isolatedGroup.y : 0);
+                const maxR = Math.floor(Math.min(obj.width, obj.height) / 2);
+                if (maxR < 4) return null;
+                const curR = Math.max(0, Math.min(maxR, obj.rx ?? 0));
+                const inset = Math.min(maxR, Math.max(curR, 14 / view.zoom));
+                const corners = [
+                  { id: 'tl', cx: ox, cy: oy, dx: 1, dy: 1 },
+                  { id: 'tr', cx: ox + obj.width, cy: oy, dx: -1, dy: 1 },
+                  { id: 'br', cx: ox + obj.width, cy: oy + obj.height, dx: -1, dy: -1 },
+                  { id: 'bl', cx: ox, cy: oy + obj.height, dx: 1, dy: -1 },
+                ];
+                const widgetR = (isTouchLayout ? 6.5 : 4.2) / view.zoom;
+                return (
+                  <g>
+                    {corners.map((c) => {
+                      const wx = c.cx + c.dx * inset;
+                      const wy = c.cy + c.dy * inset;
+                      return (
+                        <g
+                          key={`rect_cr_${c.id}`}
+                          style={{ cursor: 'pointer' }}
+                          onPointerDown={(e) => {
+                            if (e.pointerType === 'mouse' && e.button !== 0) return;
+                            e.stopPropagation();
+                            setDrag({
+                              kind: 'live-rect-corner',
+                              objId: obj.id,
+                              cornerX: c.cx,
+                              cornerY: c.cy,
+                              dirX: c.dx,
+                              dirY: c.dy,
+                              maxRadius: maxR,
+                              radius: curR,
+                            });
+                          }}
+                        >
+                          <circle
+                            cx={wx}
+                            cy={wy}
+                            r={widgetR}
+                            fill="#FFFFFF"
+                            stroke="#0284C7"
+                            strokeWidth={1.5 / view.zoom}
+                          />
+                          <circle cx={wx} cy={wy} r={widgetR * 0.38} fill="#0284C7" pointerEvents="none" />
+                        </g>
+                      );
+                    })}
+                  </g>
+                );
+              })()}
+
+            {/* Draggable Text-on-Path Start Offset Handle */}
+            {!view.presentationMode &&
+              selectedObjects.length === 1 &&
+              selectedObjects[0].type === 'text' &&
+              selectedObjects[0].textOnPathData &&
+              selectedObjects[0].textOnPathData.points.length >= 2 &&
+              (() => {
+                const obj = selectedObjects[0];
+                const ox = obj.x + (isolatedGroup && obj.parentId === isolatedGroup.id ? isolatedGroup.x : 0);
+                const oy = obj.y + (isolatedGroup && obj.parentId === isolatedGroup.id ? isolatedGroup.y : 0);
+                const pts = obj.textOnPathData!.points;
+                const startPt = { x: ox + pts[0].x, y: oy + pts[0].y };
+                const endPt = { x: ox + pts[pts.length - 1].x, y: oy + pts[pts.length - 1].y };
+                const pct = Math.max(0, Math.min(85, obj.textPathStartOffset ?? 5));
+                const t = pct / 100;
+                const hx = startPt.x + (endPt.x - startPt.x) * t;
+                const hy = startPt.y + (endPt.y - startPt.y) * t;
+                const hr = (isTouchLayout ? 7.5 : 5) / view.zoom;
+                return (
+                  <g>
+                    <line
+                      x1={startPt.x}
+                      y1={startPt.y}
+                      x2={endPt.x}
+                      y2={endPt.y}
+                      stroke="rgba(245,158,11,0.45)"
+                      strokeWidth={1 / view.zoom}
+                      strokeDasharray={`${3 / view.zoom} ${3 / view.zoom}`}
+                      pointerEvents="none"
+                    />
+                    <rect
+                      x={hx - hr}
+                      y={hy - hr}
+                      width={hr * 2}
+                      height={hr * 2}
+                      transform={`rotate(45 ${hx} ${hy})`}
+                      fill="#F59E0B"
+                      stroke="#FFFFFF"
+                      strokeWidth={1.6 / view.zoom}
+                      style={{ cursor: 'ew-resize' }}
+                      onPointerDown={(e) => {
+                        if (e.pointerType === 'mouse' && e.button !== 0) return;
+                        e.stopPropagation();
+                        setDrag({
+                          kind: 'text-path-offset',
+                          objId: obj.id,
+                          startPt,
+                          endPt,
+                          offsetPct: pct,
+                        });
+                      }}
+                    />
+                  </g>
+                );
+              })()}
+
+            {/* Interactive On-Canvas Gradient & 2x2 Mesh Node Gizmos (surfaced in Select, Gradient, and Mesh tools) */}
+            {(activeTool === 'gradient' || activeTool === 'mesh' || (activeTool === 'select' && selectedObjects.length === 1)) &&
+              !view.presentationMode &&
               selectedObjects[0] &&
               (() => {
                 const obj = selectedObjects[0];
@@ -4249,6 +4442,92 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                 );
               })()}
           </svg>
+
+          {/* Interactive Artboard Header Bars with Single-Click PNG & SVG Quick Export */}
+          {!view.presentationMode &&
+            doc.artboards.map((ab) => {
+              const isActive = ab.id === activeArtboard.id;
+              const quickExportArtboard = async (fmt: 'png' | 'svg') => {
+                const baseSlug =
+                  ab.name
+                    .toLowerCase()
+                    .replace(/[^a-z0-9]+/g, '-')
+                    .replace(/^-|-$/g, '') || 'artboard';
+                const scopedDoc: VectorDocument = { ...doc, activeArtboardId: ab.id };
+                try {
+                  onSetStatus(`Exporting ${ab.name} as ${fmt.toUpperCase()}...`);
+                  await exportDocument(scopedDoc, [], {
+                    format: fmt,
+                    scope: 'artboard',
+                    scale: fmt === 'png' ? 2 : 1,
+                    transparentBg: ab.background === 'transparent',
+                    backgroundColor: ab.background === 'transparent' ? '#FFFFFF' : ab.background,
+                    quality: 0.95,
+                    filename: baseSlug,
+                  });
+                  onSetStatus(`Quick-exported ${baseSlug}.${fmt}`);
+                } catch (err) {
+                  onSetStatus(err instanceof Error ? err.message : `Failed to export ${fmt.toUpperCase()}`);
+                }
+              };
+
+              return (
+                <div
+                  key={`ab_hdr_${ab.id}`}
+                  data-testid={`artboard-header-${ab.id}`}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  style={{
+                    left: ab.x - activeArtboard.x,
+                    top: ab.y - activeArtboard.y - 6 / view.zoom,
+                    transform: `translateY(-100%) scale(${1 / view.zoom})`,
+                    transformOrigin: 'bottom left',
+                  }}
+                  className={`absolute pointer-events-auto flex items-center gap-1.5 px-1.5 py-0.5 rounded-xs border shadow-sm whitespace-nowrap select-none ${
+                    isActive
+                      ? 'bg-[var(--vm-bg-panel)]/95 border-sky-500/60 text-sky-300'
+                      : 'bg-[var(--vm-bg-panel)]/90 border-[var(--vm-border)] text-[var(--vm-text-secondary)]'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!isActive) {
+                        onMutateSilent((draft) => {
+                          draft.activeArtboardId = ab.id;
+                        });
+                        onSetStatus(`Active artboard: ${ab.name}`);
+                      }
+                    }}
+                    className="text-[11px] font-semibold hover:text-white transition-colors"
+                    title="Select artboard"
+                  >
+                    {ab.name}
+                  </button>
+                  <span className="text-[10px] font-mono-tabular text-[var(--vm-text-muted)]">
+                    {ab.width}×{ab.height}
+                  </span>
+                  <div className="h-3 w-px bg-[var(--vm-border)] mx-0.5" />
+                  <button
+                    type="button"
+                    data-quick-export="png"
+                    onClick={() => void quickExportArtboard('png')}
+                    title="Quick Export PNG (2x)"
+                    className="px-1.5 py-0.5 rounded-xs text-[10px] font-mono-tabular font-semibold bg-sky-500/15 hover:bg-sky-500/30 text-sky-300 border border-sky-500/30 transition-colors"
+                  >
+                    PNG
+                  </button>
+                  <button
+                    type="button"
+                    data-quick-export="svg"
+                    onClick={() => void quickExportArtboard('svg')}
+                    title="Quick Export SVG"
+                    className="px-1.5 py-0.5 rounded-xs text-[10px] font-mono-tabular font-semibold bg-emerald-500/15 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30 transition-colors"
+                  >
+                    SVG
+                  </button>
+                </div>
+              );
+            })}
         </div>
       </div>
 
@@ -4376,6 +4655,8 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         drag.kind === 'draw-shape' ||
         drag.kind === 'guide-drag' ||
         drag.kind === 'corner-radius' ||
+        drag.kind === 'live-rect-corner' ||
+        drag.kind === 'text-path-offset' ||
         drag.kind === 'anchor-smooth' ||
         drag.kind === 'measure' ||
         activeSnap ||
@@ -4387,6 +4668,16 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
             top: Math.max(28, cursorScreen.y + 18),
           }}
         >
+          {drag.kind === 'live-rect-corner' && (
+            <span className="text-sky-300">
+              Corner Radius: {drag.radius} px (max {drag.maxRadius} px)
+            </span>
+          )}
+          {drag.kind === 'text-path-offset' && (
+            <span className="text-amber-300">
+              Path Start Offset: {drag.offsetPct}%
+            </span>
+          )}
           {drag.kind === 'corner-radius' && (
             <span className="text-amber-300">
               Corner R: {drag.radius} px (max {Math.round(drag.maxRadius)} px)

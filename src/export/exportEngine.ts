@@ -1,6 +1,8 @@
+import { strToU8, zipSync } from 'fflate';
 import { jsPDF } from 'jspdf';
 import { hexToRgb } from '../engine/colorEngine';
-import { convertTextObjectToGlyphOutlines } from '../engine/fontOutlineEngine';
+import { hasActiveObjectEffects } from '../engine/effectsEngine';
+import { convertTextObjectToGlyphOutlines, wrapTextLines } from '../engine/fontOutlineEngine';
 import {
   buildVariableWidthOutlinePathData,
   pathDataToSvgD,
@@ -141,14 +143,48 @@ function renderMeshDefsAndPattern(obj: VectorObject): { defs: string; fillAttr: 
 }
 
 function renderFilterDef(obj: VectorObject): string {
-  if (!obj.effects.dropShadow?.enabled && !obj.effects.blur?.enabled) return '';
-  const blur = obj.effects.blur?.enabled
-    ? `<feGaussianBlur stdDeviation="${obj.effects.blur.radius}" />`
-    : '';
-  const shadow = obj.effects.dropShadow?.enabled
-    ? `<feDropShadow dx="${obj.effects.dropShadow.dx}" dy="${obj.effects.dropShadow.dy}" stdDeviation="${obj.effects.dropShadow.blur}" flood-color="${obj.effects.dropShadow.color}" flood-opacity="${obj.effects.dropShadow.opacity}" />`
-    : '';
-  return `<filter id="fx_${obj.id}" x="-30%" y="-30%" width="160%" height="160%">${blur}${shadow}</filter>`;
+  if (!hasActiveObjectEffects(obj.effects)) return '';
+  const hasBlur = Boolean(obj.effects.blur?.enabled);
+  const hasShadow = Boolean(obj.effects.dropShadow?.enabled);
+  const hasGlow = Boolean(obj.effects.glow?.enabled);
+
+  if (hasBlur && !hasShadow && !hasGlow) {
+    return `<filter id="fx_${obj.id}" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="${obj.effects.blur!.radius}" /></filter>`;
+  }
+
+  const parts: string[] = [];
+  const baseInput = hasBlur ? 'fxBlurBase' : 'SourceGraphic';
+  if (hasBlur) {
+    parts.push(`<feGaussianBlur in="SourceGraphic" stdDeviation="${obj.effects.blur!.radius}" result="fxBlurBase" />`);
+  }
+
+  const mergeNodes: string[] = [];
+  if (hasShadow && obj.effects.dropShadow) {
+    const sh = obj.effects.dropShadow;
+    parts.push(
+      `<feGaussianBlur in="${baseInput}" stdDeviation="${sh.blur}" result="fxShadowBlur" />`,
+      `<feFlood flood-color="${sh.color}" flood-opacity="${sh.opacity}" result="fxShadowColor" />`,
+      `<feComposite in="fxShadowColor" in2="fxShadowBlur" operator="in" result="fxShadowMasked" />`,
+      `<feOffset in="fxShadowMasked" dx="${sh.dx}" dy="${sh.dy}" result="fxShadowOut" />`
+    );
+    mergeNodes.push('<feMergeNode in="fxShadowOut" />');
+  }
+
+  if (hasGlow && obj.effects.glow) {
+    const gl = obj.effects.glow;
+    parts.push(
+      `<feGaussianBlur in="${baseInput}" stdDeviation="${gl.radius}" result="fxGlowBlur" />`,
+      `<feFlood flood-color="${gl.color}" flood-opacity="${gl.opacity}" result="fxGlowColor" />`,
+      `<feComposite in="fxGlowColor" in2="fxGlowBlur" operator="in" result="fxGlowMasked" />`,
+      `<feOffset in="fxGlowMasked" dx="${gl.dx ?? 0}" dy="${gl.dy ?? 0}" result="fxGlowOut" />`
+    );
+    mergeNodes.push('<feMergeNode in="fxGlowOut" />');
+  }
+
+  mergeNodes.push(`<feMergeNode in="${baseInput}" />`);
+  parts.push(`<feMerge>${mergeNodes.join('')}</feMerge>`);
+
+  return `<filter id="fx_${obj.id}" x="-60%" y="-60%" width="220%" height="220%">${parts.join('')}</filter>`;
 }
 
 function renderClipPathShape(mask: VectorObject): string {
@@ -230,9 +266,15 @@ function renderObjectToSvg(obj: VectorObject, doc: VectorDocument): string {
           obj.stroke.dashArray.length ? ` stroke-dasharray="${obj.stroke.dashArray.join(' ')}"` : ''
         }${markerAttrs ? ` ${markerAttrs}` : ''}`;
 
-  const filterAttr = obj.effects.dropShadow?.enabled || obj.effects.blur?.enabled ? ` filter="url(#fx_${obj.id})"` : '';
+  const filterAttr = hasActiveObjectEffects(obj.effects) ? ` filter="url(#fx_${obj.id})"` : '';
   const blendStyle = obj.blendMode && obj.blendMode !== 'normal' ? ` style="mix-blend-mode: ${obj.blendMode}"` : '';
-  const common = `opacity="${obj.opacity}" transform="${transforms.join(' ')}"${filterAttr}${blendStyle}`;
+  const overprintAttr = obj.overprintFill ? ' data-overprint="true"' : '';
+  const spotColorMatch =
+    obj.fill.type === 'solid'
+      ? doc.swatches.find((s) => s.isSpot && s.color.toUpperCase() === obj.fill.color.toUpperCase())
+      : undefined;
+  const spotAttr = spotColorMatch ? ` data-spot="true" data-spot-name="${escapeXml(spotColorMatch.name)}"` : '';
+  const common = `opacity="${obj.opacity}" transform="${transforms.join(' ')}"${filterAttr}${blendStyle}${overprintAttr}${spotAttr}`;
 
   if (obj.type === 'group' && obj.childrenIds) {
     if (obj.isClippingMask && obj.childrenIds.length >= 2) {
@@ -290,9 +332,13 @@ function renderObjectToSvg(obj: VectorObject, doc: VectorDocument): string {
     const fs = obj.fontSize ?? 24;
     if (obj.textOnPathData) {
       const tpId = `exp_tpath_${obj.id}`;
-      baseSvg = `<g${shapeAttrs}><path id="${tpId}" d="${pathDataToSvgD(obj.textOnPathData)}" fill="none" stroke="none" /><text fill="${fillVal}" font-family="${escapeXml(obj.fontFamily ?? 'Plus Jakarta Sans')}" font-size="${fs}" font-weight="${obj.fontWeight ?? 600}"><textPath href="#${tpId}" startOffset="5%">${escapeXml(obj.text ?? '')}</textPath></text></g>`;
+      const startOffset = Math.max(0, Math.min(95, obj.textPathStartOffset ?? 5));
+      baseSvg = `<g${shapeAttrs}><path id="${tpId}" d="${pathDataToSvgD(obj.textOnPathData)}" fill="none" stroke="none" /><text fill="${fillVal}" font-family="${escapeXml(obj.fontFamily ?? 'Plus Jakarta Sans')}" font-size="${fs}" font-weight="${obj.fontWeight ?? 600}"><textPath href="#${tpId}" startOffset="${startOffset}%">${escapeXml(obj.text ?? '')}</textPath></text></g>`;
     } else {
-      const lines = (obj.text ?? '').split('\n');
+      const isArea = obj.textBoxMode === 'area' && obj.width > 12;
+      const lines = isArea
+        ? wrapTextLines(obj.text ?? '', obj.width, fs, obj.letterSpacing ?? 0)
+        : (obj.text ?? '').split('\n');
       const align = obj.textAlign ?? 'left';
       const anchor = align === 'center' ? 'middle' : align === 'right' ? 'end' : 'start';
       const textX = align === 'center' ? obj.width / 2 : align === 'right' ? obj.width : 0;
@@ -403,6 +449,8 @@ export function serializeArtboardToSvg(
     '<marker id="mk_circle" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="5" markerHeight="5"><circle cx="5" cy="5" r="4" fill="context-stroke" /></marker>',
     '<marker id="mk_diamond" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 5 0 L 10 5 L 5 10 L 0 5 z" fill="context-stroke" /></marker>',
   ];
+  const spotInks = doc.swatches.filter((s) => s.isSpot).map((s) => `${escapeXml(s.name)}(${s.color})`);
+  const spotComment = spotInks.length > 0 ? `\n    <!-- Spot Inks: ${spotInks.join(', ')} -->` : '';
   const defs = [...gradientDefs, ...meshDefs, ...markerDefs, ...filterDefs, ...clipDefs].join('\n    ');
   const bg =
     overrideBg === 'transparent'
@@ -428,7 +476,7 @@ export function serializeArtboardToSvg(
 
   return `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${outW} ${outH}" width="${outW}" height="${outH}">
-  <defs>
+  <defs>${spotComment}
     ${defs}
   </defs>
   <g transform="translate(${-artboard.x + margin}, ${-artboard.y + margin})">
@@ -619,7 +667,7 @@ export function canExportNativePdfVectors(
   for (const obj of items) {
     if (obj.type === 'image') return false;
     if (obj.fill.type === 'gradient' || obj.fill.type === 'mesh' || obj.stroke.type === 'gradient') return false;
-    if (obj.effects.dropShadow?.enabled || obj.effects.blur?.enabled) return false;
+    if (hasActiveObjectEffects(obj.effects)) return false;
     if (obj.opacity < 1 || obj.rotation) return false;
     if (obj.type === 'text') {
       if (obj.verticalText || obj.textOnPathData) return false;
@@ -768,7 +816,10 @@ export function renderArtboardNativePdf(
       const fr = hexToRgb(obj.fill.color || '#0F172A');
       pdf.setTextColor(fr.r, fr.g, fr.b);
       pdf.setFontSize(fs);
-      const lines = (obj.text || '').split('\n');
+      const isArea = obj.textBoxMode === 'area' && obj.width > 12;
+      const lines = isArea
+        ? wrapTextLines(obj.text || '', obj.width, fs, obj.letterSpacing ?? 0)
+        : (obj.text || '').split('\n');
       lines.forEach((line, idx) => {
         pdf.text(line, x, y + fs + idx * fs * (obj.lineHeight ?? 1.3));
       });
@@ -923,3 +974,214 @@ export async function exportDocument(
     await dispatchExportFile(blob, `${baseName}${suffix}.${options.format}`);
   }
 }
+
+export type BatchExportFormat = 'svg' | 'png' | 'pdf' | 'vmp';
+
+export interface BatchExportOptions {
+  formats: BatchExportFormat[];
+  scale: number;
+  transparentBg: boolean;
+  backgroundColor: string;
+  quality: number;
+  filename: string;
+  bundleZip?: boolean;
+  printMarks?: PrintMarksOptions;
+}
+
+export interface BatchExportPlanItem {
+  format: BatchExportFormat;
+  filename: string;
+  artboardId?: string;
+}
+
+export interface BatchExportProgress {
+  completed: number;
+  total: number;
+  currentFile: string;
+}
+
+export interface BatchExportResult {
+  exportedFiles: string[];
+  count: number;
+  zipFilename?: string;
+}
+
+function slugifyExportSegment(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '');
+}
+
+export function buildBatchExportPlan(
+  doc: VectorDocument,
+  baseFilename: string,
+  formats: BatchExportFormat[]
+): BatchExportPlanItem[] {
+  const baseName = slugifyExportSegment(baseFilename || doc.name) || 'vector-master-design';
+  const multiArtboards = doc.artboards.length > 1;
+  const plan: BatchExportPlanItem[] = [];
+
+  for (const format of formats) {
+    if (format === 'vmp') {
+      plan.push({ format: 'vmp', filename: `${baseName}.vmp` });
+      continue;
+    }
+    if (format === 'pdf') {
+      plan.push({
+        format: 'pdf',
+        filename: multiArtboards ? `${baseName}-all-artboards.pdf` : `${baseName}.pdf`,
+      });
+      continue;
+    }
+    doc.artboards.forEach((ab, idx) => {
+      const abSlug = slugifyExportSegment(ab.name) || `artboard-${idx + 1}`;
+      const suffix = multiArtboards ? `-${idx + 1}-${abSlug}` : '';
+      plan.push({
+        format,
+        artboardId: ab.id,
+        filename: `${baseName}${suffix}.${format}`,
+      });
+    });
+  }
+
+  return plan;
+}
+
+async function buildMultiArtboardPdfBytes(
+  doc: VectorDocument,
+  selectedIds: string[],
+  options: Pick<BatchExportOptions, 'scale' | 'transparentBg' | 'backgroundColor' | 'printMarks'>
+): Promise<ArrayBuffer> {
+  const artboards = doc.artboards;
+  const first = artboards[0];
+  const hasMarks = Boolean(
+    options.printMarks &&
+      (options.printMarks.cropMarks ||
+        options.printMarks.bleedBox ||
+        options.printMarks.registrationMarks ||
+        options.printMarks.colorBars)
+  );
+  const margin = hasMarks ? Math.max(36, (doc.bleed ?? 0) + 28) : 0;
+  const firstW = first.width + margin * 2;
+  const firstH = first.height + margin * 2;
+
+  const pdf = new jsPDF({
+    orientation: firstW >= firstH ? 'landscape' : 'portrait',
+    unit: 'px',
+    format: [firstW, firstH],
+  });
+  const useNativeVector = canExportNativePdfVectors(doc, selectedIds, false);
+  const bgHex = options.transparentBg ? '#FFFFFF' : options.backgroundColor;
+
+  for (let i = 0; i < artboards.length; i++) {
+    const ab = artboards[i];
+    const pageW = ab.width + margin * 2;
+    const pageH = ab.height + margin * 2;
+    if (i > 0) {
+      pdf.addPage([pageW, pageH], pageW >= pageH ? 'landscape' : 'portrait');
+    }
+    if (useNativeVector) {
+      renderArtboardNativePdf(pdf, doc, ab, selectedIds, false, bgHex, options.printMarks);
+    } else {
+      const svg = serializeArtboardToSvg(doc, ab, selectedIds, false, bgHex, options.printMarks);
+      const pngData = await svgToRasterDataUrl(svg, pageW * options.scale, pageH * options.scale, 'image/png', 1, '#FFFFFF');
+      pdf.addImage(pngData, 'PNG', 0, 0, pageW, pageH);
+    }
+  }
+  return pdf.output('arraybuffer');
+}
+
+export async function batchExportAllArtboards(
+  rawDoc: VectorDocument,
+  selectedIds: string[],
+  options: BatchExportOptions,
+  onProgress?: (progress: BatchExportProgress) => void
+): Promise<BatchExportResult> {
+  const uniqueFormats = Array.from(new Set(options.formats));
+  if (uniqueFormats.length === 0) {
+    throw new Error('Select at least one export format (SVG, PNG, PDF, or VMP).');
+  }
+
+  const doc = options.printMarks?.outlineTextForPrint ? await prepareDocumentWithOutlinedFonts(rawDoc) : rawDoc;
+  const plan = buildBatchExportPlan(doc, options.filename, uniqueFormats);
+  const bgOverride = options.transparentBg ? 'transparent' : options.backgroundColor;
+
+  const prepared: Array<{ filename: string; bytes: Uint8Array; blob: Blob }> = await Promise.all(
+    plan.map(async (item) => {
+      if (item.format === 'vmp') {
+        const jsonStr = JSON.stringify(doc, null, 2);
+        return {
+          filename: item.filename,
+          bytes: strToU8(jsonStr),
+          blob: new Blob([jsonStr], { type: 'application/json' }),
+        };
+      }
+      if (item.format === 'pdf') {
+        const bytes = await buildMultiArtboardPdfBytes(doc, selectedIds, options);
+        return {
+          filename: item.filename,
+          bytes: new Uint8Array(bytes),
+          blob: new Blob([bytes], { type: 'application/pdf' }),
+        };
+      }
+      const ab = doc.artboards.find((a) => a.id === item.artboardId) ?? doc.artboards[0];
+      const svg = serializeArtboardToSvg(doc, ab, selectedIds, false, bgOverride, options.printMarks);
+      if (item.format === 'svg') {
+        return {
+          filename: item.filename,
+          bytes: strToU8(svg),
+          blob: new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }),
+        };
+      }
+      const dataUrl = await svgToRasterDataUrl(
+        svg,
+        ab.width * options.scale,
+        ab.height * options.scale,
+        'image/png',
+        options.quality,
+        bgOverride
+      );
+      const res = await fetch(dataUrl);
+      const blob = await res.blob();
+      const buf = await blob.arrayBuffer();
+      return { filename: item.filename, bytes: new Uint8Array(buf), blob };
+    })
+  );
+
+  if (options.bundleZip) {
+    const baseName = slugifyExportSegment(options.filename || doc.name) || 'vector-master-design';
+    const zipFilename = `${baseName}-bundle.zip`;
+    const zipEntries: Record<string, Uint8Array> = {};
+    for (let i = 0; i < prepared.length; i++) {
+      onProgress?.({ completed: i, total: prepared.length, currentFile: prepared[i].filename });
+      zipEntries[prepared[i].filename] = prepared[i].bytes;
+    }
+    const zipped = zipSync(zipEntries, { level: 6 });
+    const zipAb = zipped.buffer.slice(zipped.byteOffset, zipped.byteOffset + zipped.byteLength) as ArrayBuffer;
+    const zipBlob = new Blob([zipAb], { type: 'application/zip' });
+    await dispatchExportFile(zipBlob, zipFilename);
+    onProgress?.({ completed: prepared.length, total: prepared.length, currentFile: zipFilename });
+    return {
+      exportedFiles: prepared.map((p) => p.filename),
+      count: prepared.length,
+      zipFilename,
+    };
+  }
+
+  const exportedFiles: string[] = [];
+  const total = prepared.length;
+  for (let i = 0; i < prepared.length; i++) {
+    const entry = prepared[i];
+    onProgress?.({ completed: i, total, currentFile: entry.filename });
+    await dispatchExportFile(entry.blob, entry.filename);
+    exportedFiles.push(entry.filename);
+    if (i < prepared.length - 1 && typeof window !== 'undefined' && !window.electronAPI?.saveExportFile) {
+      await new Promise((resolve) => setTimeout(resolve, 140));
+    }
+  }
+  onProgress?.({ completed: total, total, currentFile: exportedFiles[exportedFiles.length - 1] ?? '' });
+
+  return { exportedFiles, count: exportedFiles.length };
+}
+

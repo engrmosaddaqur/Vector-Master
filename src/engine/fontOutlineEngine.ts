@@ -4,6 +4,113 @@ import { AnchorPoint, PathData, VectorObject } from './types';
 
 const fontBufferCache = new Map<string, ArrayBuffer>();
 const fontCache = new Map<string, opentype.Font>();
+const customFontKeys = new Map<string, { family: string; weight: number }>();
+
+function customBufferKey(fontFamily: string, weight: number | string = 400): string {
+  const isBold = Number(weight) >= 600 || String(weight).toLowerCase() === 'bold';
+  return `custom://${fontFamily.trim().toLowerCase()}::${isBold ? 700 : 400}`;
+}
+
+export function registerCustomFontBuffer(family: string, buffer: ArrayBuffer, weight = 400): void {
+  const normFam = family.trim();
+  if (!normFam || buffer.byteLength === 0) return;
+  const exactKey = customBufferKey(normFam, weight);
+  const anyKey = `custom://${normFam.toLowerCase()}::any`;
+  fontBufferCache.set(exactKey, buffer);
+  if (!fontBufferCache.has(anyKey)) {
+    fontBufferCache.set(anyKey, buffer);
+  }
+  fontCache.delete(exactKey);
+  fontCache.delete(anyKey);
+  customFontKeys.set(exactKey, { family: normFam, weight: Number(weight) >= 600 ? 700 : 400 });
+}
+
+export function getRegisteredCustomFonts(): Array<{ family: string; weight: number }> {
+  return Array.from(customFontKeys.values());
+}
+
+export function estimateTextLineWidth(text: string, fontSize: number, letterSpacing = 0): number {
+  if (!text) return 0;
+  let w = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code === 32) w += fontSize * 0.28;
+    else if (code > 0x0900) w += fontSize * 0.62;
+    else if ('ilI1|.,!:;\'"'.includes(text[i])) w += fontSize * 0.32;
+    else if ('WMm@%#'.includes(text[i])) w += fontSize * 0.78;
+    else w += fontSize * 0.54;
+  }
+  return w + Math.max(0, text.length - 1) * letterSpacing;
+}
+
+export function wrapTextLines(
+  text: string,
+  maxWidth: number,
+  fontSize: number,
+  letterSpacing = 0,
+  measureLine?: (line: string) => number
+): string[] {
+  const rawParagraphs = (text || '').split('\n');
+  if (!Number.isFinite(maxWidth) || maxWidth <= 12) return rawParagraphs;
+
+  const measure = measureLine ?? ((s: string) => estimateTextLineWidth(s, fontSize, letterSpacing));
+  const out: string[] = [];
+
+  for (const para of rawParagraphs) {
+    if (!para.trim()) {
+      out.push('');
+      continue;
+    }
+    const words = para.split(/(\s+)/).filter((w) => w.length > 0);
+    let current = '';
+
+    for (const token of words) {
+      if (/^\s+$/.test(token)) {
+        if (current.length > 0 && measure(current + token) <= maxWidth) {
+          current += token;
+        }
+        continue;
+      }
+      const trimmedCurrent = current.replace(/\s+$/, '');
+      const candidate = trimmedCurrent ? `${trimmedCurrent} ${token}` : token;
+      if (measure(candidate) <= maxWidth) {
+        current = candidate;
+      } else if (trimmedCurrent) {
+        out.push(trimmedCurrent);
+        if (measure(token) <= maxWidth) {
+          current = token;
+        } else {
+          // Break single extra-long word across lines cleanly
+          let chunk = '';
+          for (const ch of Array.from(token)) {
+            if (chunk && measure(chunk + ch) > maxWidth) {
+              out.push(chunk);
+              chunk = ch;
+            } else {
+              chunk += ch;
+            }
+          }
+          current = chunk;
+        }
+      } else {
+        let chunk = '';
+        for (const ch of Array.from(token)) {
+          if (chunk && measure(chunk + ch) > maxWidth) {
+            out.push(chunk);
+            chunk = ch;
+          } else {
+            chunk += ch;
+          }
+        }
+        current = chunk;
+      }
+    }
+    if (current.trim().length > 0) {
+      out.push(current.replace(/\s+$/, ''));
+    }
+  }
+  return out.length > 0 ? out : [''];
+}
 
 function resolveBundledFontPath(fontFamily = 'Plus Jakarta Sans', weight: number | string = 400): string {
   const isBold = Number(weight) >= 600 || String(weight).toLowerCase() === 'bold';
@@ -21,6 +128,15 @@ function resolveBundledFontPath(fontFamily = 'Plus Jakarta Sans', weight: number
 }
 
 export async function loadFontBuffer(fontFamily?: string, weight?: number | string): Promise<{ urlPath: string; buffer: ArrayBuffer }> {
+  if (fontFamily) {
+    const exactKey = customBufferKey(fontFamily, weight);
+    const exactBuf = fontBufferCache.get(exactKey);
+    if (exactBuf) return { urlPath: exactKey, buffer: exactBuf };
+    const anyKey = `custom://${fontFamily.trim().toLowerCase()}::any`;
+    const anyBuf = fontBufferCache.get(anyKey);
+    if (anyBuf) return { urlPath: anyKey, buffer: anyBuf };
+  }
+
   const urlPath = resolveBundledFontPath(fontFamily, weight);
   const cached = fontBufferCache.get(urlPath);
   if (cached) return { urlPath, buffer: cached };
@@ -215,9 +331,10 @@ export async function convertTextObjectToGlyphOutlines(obj: VectorObject): Promi
   const text = obj.text || 'TEXT';
   const fontSize = obj.fontSize ?? 24;
   const lineHeight = fontSize * (obj.lineHeight ?? 1.3);
-  const lines = text.split('\n');
   const align = obj.textAlign ?? 'left';
   const tracking = obj.letterSpacing ?? 0;
+  const isArea = obj.textBoxMode === 'area' && obj.width > 12;
+  const lines = isArea ? wrapTextLines(text, obj.width, fontSize, tracking) : text.split('\n');
 
   let allSubpaths: PathData[] = [];
   let shaper: 'harfbuzz' | 'opentype' = 'harfbuzz';
@@ -250,7 +367,10 @@ export async function convertTextObjectToGlyphOutlines(obj: VectorObject): Promi
   if (allSubpaths.length === 0) {
     shaper = 'opentype';
     const font = await loadOpentypeFont(obj.fontFamily, obj.fontWeight);
-    lines.forEach((line, lineIdx) => {
+    const wrappedForOt = isArea
+      ? wrapTextLines(text, obj.width, fontSize, tracking, (s) => font.getAdvanceWidth(s, fontSize) + Math.max(0, s.length - 1) * tracking)
+      : lines;
+    wrappedForOt.forEach((line, lineIdx) => {
       const baselineY = obj.y + fontSize + lineIdx * lineHeight;
       let startX = obj.x;
       const rawAdvance = font.getAdvanceWidth(line, fontSize);
