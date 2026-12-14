@@ -30,19 +30,33 @@ import {
   toggleAnchorPointType,
 } from '../engine/pathEngine';
 import { DEFAULT_PERSPECTIVE_SETTINGS } from '../engine/perspectiveEngine';
+import { QrErrorCorrectionLevel, QrModuleStyle } from '../engine/qrEngine';
+import { VectorGridPattern } from '../engine/vectorGridEngine';
+import {
+  applyWarpEnvelopeToPath,
+  mutateDocCopyOnWrite,
+} from '../engine/advancedToolsEngine';
+import {
+  PathDistortEffectType,
+  PathDistortOptions,
+  applyPathDistortEffectToObject,
+} from '../engine/pathEffectsEngine';
 import {
   ArrowHeadType,
   Artboard,
   EditorPreferences,
   GradientDef,
+  GraphChartType,
   HistoryEntry,
   Layer,
   PanelId,
   SymbolDef,
+  SymbolStampPreset,
   ToolId,
   VectorDocument,
   VectorObject,
   ViewSettings,
+  WarpPresetId,
 } from '../engine/types';
 import {
   DEFAULT_PREFERENCES,
@@ -51,6 +65,7 @@ import {
   saveAutosaveRecovery,
   savePreferences,
   saveProjectToStore,
+  scheduleAutosaveRecovery,
 } from '../storage/projectStorage';
 
 export type DrawMode = 'normal' | 'behind' | 'inside';
@@ -75,6 +90,29 @@ export interface ToolOptions {
   defaultLineCap: 'butt' | 'round' | 'square';
   defaultOpacity: number;
   drawMode: DrawMode;
+  qrText: string;
+  qrEcc: QrErrorCorrectionLevel;
+  qrStyle: QrModuleStyle;
+  qrMargin: number;
+  qrFgColor: string;
+  qrBgColor: string;
+  qrTransparentBg: boolean;
+  qrSize: number;
+  magicWandTolerance: number;
+  magicWandMatchStroke: boolean;
+  symbolPreset: SymbolStampPreset;
+  symbolSize: number;
+  graphType: GraphChartType;
+  graphValues: string;
+  blendSteps: number;
+  brushTaper: 'none' | 'taper-both' | 'calligraphic';
+  meshGridSize: 2 | 3 | 4;
+  eraserSize: number;
+  vectorGridPattern: VectorGridPattern;
+  vectorGridCols: number;
+  vectorGridRows: number;
+  vectorGridDotRadius: number;
+  vectorGridIncludeBorder: boolean;
 }
 
 interface ClipboardTree {
@@ -198,6 +236,29 @@ export function useVectorEditor() {
     defaultLineCap: 'round',
     defaultOpacity: 1,
     drawMode: 'normal',
+    qrText: 'https://vectormaster.studio',
+    qrEcc: 'M',
+    qrStyle: 'square',
+    qrMargin: 2,
+    qrFgColor: '#0F172A',
+    qrBgColor: '#FFFFFF',
+    qrTransparentBg: false,
+    qrSize: 220,
+    magicWandTolerance: 22,
+    magicWandMatchStroke: false,
+    symbolPreset: 'sparkle',
+    symbolSize: 56,
+    graphType: 'bar',
+    graphValues: '42, 72, 56, 94',
+    blendSteps: 5,
+    brushTaper: 'none',
+    meshGridSize: 2,
+    eraserSize: 16,
+    vectorGridPattern: 'lines',
+    vectorGridCols: 6,
+    vectorGridRows: 6,
+    vectorGridDotRadius: 4,
+    vectorGridIncludeBorder: true,
   });
   const drawModeRef = useRef<DrawMode>('normal');
   drawModeRef.current = toolOptions.drawMode;
@@ -220,9 +281,11 @@ export function useVectorEditor() {
     snapToGuides: true,
     snapEndpoints: true,
     snapMidpoints: true,
+    snapCenters: true,
     snapIntersections: true,
     snapPerpendicular: true,
     snapVertices: true,
+    snapNearest: false,
     polarEnabled: true,
     polarPreset: '30-45-60-75-90',
     perspective: { ...DEFAULT_PERSPECTIVE_SETTINGS },
@@ -264,6 +327,46 @@ export function useVectorEditor() {
     return () => window.clearInterval(timer);
   }, [preferences.autoSaveIntervalSec]);
 
+  const [liveSyncEnabled, setLiveSyncEnabled] = useState<boolean>(false);
+  const liveSyncSenderRef = useRef<string>(nextId('tab'));
+  const liveSyncChannelRef = useRef<BroadcastChannel | null>(null);
+
+  useEffect(() => {
+    if (!liveSyncEnabled || typeof BroadcastChannel === 'undefined') {
+      liveSyncChannelRef.current?.close();
+      liveSyncChannelRef.current = null;
+      return;
+    }
+    const ch = new BroadcastChannel('vector-master-sync-v1');
+    liveSyncChannelRef.current = ch;
+    ch.onmessage = (ev: MessageEvent<{ senderId?: string; doc?: VectorDocument }>) => {
+      const payload = ev.data;
+      if (!payload || payload.senderId === liveSyncSenderRef.current || !payload.doc) return;
+      if (payload.doc.id !== docRef.current.id) return;
+      const incoming = payload.doc;
+      docRef.current = incoming;
+      setDoc(incoming);
+      setStatusMessage('Synced update from linked studio tab');
+    };
+    return () => {
+      ch.close();
+      if (liveSyncChannelRef.current === ch) liveSyncChannelRef.current = null;
+    };
+  }, [liveSyncEnabled]);
+
+  const broadcastSyncIfEnabled = useCallback((nextDoc: VectorDocument) => {
+    if (liveSyncChannelRef.current) {
+      try {
+        liveSyncChannelRef.current.postMessage({
+          senderId: liveSyncSenderRef.current,
+          doc: nextDoc,
+        });
+      } catch {
+        // Ignore non-cloneable channel errors
+      }
+    }
+  }, []);
+
   const commitDoc = useCallback((updater: (draft: VectorDocument) => void, label = 'Edit') => {
     const draft = structuredClone(docRef.current);
     updater(draft);
@@ -286,13 +389,13 @@ export function useVectorEditor() {
     setDoc(draft);
     setHistory(combined);
     setHistoryIndex(nextIdx);
-    saveAutosaveRecovery(draft);
-  }, []);
+    scheduleAutosaveRecovery(draft);
+    broadcastSyncIfEnabled(draft);
+  }, [broadcastSyncIfEnabled]);
 
-  // Live preview mutation without pushing history (for smooth dragging; commit on pointerUp)
+  // Live preview mutation without pushing history: Copy-on-Write clones only touched objects (O(1) drag frames)
   const mutateDocSilent = useCallback((updater: (draft: VectorDocument) => void) => {
-    const draft = structuredClone(docRef.current);
-    updater(draft);
+    const draft = mutateDocCopyOnWrite(docRef.current, updater);
     docRef.current = draft;
     setDoc(draft);
   }, []);
@@ -318,8 +421,9 @@ export function useVectorEditor() {
     setDoc(current);
     setHistory(combined);
     setHistoryIndex(nextIdx);
-    saveAutosaveRecovery(current);
-  }, []);
+    scheduleAutosaveRecovery(current);
+    broadcastSyncIfEnabled(current);
+  }, [broadcastSyncIfEnabled]);
 
   const undo = useCallback(() => {
     const curIdx = historyIndexRef.current;
@@ -336,10 +440,11 @@ export function useVectorEditor() {
       setSelectedIds([]);
       setSelectedAnchor(null);
       setSelectedAnchors([]);
-      saveAutosaveRecovery(snap);
+      scheduleAutosaveRecovery(snap);
+      broadcastSyncIfEnabled(snap);
       setStatusMessage(`Undid: ${undoneLabel}`);
     }
-  }, []);
+  }, [broadcastSyncIfEnabled]);
 
   const redo = useCallback(() => {
     const curIdx = historyIndexRef.current;
@@ -355,10 +460,11 @@ export function useVectorEditor() {
       setSelectedIds([]);
       setSelectedAnchor(null);
       setSelectedAnchors([]);
-      saveAutosaveRecovery(snap);
+      scheduleAutosaveRecovery(snap);
+      broadcastSyncIfEnabled(snap);
       setStatusMessage(`Redid: ${target.label}`);
     }
-  }, []);
+  }, [broadcastSyncIfEnabled]);
 
   const jumpToHistory = useCallback((idx: number) => {
     if (idx < 0 || idx >= historyRef.current.length) return;
@@ -370,8 +476,9 @@ export function useVectorEditor() {
     setSelectedIds([]);
     setSelectedAnchor(null);
     setSelectedAnchors([]);
-    saveAutosaveRecovery(snap);
-  }, []);
+    scheduleAutosaveRecovery(snap);
+    broadcastSyncIfEnabled(snap);
+  }, [broadcastSyncIfEnabled]);
 
   const activeArtboard = useMemo(
     () => doc.artboards.find((a) => a.id === doc.activeArtboardId) ?? doc.artboards[0],
@@ -878,6 +985,111 @@ export function useVectorEditor() {
       }, `Pathfinder: ${op}`);
       setSelectedIds(newIds);
       setStatusMessage(`Applied Pathfinder ${op}`);
+    },
+    [commitDoc, selectedIds]
+  );
+
+  const applyLiveCompoundBoolean = useCallback(
+    (op: 'unite' | 'subtract' | 'intersect' | 'exclude', explicitIds?: string[]) => {
+      const targetIds = explicitIds && explicitIds.length >= 2 ? explicitIds : selectedIds;
+      const targetObjs = targetIds.map((id) => docRef.current.objects[id]).filter(Boolean);
+      if (targetObjs.length < 2) {
+        setStatusMessage('Select at least 2 shapes to create a Live Compound Boolean group.');
+        return;
+      }
+      const box = getSelectionBounds(targetObjs);
+      if (!box) return;
+      const grpId = nextId('cbool');
+      commitDoc((draft) => {
+        const layer = draft.layers.find((l) => l.id === draft.activeLayerId) ?? draft.layers[0];
+        const removeSet = new Set(targetIds);
+        for (const l of draft.layers) {
+          l.objectIds = l.objectIds.filter((oid) => !removeSet.has(oid));
+        }
+        for (const tid of targetIds) {
+          const child = draft.objects[tid];
+          if (child) {
+            child.x -= box.x;
+            child.y -= box.y;
+            child.parentId = grpId;
+          }
+        }
+        const grp = createVectorObject('group', layer.id, {
+          id: grpId,
+          name: `Live Compound (${op})`,
+          x: box.x,
+          y: box.y,
+          width: box.width,
+          height: box.height,
+          childrenIds: [...targetIds],
+          compoundOp: op,
+          fill: structuredClone(targetObjs[0].fill),
+          stroke: structuredClone(targetObjs[0].stroke),
+        });
+        draft.objects[grpId] = grp;
+        layer.objectIds.push(grpId);
+      }, `Live Compound: ${op}`);
+      setSelectedIds([grpId]);
+      setStatusMessage(`Created Live Compound (${op}) — double-click to edit source shapes`);
+    },
+    [commitDoc, selectedIds]
+  );
+
+  const applyWarpPreset = useCallback(
+    (preset: WarpPresetId, bend = 0.35) => {
+      const targets = selectedIds.filter((id) => {
+        const o = docRef.current.objects[id];
+        return o && o.type !== 'group' && o.type !== 'image' && o.type !== 'text';
+      });
+      if (targets.length === 0) {
+        setStatusMessage('Select a shape or path first to apply a Warp Envelope.');
+        return;
+      }
+      commitDoc((draft) => {
+        for (const tid of targets) {
+          const obj = draft.objects[tid];
+          if (!obj || obj.locked) continue;
+          const pd = obj.pathData ?? shapeToPathData(obj);
+          const warped = applyWarpEnvelopeToPath(pd, preset, bend);
+          const norm = normalizePathToOrigin(warped);
+          obj.type = 'path';
+          obj.x += norm.offsetX;
+          obj.y += norm.offsetY;
+          obj.width = norm.width;
+          obj.height = norm.height;
+          obj.pathData = norm.normalized;
+        }
+      }, `Warp: ${preset}`);
+      setStatusMessage(`Applied ${preset} warp envelope`);
+    },
+    [commitDoc, selectedIds]
+  );
+
+  const applyPathDistortEffect = useCallback(
+    (effect: PathDistortEffectType, options: PathDistortOptions = {}) => {
+      const targets = selectedIds.filter((id) => {
+        const o = docRef.current.objects[id];
+        return o && o.type !== 'group' && o.type !== 'image' && o.type !== 'text';
+      });
+      if (targets.length === 0) {
+        setStatusMessage('Select a shape or path first to apply a Path Distort effect.');
+        return;
+      }
+      commitDoc((draft) => {
+        for (const tid of targets) {
+          const obj = draft.objects[tid];
+          if (!obj || obj.locked) continue;
+          const distorted = applyPathDistortEffectToObject(obj, effect, options);
+          const norm = normalizePathToOrigin(distorted);
+          obj.type = 'path';
+          obj.x += norm.offsetX;
+          obj.y += norm.offsetY;
+          obj.width = norm.width;
+          obj.height = norm.height;
+          obj.pathData = norm.normalized;
+        }
+      }, `Path Effect: ${effect}`);
+      setStatusMessage(`Applied ${effect} path effect`);
     },
     [commitDoc, selectedIds]
   );
@@ -1393,7 +1605,7 @@ export function useVectorEditor() {
   );
 
   const applyRepeatGrid = useCallback(
-    (rows: number, cols: number, gap: number, radialCount = 0) => {
+    (rows: number, cols: number, gap: number, radialCount = 0, brickStagger = false) => {
       const base = selectedObjects[0];
       if (!base) {
         setStatusMessage('Select an object first to create a Repeat Grid or Radial Array.');
@@ -1421,20 +1633,24 @@ export function useVectorEditor() {
 
       const rCount = Math.max(1, Math.min(8, rows));
       const cCount = Math.max(1, Math.min(8, cols));
+      const stepX = base.width + gap;
+      const stepY = base.height + gap;
       for (let r = 0; r < rCount; r++) {
+        const rowShift = brickStagger && r % 2 === 1 ? stepX * 0.5 : 0;
         for (let c = 0; c < cCount; c++) {
           if (r === 0 && c === 0) continue;
           const clone = structuredClone(base);
           clone.id = nextId('obj');
           clone.name = `${base.name} R${r + 1}C${c + 1}`;
-          clone.x = Math.round(base.x + c * (base.width + gap));
-          clone.y = Math.round(base.y + r * (base.height + gap));
+          clone.x = Math.round(base.x + c * stepX + rowShift);
+          clone.y = Math.round(base.y + r * stepY);
           clones.push(clone);
         }
       }
       if (clones.length > 0) {
-        addObjects(clones, true, `Repeat Grid ${rCount}×${cCount}`);
-        setStatusMessage(`Created ${rCount}×${cCount} repeat grid`);
+        const label = brickStagger ? `Brick Grid ${rCount}×${cCount}` : `Repeat Grid ${rCount}×${cCount}`;
+        addObjects(clones, true, label);
+        setStatusMessage(`Created ${label.toLowerCase()}`);
       }
     },
     [addObjects, selectedObjects]
@@ -1856,6 +2072,11 @@ export function useVectorEditor() {
       zoomToFit,
       zoomToSelection,
       resetPreferences,
+      applyLiveCompoundBoolean,
+      applyWarpPreset,
+      applyPathDistortEffect,
+      liveSyncEnabled,
+      setLiveSyncEnabled,
     }),
     [
       doc,
@@ -1934,6 +2155,10 @@ export function useVectorEditor() {
       zoomToFit,
       zoomToSelection,
       resetPreferences,
+      applyLiveCompoundBoolean,
+      applyWarpPreset,
+      applyPathDistortEffect,
+      liveSyncEnabled,
     ]
   );
 }

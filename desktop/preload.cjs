@@ -7,6 +7,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   saveVmpFile: (defaultName, content) => ipcRenderer.invoke('vm:save-vmp', defaultName, content),
   saveExportFile: (defaultName, base64Data, mimeType) =>
     ipcRenderer.invoke('vm:save-export', defaultName, base64Data, mimeType),
+  getPrinters: () => ipcRenderer.invoke('vm:get-printers'),
+  printHtml: (payload) => ipcRenderer.invoke('vm:print-html', payload),
   onOpenFile: (callback) => {
     const handler = (_event, content, fileName) => callback(content, fileName);
     ipcRenderer.on('vm:open-file', handler);

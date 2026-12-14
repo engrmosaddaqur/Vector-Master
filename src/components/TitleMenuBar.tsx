@@ -27,6 +27,7 @@ import {
   Lock,
   Minus,
   Moon,
+  QrCode,
   Redo2,
   RotateCcw,
   RotateCw,
@@ -50,14 +51,18 @@ import {
 import { ToolOptions } from '../app/useVectorEditor';
 import { normalizeHex } from '../engine/colorEngine';
 import { DEFAULT_PERSPECTIVE_SETTINGS, PERSPECTIVE_PRESETS } from '../engine/perspectiveEngine';
+import { QrErrorCorrectionLevel, QrModuleStyle } from '../engine/qrEngine';
+import { VectorGridPattern } from '../engine/vectorGridEngine';
 import {
   ArrowHeadType,
   BlendModeType,
   CustomWorkspacePreset,
+  GraphChartType,
   PanelId,
   PerspectiveMode,
   PerspectivePlane,
   PolarPreset,
+  SymbolStampPreset,
   ToolId,
   VectorDocument,
   VectorObject,
@@ -67,6 +72,7 @@ import {
 import {
   AVAILABLE_FONTS,
   CORNER_RADIUS_PRESETS,
+  GRADIENT_PRESETS,
   OBJECT_STYLE_PRESETS,
   SHAPE_LIBRARY,
   SMOOTH_TENSION_PRESETS,
@@ -111,7 +117,7 @@ interface TitleMenuBarProps {
   onApplyPresetWorkspace?: (preset: 'essentials' | 'illustration' | 'typography' | 'printing') => void;
   onRoundSelectionCorners?: (radius: number) => void;
   onSmoothSelection?: (tension: number) => void;
-  onApplyRepeatGrid?: (rows: number, cols: number, gap: number, radialCount?: number) => void;
+  onApplyRepeatGrid?: (rows: number, cols: number, gap: number, radialCount?: number, brickStagger?: boolean) => void;
   ribbonCollapsed?: boolean;
   onToggleRibbon?: () => void;
   panelsCollapsed?: boolean;
@@ -122,6 +128,11 @@ interface TitleMenuBarProps {
   onSaveCustomWorkspace?: () => void;
   onApplyCustomWorkspace?: (id: string) => void;
   onDeleteCustomWorkspace?: (id: string) => void;
+  onOpenQrModal?: () => void;
+  onInsertQuickQr?: () => void;
+  onInsertVectorGrid?: () => void;
+  liveSyncEnabled?: boolean;
+  onToggleLiveSync?: () => void;
 }
 
 export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
@@ -163,6 +174,11 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
   customWorkspaces = [],
   onSaveCustomWorkspace,
   onApplyCustomWorkspace,
+  onOpenQrModal,
+  onInsertQuickQr,
+  onInsertVectorGrid,
+  liveSyncEnabled = true,
+  onToggleLiveSync,
 }) => {
   const [openMenu, setOpenMenu] = useState<{ name: string; top: number; left: number } | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -324,7 +340,13 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
       { label: 'Toggle Gaussian Blur', disabled: !hasSelection, action: () => onAction('fx:blur') },
       { label: 'Set 50% Opacity', disabled: !hasSelection, action: () => onAction('fx:opacity-50') },
       { label: 'Set 100% Opacity', disabled: !hasSelection, action: () => onAction('fx:opacity-100') },
-      { label: 'Multiply Blend Mode', disabled: !hasSelection, action: () => onAction('fx:blend-multiply') },
+      { label: 'Multiply Blend Mode', disabled: !hasSelection, action: () => onAction('fx:blend-multiply'), divider: true },
+      { label: 'Distort & Stylize: Zig-Zag', disabled: !hasSelection, action: () => onAction('fx:zigzag') },
+      { label: 'Distort & Stylize: Smooth Wave', disabled: !hasSelection, action: () => onAction('fx:zigzag-smooth') },
+      { label: 'Distort & Stylize: Roughen', disabled: !hasSelection, action: () => onAction('fx:roughen') },
+      { label: 'Distort & Stylize: Pucker (-)', disabled: !hasSelection, action: () => onAction('fx:pucker') },
+      { label: 'Distort & Stylize: Bloat (+)', disabled: !hasSelection, action: () => onAction('fx:bloat') },
+      { label: 'Distort & Stylize: Twist Swirl', disabled: !hasSelection, action: () => onAction('fx:twist'), divider: true },
       { label: 'Appearance & Effects Panel...', action: () => (onFocusPanel ?? onTogglePanel)('appearance') },
     ],
     View: [
@@ -349,9 +371,11 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
       { label: 'Object Snap (OSNAP)', checked: view.snapToPoint, action: () => setView((v) => ({ ...v, snapToPoint: !v.snapToPoint, snapToObject: !v.snapToPoint })) },
       { label: 'OSNAP: End Point', checked: view.snapEndpoints ?? true, action: () => setView((v) => ({ ...v, snapEndpoints: !(v.snapEndpoints ?? true) })) },
       { label: 'OSNAP: Mid Point', checked: view.snapMidpoints ?? true, action: () => setView((v) => ({ ...v, snapMidpoints: !(v.snapMidpoints ?? true) })) },
+      { label: 'OSNAP: Center Point', checked: view.snapCenters ?? true, action: () => setView((v) => ({ ...v, snapCenters: !(v.snapCenters ?? true) })) },
       { label: 'OSNAP: Intersection Point', checked: view.snapIntersections ?? true, action: () => setView((v) => ({ ...v, snapIntersections: !(v.snapIntersections ?? true) })) },
       { label: 'OSNAP: Perpendicular Point', checked: view.snapPerpendicular ?? true, action: () => setView((v) => ({ ...v, snapPerpendicular: !(v.snapPerpendicular ?? true) })) },
-      { label: 'OSNAP: Vertex Point', checked: view.snapVertices ?? true, action: () => setView((v) => ({ ...v, snapVertices: !(v.snapVertices ?? true) })), divider: true },
+      { label: 'OSNAP: Vertex Point', checked: view.snapVertices ?? true, action: () => setView((v) => ({ ...v, snapVertices: !(v.snapVertices ?? true) })) },
+      { label: 'OSNAP: Nearest Edge Point', checked: Boolean(view.snapNearest), action: () => setView((v) => ({ ...v, snapNearest: !v.snapNearest })), divider: true },
       { label: 'Polar Tracking', checked: view.polarEnabled ?? true, action: () => setView((v) => ({ ...v, polarEnabled: !(v.polarEnabled ?? true) })) },
       { label: 'Polar: 30° / 45° / 60° / 75° / 90°', checked: (view.polarPreset ?? '30-45-60-75-90') === '30-45-60-75-90', action: () => setView((v) => ({ ...v, polarEnabled: true, polarPreset: '30-45-60-75-90' as PolarPreset })) },
       { label: 'Polar: 15° Increment', checked: view.polarPreset === '15', action: () => setView((v) => ({ ...v, polarEnabled: true, polarPreset: '15' as PolarPreset })) },
@@ -454,17 +478,19 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
         className="h-8 px-2 bg-[var(--vm-bg-app)] border-b border-[var(--vm-border)] flex items-center justify-between gap-2"
       >
         <div className="flex items-center gap-1 min-w-0">
-          {/* Original Vector Master Emblem */}
+          {/* Vector Master Brand Emblem */}
           <button
             type="button"
             onClick={onToggleHomeView}
             title="VECTOR MASTER — Toggle Home / Workspace"
-            className="w-6 h-6 rounded-sm bg-[#231910] border border-amber-500/70 flex items-center justify-center shrink-0 mr-1 hover:border-amber-400 transition-colors"
+            className="w-6 h-6 rounded-sm overflow-hidden border border-white/15 flex items-center justify-center shrink-0 mr-1 hover:border-sky-400 transition-colors bg-[#090D52]"
           >
-            <svg viewBox="0 0 24 24" className="w-3.5 h-3.5" fill="none">
-              <path d="M4.5 18L10 5.5L14 14L19.5 5.5" stroke="#F59E0B" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
-              <circle cx="19.5" cy="5.5" r="1.8" fill="#FBBF24" />
-            </svg>
+            <img
+              src="./assets/aistudio/Vector_Master_Gradient_Icon_c79e809e.png"
+              alt="VECTOR MASTER"
+              className="w-full h-full object-cover"
+              draggable={false}
+            />
           </button>
 
           {/* Menu Bar */}
@@ -563,6 +589,20 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
             <Save className="w-3 h-3 text-sky-400" />
             <span className="hidden sm:inline">Save</span>
           </button>
+          {onToggleLiveSync && (
+            <button
+              type="button"
+              onClick={onToggleLiveSync}
+              title={liveSyncEnabled ? 'Live Cross-Tab Sync Enabled (Click to Pause)' : 'Live Cross-Tab Sync Paused (Click to Enable)'}
+              className={`hidden xl:flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono-tabular border whitespace-nowrap transition-colors ${
+                liveSyncEnabled
+                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                  : 'bg-[var(--vm-bg-elevated)] border-[var(--vm-border)] text-[var(--vm-text-muted)]'
+              }`}
+            >
+              <span>{liveSyncEnabled ? 'SYNC ON' : 'SYNC OFF'}</span>
+            </button>
+          )}
 
           {/* Workspace Selector */}
           <select
@@ -1237,6 +1277,23 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
               </label>
             )}
 
+            {activeTool === 'eraser' && (
+              <label className="flex items-center gap-1.5 border-l border-[var(--vm-border)] pl-2 text-[var(--vm-text-secondary)]">
+                <span className="text-[11px] text-rose-300 whitespace-nowrap">Eraser Radius:</span>
+                <input
+                  type="number"
+                  min={3}
+                  max={96}
+                  value={toolOptions.eraserSize}
+                  onChange={(e) =>
+                    setToolOptions((p) => ({ ...p, eraserSize: Math.max(3, Math.min(96, Number(e.target.value) || 16)) }))
+                  }
+                  className="w-12 px-1 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-center"
+                />
+                <span className="text-[10px] text-[var(--vm-text-muted)]">px</span>
+              </label>
+            )}
+
             {activeTool === 'preset-shape' && (
               <div className="flex items-center gap-1.5 border-l border-[var(--vm-border)] pl-2">
                 <span className="text-[11px] text-[var(--vm-text-muted)] whitespace-nowrap">Preset Shape:</span>
@@ -1366,6 +1423,15 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
                 <button
                   type="button"
                   disabled={!hasSelection}
+                  onClick={() => onApplyRepeatGrid?.(toolOptions.repeatRows, toolOptions.repeatCols, toolOptions.repeatGap, 0, true)}
+                  className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-sky-400 disabled:opacity-40 whitespace-nowrap"
+                  title="Half-step offset Brick Tile Grid"
+                >
+                  Brick
+                </button>
+                <button
+                  type="button"
+                  disabled={!hasSelection}
                   onClick={() => onApplyRepeatGrid?.(1, 1, toolOptions.repeatGap, 6)}
                   className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-sky-400 disabled:opacity-40 whitespace-nowrap"
                 >
@@ -1378,6 +1444,80 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
                   className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-sky-400 disabled:opacity-40 whitespace-nowrap"
                 >
                   Radial 8×
+                </button>
+              </div>
+            )}
+
+            {activeTool === 'vector-grid' && (
+              <div className="flex items-center gap-1.5 border-l border-[var(--vm-border)] pl-2">
+                <span className="text-[11px] text-sky-300 font-medium whitespace-nowrap">Vector Grid:</span>
+                <select
+                  aria-label="Vector Grid Pattern"
+                  value={toolOptions.vectorGridPattern}
+                  onChange={(e) => setToolOptions((p) => ({ ...p, vectorGridPattern: e.target.value as VectorGridPattern }))}
+                  className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-[11px]"
+                >
+                  <option value="lines">Line Grid</option>
+                  <option value="dots">Dot Grid</option>
+                  <option value="crosshairs">Crosshairs</option>
+                  <option value="isometric">Isometric</option>
+                </select>
+                <span className="text-[11px] text-[var(--vm-text-muted)]">Cols</span>
+                <input
+                  type="number"
+                  min={2}
+                  max={24}
+                  value={toolOptions.vectorGridCols}
+                  onChange={(e) =>
+                    setToolOptions((p) => ({ ...p, vectorGridCols: Math.max(2, Math.min(24, Number(e.target.value) || 6)) }))
+                  }
+                  className="w-11 px-1 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-center"
+                />
+                <span className="text-[11px] text-[var(--vm-text-muted)]">Rows</span>
+                <input
+                  type="number"
+                  min={2}
+                  max={24}
+                  value={toolOptions.vectorGridRows}
+                  onChange={(e) =>
+                    setToolOptions((p) => ({ ...p, vectorGridRows: Math.max(2, Math.min(24, Number(e.target.value) || 6)) }))
+                  }
+                  className="w-11 px-1 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-center"
+                />
+                {(toolOptions.vectorGridPattern === 'dots' || toolOptions.vectorGridPattern === 'crosshairs') && (
+                  <>
+                    <span className="text-[11px] text-[var(--vm-text-muted)]">
+                      {toolOptions.vectorGridPattern === 'dots' ? 'Dot R' : 'Tick'}
+                    </span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={28}
+                      value={toolOptions.vectorGridDotRadius}
+                      onChange={(e) =>
+                        setToolOptions((p) => ({
+                          ...p,
+                          vectorGridDotRadius: Math.max(1, Math.min(28, Number(e.target.value) || 4)),
+                        }))
+                      }
+                      className="w-11 px-1 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-center"
+                    />
+                  </>
+                )}
+                <label className="flex items-center gap-1 text-[11px] text-[var(--vm-text-secondary)] cursor-pointer whitespace-nowrap">
+                  <input
+                    type="checkbox"
+                    checked={toolOptions.vectorGridIncludeBorder}
+                    onChange={(e) => setToolOptions((p) => ({ ...p, vectorGridIncludeBorder: e.target.checked }))}
+                  />
+                  <span>Border</span>
+                </label>
+                <button
+                  type="button"
+                  onClick={() => onInsertVectorGrid?.()}
+                  className="px-2 py-0.5 rounded bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-medium whitespace-nowrap"
+                >
+                  Generate Grid
                 </button>
               </div>
             )}
@@ -1433,6 +1573,349 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
                   ))}
                 </select>
               </div>
+            )}
+
+            {activeTool === 'qr-code' && (
+              <div className="flex items-center gap-1.5 border-l border-[var(--vm-border)] pl-2">
+                <span className="text-[11px] text-sky-300 font-medium flex items-center gap-1 whitespace-nowrap">
+                  <QrCode className="w-3.5 h-3.5" />
+                  <span>QR Payload:</span>
+                </span>
+                <input
+                  type="text"
+                  value={toolOptions.qrText}
+                  onChange={(e) => setToolOptions((p) => ({ ...p, qrText: e.target.value }))}
+                  placeholder="https://vectormaster.studio"
+                  className="w-40 px-2 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-[11px] font-mono-tabular focus:outline-none focus:border-sky-500"
+                />
+                <select
+                  aria-label="QR Module Style"
+                  value={toolOptions.qrStyle}
+                  onChange={(e) => setToolOptions((p) => ({ ...p, qrStyle: e.target.value as QrModuleStyle }))}
+                  className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-[11px]"
+                >
+                  <option value="square">Square</option>
+                  <option value="rounded">Rounded</option>
+                  <option value="dots">Dots</option>
+                </select>
+                <select
+                  aria-label="QR Error Correction"
+                  value={toolOptions.qrEcc}
+                  onChange={(e) => setToolOptions((p) => ({ ...p, qrEcc: e.target.value as QrErrorCorrectionLevel }))}
+                  className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-[11px] font-mono-tabular"
+                >
+                  <option value="L">ECC L</option>
+                  <option value="M">ECC M</option>
+                  <option value="Q">ECC Q</option>
+                  <option value="H">ECC H</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={() => onOpenQrModal?.()}
+                  className="px-2 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-sky-400 text-[11px] whitespace-nowrap"
+                >
+                  QR Studio...
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onInsertQuickQr?.()}
+                  className="px-2 py-0.5 rounded bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-medium whitespace-nowrap"
+                >
+                  Insert QR
+                </button>
+              </div>
+            )}
+
+            {activeTool === 'magic-wand' && (
+              <div className="flex items-center gap-1.5 border-l border-[var(--vm-border)] pl-2">
+                <span className="text-[11px] text-sky-300 whitespace-nowrap">Tolerance:</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={255}
+                  value={toolOptions.magicWandTolerance}
+                  onChange={(e) =>
+                    setToolOptions((p) => ({
+                      ...p,
+                      magicWandTolerance: Math.max(0, Math.min(255, Number(e.target.value) || 0)),
+                    }))
+                  }
+                  className="w-12 px-1 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-center"
+                />
+                <label className="flex items-center gap-1 text-[11px] text-[var(--vm-text-secondary)] cursor-pointer whitespace-nowrap">
+                  <input
+                    type="checkbox"
+                    checked={toolOptions.magicWandMatchStroke}
+                    onChange={(e) => setToolOptions((p) => ({ ...p, magicWandMatchStroke: e.target.checked }))}
+                  />
+                  <span>Match Stroke</span>
+                </label>
+              </div>
+            )}
+
+            {activeTool === 'symbol' && (
+              <div className="flex items-center gap-1.5 border-l border-[var(--vm-border)] pl-2">
+                <span className="text-[11px] text-sky-300 whitespace-nowrap">Stamp:</span>
+                <select
+                  value={toolOptions.symbolPreset}
+                  onChange={(e) => setToolOptions((p) => ({ ...p, symbolPreset: e.target.value as SymbolStampPreset }))}
+                  className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-[11px]"
+                >
+                  <option value="star">Star</option>
+                  <option value="sparkle">Sparkle</option>
+                  <option value="heart">Heart</option>
+                  <option value="badge">Badge</option>
+                  <option value="hexagon">Hexagon</option>
+                  <option value="bolt">Lightning</option>
+                </select>
+                <span className="text-[11px] text-[var(--vm-text-muted)]">Size:</span>
+                <input
+                  type="number"
+                  min={16}
+                  max={200}
+                  value={toolOptions.symbolSize}
+                  onChange={(e) =>
+                    setToolOptions((p) => ({ ...p, symbolSize: Math.max(16, Math.min(200, Number(e.target.value) || 44)) }))
+                  }
+                  className="w-12 px-1 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-center"
+                />
+              </div>
+            )}
+
+            {activeTool === 'graph' && (
+              <div className="flex items-center gap-1.5 border-l border-[var(--vm-border)] pl-2">
+                <span className="text-[11px] text-sky-300 whitespace-nowrap">Chart:</span>
+                <select
+                  value={toolOptions.graphType}
+                  onChange={(e) => setToolOptions((p) => ({ ...p, graphType: e.target.value as GraphChartType }))}
+                  className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-[11px]"
+                >
+                  <option value="bar">Bar Chart</option>
+                  <option value="line">Line Chart</option>
+                  <option value="donut">Donut Chart</option>
+                </select>
+                <span className="text-[11px] text-[var(--vm-text-muted)]">Data:</span>
+                <input
+                  type="text"
+                  value={toolOptions.graphValues}
+                  onChange={(e) => setToolOptions((p) => ({ ...p, graphValues: e.target.value }))}
+                  placeholder="42, 72, 56, 94"
+                  className="w-32 px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-[11px]"
+                />
+              </div>
+            )}
+
+            {activeTool === 'blend' && (
+              <label className="flex items-center gap-1.5 border-l border-[var(--vm-border)] pl-2 text-[var(--vm-text-secondary)]">
+                <span className="text-[11px] text-sky-300 whitespace-nowrap">Blend Steps:</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={24}
+                  value={toolOptions.blendSteps}
+                  onChange={(e) =>
+                    setToolOptions((p) => ({ ...p, blendSteps: Math.max(1, Math.min(24, Number(e.target.value) || 6)) }))
+                  }
+                  className="w-12 px-1 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-center"
+                />
+              </label>
+            )}
+
+            {activeTool === 'paintbrush' && (
+              <label className="flex items-center gap-1.5 border-l border-[var(--vm-border)] pl-2 text-[var(--vm-text-secondary)]">
+                <span className="text-[11px] text-sky-300 whitespace-nowrap">Taper:</span>
+                <select
+                  value={toolOptions.brushTaper}
+                  onChange={(e) =>
+                    setToolOptions((p) => ({
+                      ...p,
+                      brushTaper: e.target.value as ToolOptions['brushTaper'],
+                    }))
+                  }
+                  className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-[11px]"
+                >
+                  <option value="none">Uniform</option>
+                  <option value="taper-both">Taper Ends</option>
+                  <option value="calligraphic">Calligraphic</option>
+                </select>
+              </label>
+            )}
+
+            {activeTool === 'mesh' && (
+              <div className="flex items-center gap-1 border-l border-[var(--vm-border)] pl-2">
+                <span className="text-[11px] text-sky-300 whitespace-nowrap">Mesh Grid:</span>
+                {([2, 3, 4] as const).map((sz) => (
+                  <button
+                    key={sz}
+                    type="button"
+                    onClick={() => setToolOptions((p) => ({ ...p, meshGridSize: sz }))}
+                    className={`px-1.5 py-0.5 rounded border text-[10px] font-mono-tabular ${
+                      toolOptions.meshGridSize === sz
+                        ? 'bg-sky-500/20 border-sky-400 text-sky-300'
+                        : 'bg-[var(--vm-bg-app)] border-[var(--vm-border)] text-[var(--vm-text-secondary)]'
+                    }`}
+                  >
+                    {sz}×{sz}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {activeTool === 'gradient' && (
+              <div className="flex items-center gap-1.5 border-l border-[var(--vm-border)] pl-2">
+                <span className="text-[11px] text-amber-300 whitespace-nowrap">Gradient:</span>
+                <select
+                  aria-label="Gradient Preset"
+                  value=""
+                  disabled={!hasSelection}
+                  onChange={(e) => {
+                    if (e.target.value) onAction(`prop:gradient:apply:${e.target.value}`);
+                  }}
+                  className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-[11px] disabled:opacity-40 max-w-[135px]"
+                >
+                  <option value="" disabled>Apply Preset...</option>
+                  {GRADIENT_PRESETS.map((gp) => (
+                    <option key={gp.id} value={gp.id}>{gp.name}</option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={!hasSelection}
+                  onClick={() => onAction('prop:gradient:toggle-type')}
+                  className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-amber-400 text-[10px] disabled:opacity-40 whitespace-nowrap"
+                >
+                  Linear / Radial
+                </button>
+                <button
+                  type="button"
+                  disabled={!hasSelection}
+                  onClick={() => onAction('prop:gradient:reverse')}
+                  className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-amber-400 text-[10px] disabled:opacity-40 whitespace-nowrap"
+                >
+                  Reverse
+                </button>
+              </div>
+            )}
+
+            {(activeTool === 'rotate' || activeTool === 'scale' || activeTool === 'shear' || activeTool === 'reflect') && (
+              <div className="flex items-center gap-1 border-l border-[var(--vm-border)] pl-2">
+                <span className="text-[11px] text-sky-300 whitespace-nowrap">Quick Transform:</span>
+                {activeTool === 'rotate' && (
+                  <>
+                    <button type="button" disabled={!hasSelection} onClick={() => onAction('obj:rotate-ccw')} className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-sky-400 text-[10px] disabled:opacity-40 whitespace-nowrap">-90°</button>
+                    <button type="button" disabled={!hasSelection} onClick={() => onAction('obj:rotate-45')} className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-sky-400 text-[10px] disabled:opacity-40 whitespace-nowrap">+45°</button>
+                    <button type="button" disabled={!hasSelection} onClick={() => onAction('obj:rotate-cw')} className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-sky-400 text-[10px] disabled:opacity-40 whitespace-nowrap">+90°</button>
+                  </>
+                )}
+                {activeTool === 'scale' && (
+                  <>
+                    <button type="button" disabled={!hasSelection} onClick={() => onAction('obj:scale:0.5')} className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-sky-400 text-[10px] disabled:opacity-40 whitespace-nowrap">50%</button>
+                    <button type="button" disabled={!hasSelection} onClick={() => onAction('obj:scale:0.8')} className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-sky-400 text-[10px] disabled:opacity-40 whitespace-nowrap">80%</button>
+                    <button type="button" disabled={!hasSelection} onClick={() => onAction('obj:scale:1.25')} className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-sky-400 text-[10px] disabled:opacity-40 whitespace-nowrap">125%</button>
+                    <button type="button" disabled={!hasSelection} onClick={() => onAction('obj:scale:2')} className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-sky-400 text-[10px] disabled:opacity-40 whitespace-nowrap">200%</button>
+                  </>
+                )}
+                {activeTool === 'shear' && (
+                  <button type="button" disabled={!hasSelection} onClick={() => onAction('obj:reset-skew')} className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-sky-400 text-[10px] disabled:opacity-40 whitespace-nowrap">Reset Skew</button>
+                )}
+                {activeTool === 'reflect' && (
+                  <>
+                    <button type="button" disabled={!hasSelection} onClick={() => onAction('obj:flip-h')} className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-sky-400 text-[10px] disabled:opacity-40 whitespace-nowrap">Flip Horizontal</button>
+                    <button type="button" disabled={!hasSelection} onClick={() => onAction('obj:flip-v')} className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-sky-400 text-[10px] disabled:opacity-40 whitespace-nowrap">Flip Vertical</button>
+                  </>
+                )}
+              </div>
+            )}
+
+            {activeTool === 'artboard' && (
+              <div className="flex items-center gap-1.5 border-l border-[var(--vm-border)] pl-2">
+                <span className="text-[11px] text-sky-300 whitespace-nowrap">Artboard:</span>
+                <button
+                  type="button"
+                  onClick={() => onAction('artboard:add:1080:1080:Square')}
+                  className="px-1.5 py-0.5 rounded bg-sky-600 hover:bg-sky-500 text-white text-[10px] whitespace-nowrap"
+                >
+                  + New Square
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onAction('artboard:add:1920:1080:16x9')}
+                  className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-sky-400 text-[10px] whitespace-nowrap"
+                >
+                  + 1920×1080
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onAction('artboard:add:794:1123:A4')}
+                  className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-sky-400 text-[10px] whitespace-nowrap"
+                >
+                  + A4
+                </button>
+                {doc.artboards.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => onAction('artboard:delete')}
+                    className="px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/40 text-rose-300 hover:bg-rose-500/25 text-[10px] whitespace-nowrap"
+                  >
+                    Delete Active
+                  </button>
+                )}
+              </div>
+            )}
+
+            {activeTool === 'width' && (
+              <div className="flex items-center gap-1 border-l border-[var(--vm-border)] pl-2">
+                <span className="text-[11px] text-sky-300 whitespace-nowrap">Width Profile:</span>
+                <button type="button" disabled={!hasSelection} onClick={() => onAction('prop:widthProfile:reset')} className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-sky-400 text-[10px] disabled:opacity-40 whitespace-nowrap">Uniform</button>
+                <button type="button" disabled={!hasSelection} onClick={() => onAction('prop:widthProfile:taper')} className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-sky-400 text-[10px] disabled:opacity-40 whitespace-nowrap">Taper Ends</button>
+                <button type="button" disabled={!hasSelection} onClick={() => onAction('prop:widthProfile:calligraphic')} className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-sky-400 text-[10px] disabled:opacity-40 whitespace-nowrap">Calligraphic</button>
+              </div>
+            )}
+
+            {(activeTool === 'zoom' || activeTool === 'hand') && (
+              <div className="flex items-center gap-1 border-l border-[var(--vm-border)] pl-2">
+                <span className="text-[11px] text-sky-300 whitespace-nowrap">Navigate:</span>
+                <button type="button" onClick={() => onAction('view:zoom-out')} className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-sky-400 text-[10px] whitespace-nowrap">Zoom Out</button>
+                <button type="button" onClick={() => onAction('view:actual')} className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-sky-400 text-[10px] font-mono-tabular whitespace-nowrap">100%</button>
+                <button type="button" onClick={() => onAction('view:fit')} className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-sky-400 text-[10px] whitespace-nowrap">Fit</button>
+                <button type="button" onClick={() => onAction('view:zoom-in')} className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-sky-400 text-[10px] whitespace-nowrap">Zoom In</button>
+              </div>
+            )}
+
+            {activeTool === 'shape-builder' && (
+              <div className="flex items-center gap-1.5 border-l border-[var(--vm-border)] pl-2 text-[10px] text-[var(--vm-text-secondary)]">
+                <span className="text-sky-300 font-medium whitespace-nowrap">Shape Builder:</span>
+                <span className="whitespace-nowrap">Click overlap to Merge · Alt+Click to Subtract</span>
+              </div>
+            )}
+
+            {activeTool === 'eyedropper' && (
+              <div className="flex items-center gap-1.5 border-l border-[var(--vm-border)] pl-2 text-[10px] text-[var(--vm-text-secondary)]">
+                <span className="text-sky-300 font-medium whitespace-nowrap">Eyedropper:</span>
+                <span className="whitespace-nowrap">Click to sample style · Alt+Click to apply defaults</span>
+              </div>
+            )}
+
+            {(activeTool === 'pen' || activeTool === 'curvature') && (
+              <div className="flex items-center gap-1.5 border-l border-[var(--vm-border)] pl-2 text-[10px] text-[var(--vm-text-secondary)]">
+                <span className="text-sky-300 font-medium whitespace-nowrap">{activeTool === 'pen' ? 'Pen:' : 'Curvature:'}</span>
+                <span className="whitespace-nowrap">Click or drag points · Double-click or Enter to finish</span>
+              </div>
+            )}
+
+            {activeTool === 'type-on-path' && firstSel?.type === 'text' && firstSel.textOnPathData && (
+              <label className="flex items-center gap-1 border-l border-[var(--vm-border)] pl-2 text-[var(--vm-text-secondary)]">
+                <span className="text-[11px] text-amber-300 whitespace-nowrap">Path Offset:</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={85}
+                  value={firstSel.textPathStartOffset ?? 5}
+                  onChange={(e) => onAction(`prop:textPathStartOffset:${Math.max(0, Math.min(85, Number(e.target.value) || 0))}`)}
+                  className="w-12 px-1 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-center"
+                />
+                <span className="text-[10px] text-[var(--vm-text-muted)]">%</span>
+              </label>
             )}
 
             {firstSel?.type === 'text' && (

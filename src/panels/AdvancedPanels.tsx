@@ -1,10 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Download, Layers, Plus, Trash2 } from 'lucide-react';
+import { Check, Download, Layers, Plus, Printer, Trash2 } from 'lucide-react';
 import { normalizeHex } from '../engine/colorEngine';
 import { createDefaultFill, createDefaultStroke, createVectorObject } from '../engine/documentFactory';
 import {
   DEFAULT_DROP_SHADOW,
   DEFAULT_GLOW,
+  DEFAULT_INNER_SHADOW,
   hasActiveObjectEffects,
   normalizeAngleDeg,
   offsetToPolar,
@@ -12,8 +13,16 @@ import {
 } from '../engine/effectsEngine';
 import { getRegisteredCustomFonts, registerCustomFontBuffer } from '../engine/fontOutlineEngine';
 import { nextId, normalizePathToOrigin, svgDToPathData } from '../engine/pathEngine';
-import { Artboard, HistoryEntry, VectorDocument, VectorObject } from '../engine/types';
-import { arrayBufferToBase64, deleteCustomFont, saveCustomFont } from '../storage/projectStorage';
+import { PathDistortEffectType, PathDistortOptions } from '../engine/pathEffectsEngine';
+import { Artboard, DocumentCheckpoint, HistoryEntry, VectorDocument, VectorObject, WarpPresetId } from '../engine/types';
+import {
+  arrayBufferToBase64,
+  deleteCustomFont,
+  deleteDocumentCheckpoint,
+  listDocumentCheckpoints,
+  saveCustomFont,
+  saveDocumentCheckpoint,
+} from '../storage/projectStorage';
 import {
   BatchExportFormat,
   BatchExportProgress,
@@ -61,6 +70,11 @@ interface AdvancedPanelProps {
   onUnlinkSymbol?: () => void;
   customFontFamilies?: string[];
   onRefreshCustomFonts?: (selectedFamily?: string) => void;
+  onApplyWarpPreset?: (preset: WarpPresetId, bend?: number) => void;
+  onApplyPathDistortEffect?: (effect: PathDistortEffectType, options?: PathDistortOptions) => void;
+  onReplaceDoc?: (doc: VectorDocument, label?: string) => void;
+  liveSyncEnabled?: boolean;
+  onToggleLiveSync?: () => void;
 }
 
 export const TransformPanel: React.FC<AdvancedPanelProps> = ({ selectedObjects, onUpdateSelected }) => {
@@ -303,10 +317,13 @@ export const AppearancePanel: React.FC<AdvancedPanelProps> = ({
   onChangeDefaultFill,
   onChangeDefaultStroke,
   onChangeDefaultStrokeWidth,
+  onApplyWarpPreset,
+  onApplyPathDistortEffect,
 }) => {
   const [showFx, setShowFx] = useState(false);
   const [rememberedShadowAngle, setRememberedShadowAngle] = useState(63);
   const [rememberedGlowAngle, setRememberedGlowAngle] = useState(45);
+  const [rememberedInnerShadowAngle, setRememberedInnerShadowAngle] = useState(90);
   const obj = selectedObjects[0];
   const strokeColor = normalizeHex(obj?.stroke.color ?? defaultStrokeColor);
   const strokeWidth = obj ? obj.stroke.width : defaultStrokeWidth;
@@ -428,6 +445,59 @@ export const AppearancePanel: React.FC<AdvancedPanelProps> = ({
           </div>
         </div>
 
+        {obj && (obj.extraFills?.length ?? 0) > 0 && (
+          <div className="px-2.5 py-1.5 space-y-1 bg-[var(--vm-bg-app)]/40">
+            <div className="text-[10px] font-semibold text-[var(--vm-text-muted)]">Extra Fills</div>
+            {obj.extraFills!.map((ef, idx) => (
+              <div key={ef.id} className="flex items-center justify-between gap-1.5">
+                <span className="text-[10px] text-[var(--vm-text-secondary)]">Fill #{idx + 2}</span>
+                <div className="flex items-center gap-1">
+                  <input
+                    type="color"
+                    value={normalizeHex(ef.fill.color)}
+                    onChange={(e) => {
+                      const col = e.target.value;
+                      onUpdateSelected((o) => ({
+                        extraFills: (o.extraFills ?? []).map((item) =>
+                          item.id === ef.id ? { ...item, fill: { ...item.fill, type: 'solid', color: col } } : item
+                        ),
+                      }), 'Extra Fill Color');
+                    }}
+                    className="w-5 h-4 rounded-xs border border-[var(--vm-border)] bg-transparent cursor-pointer"
+                  />
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    value={Math.round(ef.opacity * 100)}
+                    onChange={(e) => {
+                      const op = Math.max(0, Math.min(1, (Number(e.target.value) || 0) / 100));
+                      onUpdateSelected((o) => ({
+                        extraFills: (o.extraFills ?? []).map((item) =>
+                          item.id === ef.id ? { ...item, opacity: op } : item
+                        ),
+                      }), 'Extra Fill Opacity');
+                    }}
+                    className="w-11 px-1 py-0.5 rounded-xs bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-right font-mono-tabular text-[10px]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateSelected((o) => ({
+                        extraFills: (o.extraFills ?? []).filter((item) => item.id !== ef.id),
+                      }), 'Remove Extra Fill')
+                    }
+                    className="text-rose-400 hover:text-rose-300"
+                    title="Remove Fill"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
         {obj && (
           <label className="px-2.5 py-1.5 flex items-center justify-between gap-2 hover:bg-[var(--vm-bg-elevated)]/40 cursor-pointer">
             <span className="text-[var(--vm-text-secondary)]">Overprint Fill (Print)</span>
@@ -463,12 +533,14 @@ export const AppearancePanel: React.FC<AdvancedPanelProps> = ({
           </div>
         </div>
 
-        {/* FX Expandable Section (Drop Shadow, Glow & Gaussian Blur) */}
+        {/* FX Expandable Section (Drop Shadow, Glow, Inner Shadow, Gaussian Blur & Warp Envelope) */}
         {(showFx || (obj && hasActiveObjectEffects(obj.effects))) && obj && (() => {
           const shadow = obj.effects.dropShadow ?? { ...DEFAULT_DROP_SHADOW, enabled: false };
           const shadowPolar = offsetToPolar(shadow.dx, shadow.dy, rememberedShadowAngle);
           const glow = obj.effects.glow ?? { ...DEFAULT_GLOW, enabled: false };
           const glowPolar = offsetToPolar(glow.dx ?? 0, glow.dy ?? 0, rememberedGlowAngle);
+          const innerShadow = obj.effects.innerShadow ?? { ...DEFAULT_INNER_SHADOW, enabled: false };
+          const innerShadowPolar = offsetToPolar(innerShadow.dx, innerShadow.dy, rememberedInnerShadowAngle);
 
           const updateShadowPolar = (nextAngle: number, nextDist: number) => {
             const cleanAngle = normalizeAngleDeg(nextAngle);
@@ -820,6 +892,144 @@ export const AppearancePanel: React.FC<AdvancedPanelProps> = ({
                 </div>
               </div>
 
+              {/* Inner Shadow Controls */}
+              <div className="space-y-2 pt-2 border-t border-[var(--vm-border-subtle)]">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="flex items-center gap-1.5 font-medium cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(obj.effects.innerShadow?.enabled)}
+                      onChange={(e) =>
+                        onUpdateSelected(
+                          (o) => ({
+                            effects: {
+                              ...o.effects,
+                              innerShadow: {
+                                ...(o.effects.innerShadow ?? DEFAULT_INNER_SHADOW),
+                                enabled: e.target.checked,
+                              },
+                            },
+                          }),
+                          'Toggle Inner Shadow'
+                        )
+                      }
+                    />
+                    <span>Inner Shadow</span>
+                  </label>
+                  <label className="relative w-5 h-4 rounded-[1px] border border-[var(--vm-border)] cursor-pointer overflow-hidden" title="Inner Shadow Color">
+                    <input
+                      type="color"
+                      aria-label="Inner Shadow Color"
+                      value={normalizeHex(innerShadow.color)}
+                      onChange={(e) =>
+                        onUpdateSelected(
+                          (o) => ({
+                            effects: {
+                              ...o.effects,
+                              innerShadow: {
+                                ...(o.effects.innerShadow ?? DEFAULT_INNER_SHADOW),
+                                enabled: true,
+                                color: e.target.value,
+                              },
+                            },
+                          }),
+                          'Inner Shadow Color'
+                        )
+                      }
+                      className="opacity-0 w-full h-full cursor-pointer"
+                    />
+                    <span className="absolute inset-0 pointer-events-none" style={{ backgroundColor: normalizeHex(innerShadow.color) }} />
+                  </label>
+                </div>
+
+                <EffectAngleDistanceControl
+                  wheelLabel="Inner Shadow Angle Wheel"
+                  angle={innerShadowPolar.angleDeg}
+                  distance={innerShadowPolar.distance}
+                  maxDistance={32}
+                  onChangePolar={(nextAngle, nextDist) => {
+                    const cleanAngle = normalizeAngleDeg(nextAngle);
+                    setRememberedInnerShadowAngle(cleanAngle);
+                    const { dx, dy } = polarToOffset(cleanAngle, nextDist);
+                    onUpdateSelected(
+                      (o) => ({
+                        effects: {
+                          ...o.effects,
+                          innerShadow: {
+                            ...(o.effects.innerShadow ?? DEFAULT_INNER_SHADOW),
+                            enabled: true,
+                            dx,
+                            dy,
+                          },
+                        },
+                      }),
+                      'Inner Shadow Angle & Distance'
+                    );
+                  }}
+                />
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="space-y-0.5">
+                    <div className="flex items-center justify-between text-[10px]">
+                      <span className="text-[var(--vm-text-muted)]">Blur</span>
+                      <span className="font-mono-tabular text-[var(--vm-text-secondary)]">{innerShadow.blur}px</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={32}
+                      aria-label="Inner Shadow Blur"
+                      value={innerShadow.blur}
+                      onChange={(e) =>
+                        onUpdateSelected(
+                          (o) => ({
+                            effects: {
+                              ...o.effects,
+                              innerShadow: {
+                                ...(o.effects.innerShadow ?? DEFAULT_INNER_SHADOW),
+                                enabled: true,
+                                blur: Number(e.target.value),
+                              },
+                            },
+                          }),
+                          'Inner Shadow Blur'
+                        )
+                      }
+                      className="w-full accent-sky-500"
+                    />
+                  </div>
+                  <div className="space-y-0.5">
+                    <div className="flex items-center justify-between text-[10px]">
+                      <span className="text-[var(--vm-text-muted)]">Opacity</span>
+                      <span className="font-mono-tabular text-[var(--vm-text-secondary)]">{Math.round(innerShadow.opacity * 100)}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      aria-label="Inner Shadow Opacity"
+                      value={Math.round(innerShadow.opacity * 100)}
+                      onChange={(e) =>
+                        onUpdateSelected(
+                          (o) => ({
+                            effects: {
+                              ...o.effects,
+                              innerShadow: {
+                                ...(o.effects.innerShadow ?? DEFAULT_INNER_SHADOW),
+                                enabled: true,
+                                opacity: Number(e.target.value) / 100,
+                              },
+                            },
+                          }),
+                          'Inner Shadow Opacity'
+                        )
+                      }
+                      className="w-full accent-sky-500"
+                    />
+                  </div>
+                </div>
+              </div>
+
               {/* Gaussian Blur Controls */}
               <div className="space-y-1.5 pt-2 border-t border-[var(--vm-border-subtle)]">
                 <label className="flex items-center justify-between font-medium cursor-pointer">
@@ -862,6 +1072,74 @@ export const AppearancePanel: React.FC<AdvancedPanelProps> = ({
                   </div>
                 )}
               </div>
+
+              {onApplyWarpPreset && (
+                <div className="space-y-1.5 pt-2 border-t border-[var(--vm-border-subtle)]">
+                  <div className="font-medium text-[var(--vm-text-secondary)]">Warp Envelope Mesh</div>
+                  <div className="grid grid-cols-3 gap-1">
+                    {(['arc', 'arch', 'bulge', 'flag', 'wave', 'fisheye'] as WarpPresetId[]).map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => onApplyWarpPreset(preset, 0.35)}
+                        className="px-1.5 py-1 rounded-xs bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] hover:border-sky-500 text-[10px] capitalize"
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {onApplyPathDistortEffect && (
+                <div className="space-y-1.5 pt-2 border-t border-[var(--vm-border-subtle)]">
+                  <div className="font-medium text-[var(--vm-text-secondary)]">Distort &amp; Stylize Path</div>
+                  <div className="grid grid-cols-3 gap-1">
+                    <button
+                      type="button"
+                      onClick={() => onApplyPathDistortEffect('zigzag', { amount: 10, detail: 4, smooth: false })}
+                      className="px-1.5 py-1 rounded-xs bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] hover:border-sky-500 text-[10px]"
+                    >
+                      Zig-Zag
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onApplyPathDistortEffect('zigzag', { amount: 10, detail: 4, smooth: true })}
+                      className="px-1.5 py-1 rounded-xs bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] hover:border-sky-500 text-[10px]"
+                    >
+                      Smooth Wave
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onApplyPathDistortEffect('roughen', { amount: 8, detail: 4, seed: Date.now() % 9999 })}
+                      className="px-1.5 py-1 rounded-xs bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] hover:border-sky-500 text-[10px]"
+                    >
+                      Roughen
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onApplyPathDistortEffect('pucker', { amount: 0.38 })}
+                      className="px-1.5 py-1 rounded-xs bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] hover:border-sky-500 text-[10px]"
+                    >
+                      Pucker (-)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onApplyPathDistortEffect('bloat', { amount: 0.38 })}
+                      className="px-1.5 py-1 rounded-xs bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] hover:border-sky-500 text-[10px]"
+                    >
+                      Bloat (+)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onApplyPathDistortEffect('twist', { amount: 65, detail: 4 })}
+                      className="px-1.5 py-1 rounded-xs bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] hover:border-sky-500 text-[10px]"
+                    >
+                      Twist Swirl
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           );
         })()}
@@ -893,16 +1171,36 @@ export const AppearancePanel: React.FC<AdvancedPanelProps> = ({
           <button
             type="button"
             disabled={!obj}
+            onClick={() =>
+              obj &&
+              onUpdateSelected(
+                (o) => ({
+                  extraFills: [
+                    ...(o.extraFills ?? []),
+                    { id: nextId('xf'), fill: createDefaultFill({ color: '#38BDF8' }), opacity: 0.45 },
+                  ],
+                }),
+                'Add Secondary Fill'
+              )
+            }
+            title="Add New Fill Appearance"
+            className="px-1.5 py-0.5 rounded-xs text-[10px] text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)] disabled:opacity-40"
+          >
+            + Fill
+          </button>
+          <button
+            type="button"
+            disabled={!obj}
             onClick={() => setShowFx((s) => !s)}
-            title="Add / Toggle Effects (Drop Shadow, Glow & Blur)"
+            title="Add / Toggle Effects (Drop Shadow, Glow, Inner Shadow, Blur & Warp)"
             className="px-1.5 py-0.5 rounded-xs text-[10px] italic font-serif text-[var(--vm-text-secondary)] hover:text-sky-400 hover:bg-[var(--vm-bg-elevated)] disabled:opacity-40"
           >
             fx.
           </button>
         </div>
-        {obj && obj.extraStrokes && obj.extraStrokes.length > 0 && (
+        {obj && ((obj.extraStrokes?.length ?? 0) + (obj.extraFills?.length ?? 0)) > 0 && (
           <span className="text-[10px] text-[var(--vm-text-muted)] font-mono-tabular">
-            +{obj.extraStrokes.length} extra
+            +{(obj.extraStrokes?.length ?? 0) + (obj.extraFills?.length ?? 0)} extra
           </span>
         )}
       </div>
@@ -1085,25 +1383,90 @@ export const CharacterParagraphPanel: React.FC<AdvancedPanelProps> = ({
         </label>
       </div>
 
-      {/* Text Box Mode */}
+      {/* Text Box Mode + Multi-Column Area Layout + Quick Rich Spans */}
       {!obj.textOnPathData && (
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-[11px] text-[var(--vm-text-muted)]">Text Box</span>
-          <div className="flex rounded bg-[var(--vm-bg-elevated)] p-0.5 border border-[var(--vm-border)]">
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] text-[var(--vm-text-muted)]">Text Box</span>
+            <div className="flex rounded bg-[var(--vm-bg-elevated)] p-0.5 border border-[var(--vm-border)]">
+              <button
+                type="button"
+                onClick={() => onUpdateSelected({ textBoxMode: 'point' }, 'Point Text')}
+                className={`px-2 py-0.5 rounded text-[10px] ${(obj.textBoxMode ?? 'point') === 'point' ? 'bg-sky-600 text-white' : 'text-[var(--vm-text-secondary)]'}`}
+              >
+                Point
+              </button>
+              <button
+                type="button"
+                onClick={() => onUpdateSelected({ textBoxMode: 'area' }, 'Area Text Wrap')}
+                className={`px-2 py-0.5 rounded text-[10px] ${obj.textBoxMode === 'area' ? 'bg-sky-600 text-white' : 'text-[var(--vm-text-secondary)]'}`}
+              >
+                Area Wrap
+              </button>
+            </div>
+          </div>
+
+          {obj.textBoxMode === 'area' && (
+            <div className="grid grid-cols-2 gap-2">
+              <label className="space-y-1">
+                <span className="text-[10px] text-[var(--vm-text-muted)]">Columns</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={4}
+                  value={obj.textColumns ?? 1}
+                  onChange={(e) =>
+                    onUpdateSelected(
+                      { textColumns: Math.max(1, Math.min(4, Number(e.target.value) || 1)) },
+                      'Area Text Columns'
+                    )
+                  }
+                  className="w-full px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] font-mono-tabular"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-[10px] text-[var(--vm-text-muted)]">Column Gap (px)</span>
+                <input
+                  type="number"
+                  min={4}
+                  max={80}
+                  value={obj.textColumnGap ?? 18}
+                  onChange={(e) =>
+                    onUpdateSelected(
+                      { textColumnGap: Math.max(4, Math.min(80, Number(e.target.value) || 18)) },
+                      'Column Gap'
+                    )
+                  }
+                  className="w-full px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] font-mono-tabular"
+                />
+              </label>
+            </div>
+          )}
+
+          <div className="flex items-center gap-1">
             <button
               type="button"
-              onClick={() => onUpdateSelected({ textBoxMode: 'point' }, 'Point Text')}
-              className={`px-2 py-0.5 rounded text-[10px] ${(obj.textBoxMode ?? 'point') === 'point' ? 'bg-sky-600 text-white' : 'text-[var(--vm-text-secondary)]'}`}
+              onClick={() => {
+                const firstWordEnd = Math.max(1, (obj.text ?? '').search(/\s/));
+                const end = firstWordEnd > 0 ? firstWordEnd : (obj.text ?? '').length;
+                onUpdateSelected(
+                  { textSpans: [{ start: 0, end, color: '#0EA5E9', fontWeight: 700 }] },
+                  'Accent First Word'
+                );
+              }}
+              className="flex-1 py-1 px-1.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500 text-[10px]"
             >
-              Point
+              Highlight 1st Word
             </button>
-            <button
-              type="button"
-              onClick={() => onUpdateSelected({ textBoxMode: 'area' }, 'Area Text Wrap')}
-              className={`px-2 py-0.5 rounded text-[10px] ${obj.textBoxMode === 'area' ? 'bg-sky-600 text-white' : 'text-[var(--vm-text-secondary)]'}`}
-            >
-              Area Wrap
-            </button>
+            {obj.textSpans && obj.textSpans.length > 0 && (
+              <button
+                type="button"
+                onClick={() => onUpdateSelected({ textSpans: undefined }, 'Clear Inline Spans')}
+                className="py-1 px-2 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-rose-400 text-[10px]"
+              >
+                Clear Spans
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -1276,27 +1639,124 @@ export const ArtboardsPanel: React.FC<AdvancedPanelProps> = ({ doc, onCommitDoc,
   );
 };
 
-export const HistoryPanel: React.FC<AdvancedPanelProps> = ({ history, historyIndex, onJumpHistory }) => (
-  <div className="p-2 space-y-1 text-xs max-h-80 overflow-y-auto">
-    {history.map((entry, idx) => (
-      <button
-        key={entry.id}
-        type="button"
-        onClick={() => onJumpHistory(idx)}
-        className={`w-full px-2.5 py-1.5 rounded text-left flex items-center justify-between ${
-          idx === historyIndex
-            ? 'bg-sky-600 text-white font-medium'
-            : idx > historyIndex
-              ? 'text-[var(--vm-text-muted)] opacity-50 hover:bg-[var(--vm-bg-elevated)]'
-              : 'text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]'
-        }`}
-      >
-        <span className="truncate">{entry.label}</span>
-        <span className="text-[10px] font-mono-tabular opacity-75">#{idx + 1}</span>
-      </button>
-    ))}
-  </div>
-);
+export const HistoryPanel: React.FC<AdvancedPanelProps> = ({
+  doc,
+  history,
+  historyIndex,
+  onJumpHistory,
+  onReplaceDoc,
+  liveSyncEnabled = true,
+  onToggleLiveSync,
+}) => {
+  const [cpLabel, setCpLabel] = useState('');
+  const [checkpoints, setCheckpoints] = useState<DocumentCheckpoint[]>([]);
+
+  const reloadCheckpoints = async () => {
+    try {
+      const list = await listDocumentCheckpoints(doc.id);
+      setCheckpoints(list);
+    } catch {
+      // ignore IndexedDB unavailable
+    }
+  };
+
+  useEffect(() => {
+    void reloadCheckpoints();
+  }, [doc.id]);
+
+  return (
+    <div className="p-2 space-y-2.5 text-xs">
+      {/* Live Cross-Tab Sync Toggle */}
+      {onToggleLiveSync && (
+        <label className="px-2 py-1.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] flex items-center justify-between cursor-pointer">
+          <span className="text-[11px] font-medium text-[var(--vm-text-secondary)]">Live Cross-Tab Sync</span>
+          <input type="checkbox" checked={liveSyncEnabled} onChange={() => onToggleLiveSync()} />
+        </label>
+      )}
+
+      {/* Version Checkpoints */}
+      <div className="space-y-1.5 pb-2 border-b border-[var(--vm-border-subtle)]">
+        <div className="text-[11px] font-semibold text-[var(--vm-text-secondary)]">Saved Checkpoints</div>
+        <div className="flex items-center gap-1">
+          <input
+            type="text"
+            value={cpLabel}
+            onChange={(e) => setCpLabel(e.target.value)}
+            placeholder="Checkpoint name..."
+            className="flex-1 min-w-0 px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] text-[11px]"
+          />
+          <button
+            type="button"
+            onClick={async () => {
+              const name = cpLabel.trim() || `Checkpoint ${checkpoints.length + 1}`;
+              await saveDocumentCheckpoint(doc, name);
+              setCpLabel('');
+              await reloadCheckpoints();
+            }}
+            className="px-2 py-1 rounded bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-medium shrink-0"
+          >
+            Save
+          </button>
+        </div>
+        {checkpoints.length > 0 && (
+          <div className="space-y-1 max-h-32 overflow-y-auto">
+            {checkpoints.map((cp) => (
+              <div
+                key={cp.id}
+                className="px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] flex items-center justify-between gap-1.5"
+              >
+                <span className="truncate text-[11px]">{cp.name}</span>
+                <div className="flex items-center gap-1 shrink-0">
+                  {onReplaceDoc && (
+                    <button
+                      type="button"
+                      onClick={() => onReplaceDoc(structuredClone(cp.snapshot), `Restore "${cp.name}"`)}
+                      className="px-1.5 py-0.5 rounded bg-sky-600/20 border border-sky-500/40 text-sky-300 text-[10px]"
+                    >
+                      Restore
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await deleteDocumentCheckpoint(cp.id);
+                      await reloadCheckpoints();
+                    }}
+                    className="text-rose-400 hover:text-rose-300"
+                    title="Delete Checkpoint"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Undo History Timeline */}
+      <div className="space-y-1 max-h-60 overflow-y-auto">
+        {history.map((entry, idx) => (
+          <button
+            key={entry.id}
+            type="button"
+            onClick={() => onJumpHistory(idx)}
+            className={`w-full px-2.5 py-1.5 rounded text-left flex items-center justify-between ${
+              idx === historyIndex
+                ? 'bg-sky-600 text-white font-medium'
+                : idx > historyIndex
+                  ? 'text-[var(--vm-text-muted)] opacity-50 hover:bg-[var(--vm-bg-elevated)]'
+                  : 'text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]'
+            }`}
+          >
+            <span className="truncate">{entry.label}</span>
+            <span className="text-[10px] font-mono-tabular opacity-75">#{idx + 1}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+};
 
 export const AssetLibraryPanel: React.FC<AdvancedPanelProps> = ({
   doc,
@@ -1534,7 +1994,8 @@ export const ExportPanel: React.FC<{
   doc: VectorDocument;
   selectedIds: string[];
   onStatus?: (msg: string) => void;
-}> = ({ doc, selectedIds, onStatus }) => {
+  onOpenPrint?: () => void;
+}> = ({ doc, selectedIds, onStatus, onOpenPrint }) => {
   const toSlug = (name: string) => name.toLowerCase().replace(/\s+/g, '-') || 'vector-master-design';
   const [opts, setOpts] = useState<ExportOptions>({
     format: 'svg',
@@ -1814,6 +2275,18 @@ export const ExportPanel: React.FC<{
         <Download className="w-3.5 h-3.5" />
         <span>{exporting ? 'Exporting...' : `Export ${opts.format.toUpperCase()}`}</span>
       </button>
+
+      {onOpenPrint && (
+        <button
+          type="button"
+          onClick={onOpenPrint}
+          aria-label="Open Universal Print Studio"
+          className="w-full py-1.5 rounded bg-[var(--vm-bg-elevated)] hover:bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-sky-500 text-[var(--vm-text-primary)] font-medium flex items-center justify-center gap-1.5 transition-colors"
+        >
+          <Printer className="w-3.5 h-3.5 text-sky-400" />
+          <span>Universal Print Setup... (Ctrl+P)</span>
+        </button>
+      )}
 
       {/* Multi-Format Batch Export All Artboards */}
       <div className="pt-3 border-t border-[var(--vm-border)] space-y-2.5">

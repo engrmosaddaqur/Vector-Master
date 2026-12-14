@@ -3,14 +3,29 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   cmykToHex,
+  evaluateWcagContrast,
+  generateColorHarmony,
+  getPrintInkCoverage,
   hexToCmyk,
   hexToHsl,
   hexToRgb,
   hslToHex,
+  mixHexColors,
   normalizeHex,
   parseCssColorToHex,
   rgbToHex,
 } from '../src/engine/colorEngine';
+import {
+  applyEraserStrokeToDoc,
+  eraseBrushStrokeFromObject,
+} from '../src/engine/eraserEngine';
+import {
+  applyPathDistortEffectToObject,
+  applyPuckerBloatToPath,
+  applyRoughenToPath,
+  applyTwistToPath,
+  applyZigZagToPath,
+} from '../src/engine/pathEffectsEngine';
 import {
   computeAlignedPositions,
   computeDistributedPositions,
@@ -23,6 +38,7 @@ import {
   unitToPx,
 } from '../src/engine/documentFactory';
 import { hasActiveObjectEffects, offsetToPolar, polarToOffset } from '../src/engine/effectsEngine';
+import { ALL_TOOLS, TOOL_GROUPS } from '../src/tools/toolDefinitions';
 import {
   convertTextObjectToGlyphOutlines,
   getRegisteredCustomFonts,
@@ -58,10 +74,30 @@ import {
   PERSPECTIVE_PRESETS,
   snapPointToPerspectivePlane,
 } from '../src/engine/perspectiveEngine';
+import {
+  buildPrintableHtmlDocument,
+  buildPrintableSheetSvg,
+  computePrintSheetLayouts,
+  createDefaultPrintSettings,
+  parseArtboardRange,
+  pxToMm,
+  resolvePaperSizeMm,
+} from '../src/engine/printEngine';
+import {
+  buildQrPayload,
+  generateQrPreviewSvgData,
+  generateVectorQrObjects,
+} from '../src/engine/qrEngine';
+import {
+  buildVectorGridPreviewPrimitives,
+  generateVectorGridObjects,
+} from '../src/engine/vectorGridEngine';
 import { runPathfinderOperation } from '../src/engine/booleanOps';
 import {
+  computeAnchorAlignmentGuides,
   computeDynamicSmartGuides,
   computeResizeSmartGuides,
+  computeRotationSmartSnap,
   snapDraggedGuidePosition,
 } from '../src/engine/smartGuides';
 import {
@@ -83,6 +119,20 @@ import {
   serializeArtboardToSvg,
   serializeDocumentToDxf,
 } from '../src/export/exportEngine';
+import {
+  applyWarpEnvelopeToPath,
+  computeCatmullRomHandles,
+  computeReflectedTransform,
+  createGraphChartObjects,
+  createMeshGridNodes,
+  createSymbolStampObject,
+  findMagicWandMatches,
+  findObjectsInsideLasso,
+  layoutMultiColumnAreaText,
+  mutateDocCopyOnWrite,
+  sliceObjectAlongWorldLine,
+  subdivideMeshGrid,
+} from '../src/engine/advancedToolsEngine';
 import {
   importDxfToObjects,
   importSvgPackage,
@@ -1124,6 +1174,945 @@ test('UI/UX Wireframe & Isometric Branding Templates + Spring Physics Panel Tran
 
   const menuText = fs.readFileSync(path.resolve(process.cwd(), 'src/components/TitleMenuBar.tsx'), 'utf8');
   assert.ok(menuText.includes('vm-spring-ribbon') && menuText.includes('vm-spring-ribbon-inner') && menuText.includes('vm-spring-chevron'), 'TitleMenuBar must use spring physics ribbon and chevron transitions');
+});
+
+test('Vector QR Code Engine, Multi-Style Compound SVG Paths & Tool Wiring', () => {
+  assert.equal(buildQrPayload('url', { text: 'https://vectormaster.studio' }), 'https://vectormaster.studio');
+  assert.equal(
+    buildQrPayload('wifi', { wifiSsid: 'DesignLab', wifiPassword: 'secret', wifiSecurity: 'WPA' }),
+    'WIFI:T:WPA;S:DesignLab;P:secret;;'
+  );
+  assert.equal(buildQrPayload('phone', { phone: '+1 555 0100' }), 'tel:+15550100');
+
+  const doc = createNewDocument({ name: 'QR Packaging', width: 800, height: 800, starterContent: false });
+  const layerId = doc.layers[0].id;
+
+  const sqQr = generateVectorQrObjects({
+    text: 'https://vectormaster.studio',
+    errorCorrectionLevel: 'M',
+    moduleStyle: 'square',
+    marginModules: 2,
+    fgColor: '#0F172A',
+    bgColor: '#FFFFFF',
+    transparentBg: false,
+    x: 100,
+    y: 120,
+    size: 240,
+    layerId,
+  });
+  assert.equal(sqQr.rootGroup.type, 'group');
+  assert.equal(sqQr.objects.length, 3, 'Should contain root group, bg rect, and compound QR path');
+  assert.ok(sqQr.moduleCount >= 21, 'QR matrix size must be at least 21x21');
+  const sqPathObj = sqQr.objects[2];
+  assert.equal(sqPathObj.isCompoundPath, true);
+  assert.ok((sqPathObj.compoundPaths?.length ?? 0) > 20, 'Square QR must contain vector module paths');
+
+  // Rounded & Dots transparent background variants
+  const dotsQr = generateVectorQrObjects({
+    text: 'VECTOR-MASTER-DOTS',
+    errorCorrectionLevel: 'H',
+    moduleStyle: 'dots',
+    marginModules: 2,
+    fgColor: '#0284C7',
+    transparentBg: true,
+    x: 400,
+    y: 120,
+    size: 200,
+    layerId,
+  });
+  assert.equal(dotsQr.objects.length, 2, 'Transparent QR should omit background rect');
+  assert.ok((dotsQr.objects[1].compoundPaths?.length ?? 0) > 30);
+
+  const previewSvg = generateQrPreviewSvgData({ text: 'HELLO', errorCorrectionLevel: 'L', moduleStyle: 'rounded', size: 200 });
+  assert.ok(previewSvg.d.startsWith('M ') && previewSvg.d.includes('C '), 'Rounded preview must emit cubic Bezier SVG path commands');
+
+  // Verify SVG export preserves evenodd compound vector QR modules
+  for (const obj of sqQr.objects) doc.objects[obj.id] = obj;
+  doc.layers[0].objectIds.push(sqQr.rootGroup.id);
+  const exportedSvg = serializeArtboardToSvg(doc, doc.artboards[0]);
+  assert.ok(exportedSvg.includes('fill-rule="evenodd"'), 'Exported SVG must preserve evenodd compound QR paths');
+
+  // Tool & UI wiring checks
+  const toolDefs = fs.readFileSync(path.resolve(process.cwd(), 'src/tools/toolDefinitions.ts'), 'utf8');
+  assert.ok(toolDefs.includes("id: 'qr-code'"), 'toolDefinitions must define qr-code tool');
+  const toolIcons = fs.readFileSync(path.resolve(process.cwd(), 'src/components/toolIcons.tsx'), 'utf8');
+  assert.ok(toolIcons.includes("'qr-code': <QrCode"), 'toolIcons must map qr-code to QrCode icon');
+  assert.ok(fs.existsSync(path.resolve(process.cwd(), 'src/components/QrGeneratorModal.tsx')), 'QrGeneratorModal.tsx must exist');
+  const menuText = fs.readFileSync(path.resolve(process.cwd(), 'src/components/TitleMenuBar.tsx'), 'utf8');
+  assert.ok(menuText.includes("activeTool === 'qr-code'") && menuText.includes('QR Studio...'), 'TitleMenuBar must expose contextual QR controls');
+});
+
+test('Rotation Angle Smart Snapping & Real-Time Clearance Distance Indicators', () => {
+  const doc = createNewDocument({ name: 'Rotate Guides', width: 1000, height: 800, starterContent: false });
+  const layerId = doc.layers[0].id;
+  const targetObj = createVectorObject('rect', layerId, {
+    name: 'Hero Card',
+    x: 200,
+    y: 200,
+    width: 160,
+    height: 100,
+    rotation: 0,
+  });
+  const tiltedSibling = createVectorObject('rect', layerId, {
+    name: 'Badge 2',
+    x: 520,
+    y: 200,
+    width: 120,
+    height: 80,
+    rotation: 27,
+  });
+  doc.objects[targetObj.id] = targetObj;
+  doc.objects[tiltedSibling.id] = tiltedSibling;
+  doc.layers[0].objectIds.push(targetObj.id, tiltedSibling.id);
+
+  const pivot = { x: targetObj.x + targetObj.width / 2, y: targetObj.y + targetObj.height / 2 };
+
+  // 1. Shift held snaps strictly to 15-degree increments
+  const shiftSnap = computeRotationSmartSnap({
+    rawRotation: 22.4,
+    origRotation: 0,
+    pivot,
+    cursorWorld: { x: pivot.x + 120, y: pivot.y - 40 },
+    rotatingBox: targetObj,
+    doc,
+    activeArtboard: doc.artboards[0],
+    excludeIds: [targetObj.id],
+    units: 'px',
+    shiftHeld: true,
+  });
+  assert.equal(shiftSnap.snapped, true);
+  assert.equal(shiftSnap.snapKind, 'shift-15');
+  assert.equal(shiftSnap.snappedRotation, 15);
+
+  // 2. Magnetic snap to 45 deg cardinal/diagonal within tolerance
+  const diagSnap = computeRotationSmartSnap({
+    rawRotation: 43.2,
+    origRotation: 0,
+    pivot,
+    cursorWorld: { x: pivot.x + 100, y: pivot.y + 100 },
+    rotatingBox: targetObj,
+    doc,
+    activeArtboard: doc.artboards[0],
+    excludeIds: [targetObj.id],
+    units: 'px',
+    shiftHeld: false,
+    enableSmartSnap: true,
+  });
+  assert.equal(diagSnap.snapped, true);
+  assert.equal(diagSnap.snapKind, 'cardinal');
+  assert.equal(diagSnap.snappedRotation, 45);
+  assert.equal(diagSnap.snapLabel, '45°');
+
+  // 3. Magnetic snap matching sibling object rotation (27 deg)
+  const siblingSnap = computeRotationSmartSnap({
+    rawRotation: 26.1,
+    origRotation: 0,
+    pivot,
+    cursorWorld: { x: pivot.x + 110, y: pivot.y + 55 },
+    rotatingBox: targetObj,
+    doc,
+    activeArtboard: doc.artboards[0],
+    excludeIds: [targetObj.id],
+    units: 'px',
+    shiftHeld: false,
+    enableSmartSnap: true,
+    polarEnabled: false,
+  });
+  assert.equal(siblingSnap.snapped, true);
+  assert.equal(siblingSnap.snapKind, 'sibling-angle');
+  assert.equal(siblingSnap.snappedRotation, 27);
+  assert.ok(siblingSnap.snapLabel?.includes('Badge 2'));
+
+  // 4. Distance indicators include radial radius and horizontal sibling clearance
+  const radialInd = siblingSnap.distanceIndicators.find((d) => d.kind === 'radial');
+  assert.ok(radialInd && radialInd.distancePx > 100, 'Must emit radial pivot-to-cursor distance indicator');
+  const xClearance = siblingSnap.distanceIndicators.find((d) => d.kind === 'clearance-x');
+  assert.ok(xClearance && xClearance.distancePx > 0, 'Must emit live horizontal clearance indicator');
+
+  // 5. VectorCanvas SVG overlay wiring check
+  const canvasText = fs.readFileSync(path.resolve(process.cwd(), 'src/canvas/VectorCanvas.tsx'), 'utf8');
+  assert.ok(canvasText.includes('computeRotationSmartSnap') && canvasText.includes('data-rotation-smart-guides="true"'), 'VectorCanvas must compute and render rotation smart guides and distance overlays');
+});
+
+test('Universal System Printing Engine, Tiling, Prepress HTML/@page Sheets & Platform Wiring', () => {
+  // 1. Artboard range parser
+  assert.deepEqual(parseArtboardRange('1-2, 4', 5), [0, 1, 3]);
+  assert.deepEqual(parseArtboardRange('4-2', 4), [1, 2, 3]);
+  assert.deepEqual(parseArtboardRange('invalid', 3), [0]);
+
+  // 2. Document with landscape & large oversized artboards
+  const doc = createNewDocument({ name: 'Universal Print Job', width: 1200, height: 800, artboardCount: 2, starterContent: false });
+  doc.bleed = 10;
+  const posterAb = { id: 'ab_poster', name: 'Poster 18x24', x: 2600, y: 0, width: 1728, height: 2304, background: '#FFFFFF' };
+  doc.artboards.push(posterAb);
+  const rect = createVectorObject('rect', doc.layers[0].id, { x: 80, y: 80, width: 280, height: 160 });
+  doc.objects[rect.id] = rect;
+  doc.layers[0].objectIds.push(rect.id);
+
+  // Paper resolution: A4 auto-orients landscape for 1200x800 artboard
+  const baseSettings = createDefaultPrintSettings(doc);
+  const a4Auto = resolvePaperSizeMm(baseSettings, doc.artboards[0], 0);
+  assert.equal(a4Auto.orientation, 'landscape');
+  assert.equal(a4Auto.widthMm, 297);
+  assert.equal(a4Auto.heightMm, 210);
+
+  // Forced portrait US Letter
+  const letterPortrait = resolvePaperSizeMm(
+    { ...baseSettings, paperSize: 'letter', orientation: 'portrait' },
+    doc.artboards[0],
+    0
+  );
+  assert.equal(letterPortrait.orientation, 'portrait');
+  assert.equal(letterPortrait.widthMm, 215.9);
+  assert.equal(letterPortrait.heightMm, 279.4);
+
+  // Match artboard size maps px at 96 PPI to physical mm
+  const matchAb = resolvePaperSizeMm({ ...baseSettings, paperSize: 'match-artboard' }, doc.artboards[0], 0);
+  assert.ok(Math.abs(matchAb.widthMm - pxToMm(1200)) < 0.05);
+  assert.ok(Math.abs(matchAb.heightMm - pxToMm(800)) < 0.05);
+
+  // Custom dimensions
+  const customPaper = resolvePaperSizeMm(
+    { ...baseSettings, paperSize: 'custom', customWidthMm: 150, customHeightMm: 100, orientation: 'landscape' },
+    doc.artboards[0],
+    0
+  );
+  assert.equal(customPaper.widthMm, 150);
+  assert.equal(customPaper.heightMm, 100);
+
+  // 3. Sheet layout fit inside margins
+  const fitSheets = computePrintSheetLayouts(doc, { ...baseSettings, scope: 'range', pageRange: '1-2', scalingMode: 'fit', marginPreset: 'standard' });
+  assert.equal(fitSheets.length, 2);
+  assert.equal(fitSheets[0].marginMm, 12.7);
+  assert.ok(fitSheets[0].scaledWidthMm <= fitSheets[0].printableWidthMm + 0.05);
+  assert.ok(fitSheets[0].scaledHeightMm <= fitSheets[0].printableHeightMm + 0.05);
+
+  // 4. Oversized poster tiling at 100% scale on A4
+  const tiledSheets = computePrintSheetLayouts(doc, {
+    ...baseSettings,
+    scope: 'range',
+    pageRange: '3',
+    paperSize: 'a4',
+    orientation: 'portrait',
+    scalingMode: 'actual',
+    marginPreset: 'minimal',
+    tileOversized: true,
+  });
+  assert.ok(tiledSheets.length >= 4, 'Oversized 18x24 poster at 100% on A4 must split into multi-sheet tile grid');
+  assert.ok(tiledSheets[0].tileCols >= 2 && tiledSheets[0].tileRows >= 2);
+
+  // 5. Printable SVG output with Grayscale filter & Crop/Registration Marks
+  const graySheetSvg = buildPrintableSheetSvg(doc, fitSheets[0], [], {
+    ...baseSettings,
+    colorProfile: 'grayscale',
+    printMarks: { cropMarks: true, bleedBox: true, registrationMarks: true, colorBars: false },
+  });
+  assert.ok(graySheetSvg.includes('feColorMatrix type="saturate" values="0"'), 'Grayscale print output must inject SVG saturate(0) filter');
+  assert.ok(graySheetSvg.includes('id="__print_marks__"'), 'Printable SVG must preserve crop and registration marks');
+  assert.ok(graySheetSvg.includes('fill="#FFFFFF"'), 'Printable SVG must ensure white paper base');
+
+  // 6. Standalone @page HTML print spooler document with copies
+  const printHtml = buildPrintableHtmlDocument(doc, [], { ...baseSettings, scope: 'active', copies: 3 });
+  assert.ok(printHtml.includes('@page {') && printHtml.includes('size: 297mm 210mm;') && printHtml.includes('margin: 0;'));
+  const sheetCount = (printHtml.match(/class="vm-print-sheet"/g) || []).length;
+  assert.equal(sheetCount, 3, 'Copies=3 on 1 active sheet must produce 3 printable sheet sections');
+
+  // 7. Cross-platform wiring checks (Desktop Electron IPC, Browser Studio Modal, Export Panel launcher)
+  const mainCjsText = fs.readFileSync(path.resolve(process.cwd(), 'desktop/main.cjs'), 'utf8');
+  assert.ok(mainCjsText.includes("ipcMain.handle('vm:get-printers'") && mainCjsText.includes("ipcMain.handle('vm:print-html'"), 'Electron main process must expose native printer enumeration and HTML print spooler');
+
+  const preloadText = fs.readFileSync(path.resolve(process.cwd(), 'desktop/preload.cjs'), 'utf8');
+  assert.ok(preloadText.includes('getPrinters:') && preloadText.includes('printHtml:'), 'Electron preload must bridge getPrinters and printHtml');
+
+  assert.ok(fs.existsSync(path.resolve(process.cwd(), 'src/components/PrintStudioModal.tsx')), 'PrintStudioModal.tsx must exist');
+  const appText = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+  assert.ok(!appText.includes('window.print()'), 'App.tsx must open PrintStudioModal instead of bare window.print()');
+  assert.ok(appText.includes('<PrintStudioModal') && appText.includes('setPrintModalOpen(true)'), 'App.tsx must wire PrintStudioModal to Ctrl+P and File > Print');
+
+  const advText = fs.readFileSync(path.resolve(process.cwd(), 'src/panels/AdvancedPanels.tsx'), 'utf8');
+  assert.ok(advText.includes('Open Universal Print Studio'), 'ExportPanel must expose Universal Print Setup launcher');
+});
+
+test('Copy-on-Write Document Mutation preserves structural sharing', () => {
+  const doc = createNewDocument({ name: 'COW Doc', width: 800, height: 600, starterContent: false });
+  const a = createVectorObject('rect', doc.layers[0].id, { x: 20, y: 20, width: 100, height: 80 });
+  const b = createVectorObject('ellipse', doc.layers[0].id, { x: 200, y: 200, width: 80, height: 80 });
+  doc.objects[a.id] = a;
+  doc.objects[b.id] = b;
+  doc.layers[0].objectIds.push(a.id, b.id);
+
+  const nextDoc = mutateDocCopyOnWrite(doc, (draft) => {
+    draft.objects[a.id].x = 140;
+  });
+
+  assert.equal(nextDoc.objects[a.id].x, 140);
+  assert.equal(doc.objects[a.id].x, 20, 'Source document must remain unmutated');
+  assert.notEqual(nextDoc.objects[a.id], doc.objects[a.id], 'Mutated object must be cloned');
+  assert.equal(nextDoc.objects[b.id], doc.objects[b.id], 'Untouched object must preserve exact reference identity');
+});
+
+test('Upgraded Interactive Tools (Magic Wand, Lasso, Catmull-Rom Curvature, Knife Slice, Reflect Axis)', () => {
+  const doc = createNewDocument({ name: 'Tools Doc', width: 1000, height: 800, starterContent: false });
+  const r1 = createVectorObject('rect', doc.layers[0].id, {
+    name: 'Blue 1',
+    x: 50,
+    y: 50,
+    width: 100,
+    height: 80,
+    fill: createDefaultFill({ color: '#38BDF8' }),
+    stroke: createDefaultStroke({ color: '#0F172A', width: 2 }),
+  });
+  const r2 = createVectorObject('rect', doc.layers[0].id, {
+    name: 'Blue Near',
+    x: 200,
+    y: 60,
+    width: 90,
+    height: 80,
+    fill: createDefaultFill({ color: '#3AC0F9' }),
+    stroke: createDefaultStroke({ color: '#EF4444', width: 2 }),
+  });
+  const r3 = createVectorObject('rect', doc.layers[0].id, {
+    name: 'Far Orange',
+    x: 520,
+    y: 300,
+    width: 90,
+    height: 80,
+    fill: createDefaultFill({ color: '#F97316' }),
+    stroke: createDefaultStroke({ color: '#0F172A', width: 2 }),
+  });
+  doc.objects[r1.id] = r1;
+  doc.objects[r2.id] = r2;
+  doc.objects[r3.id] = r3;
+  doc.layers[0].objectIds.push(r1.id, r2.id, r3.id);
+
+  // Magic wand without stroke matching selects both blues
+  const fillMatches = findMagicWandMatches(doc, r1, { tolerance: 18, matchStroke: false });
+  assert.deepEqual(fillMatches.sort(), [r1.id, r2.id].sort());
+
+  // Magic wand with stroke matching isolates r1 only
+  const strictMatches = findMagicWandMatches(doc, r1, { tolerance: 18, matchStroke: true });
+  assert.deepEqual(strictMatches, [r1.id]);
+
+  // Lasso ray-cast selection selects r1 & r2, excludes r3
+  const lassoHits = findObjectsInsideLasso(doc, [
+    { x: 20, y: 20 },
+    { x: 340, y: 20 },
+    { x: 340, y: 200 },
+    { x: 20, y: 200 },
+  ]);
+  assert.deepEqual(lassoHits.sort(), [r1.id, r2.id].sort());
+
+  // Catmull-Rom handles
+  const curvePts = computeCatmullRomHandles(
+    [
+      { id: 'p1', x: 0, y: 0, pointType: 'smooth' },
+      { id: 'p2', x: 100, y: 50, pointType: 'smooth' },
+      { id: 'p3', x: 200, y: 0, pointType: 'smooth' },
+    ],
+    false
+  );
+  assert.ok(curvePts[1].inHandle && curvePts[1].outHandle, 'Interior curvature point must gain smooth tangent handles');
+
+  // Knife geometric splitter slices r1 horizontally into 2 valid pieces
+  const sliced = sliceObjectAlongWorldLine(r1, { x: 0, y: 90 }, { x: 200, y: 90 });
+  assert.ok(sliced && sliced.length === 2, 'Knife slice must return 2 vector pieces');
+  assert.ok((sliced[0].pathData?.points.length ?? 0) >= 4 && (sliced[1].pathData?.points.length ?? 0) >= 4);
+
+  // Reflect across vertical axis x = 200
+  const reflected = computeReflectedTransform(r1, { x: 200, y: 0 }, { x: 200, y: 400 });
+  // r1 center was x=100, reflected across x=200 => center x=300 => x=250
+  assert.equal(reflected.x, 250);
+  assert.equal(reflected.y, 50);
+  assert.equal(reflected.scaleX, -1);
+});
+
+test('Mesh Grid Subdivide, Warp Envelopes, Multi-Column Rich Text, Symbols, Charts & FX SVG Export', () => {
+  const mesh3 = createMeshGridNodes(3, 3);
+  assert.equal(mesh3.rows, 3);
+  assert.equal(mesh3.cols, 3);
+  assert.equal(mesh3.nodes.length, 9);
+
+  const mesh4 = subdivideMeshGrid(mesh3, 4, 4);
+  assert.equal(mesh4.nodes.length, 16);
+
+  const rectObj = createVectorObject('rect', 'l1', { x: 0, y: 0, width: 200, height: 100 });
+  const basePd = shapeToPathData(rectObj);
+  for (const preset of ['arc', 'bulge', 'wave'] as const) {
+    const warped = applyWarpEnvelopeToPath(basePd, preset, 0.4);
+    assert.equal(warped.points.length, basePd.points.length);
+  }
+
+  const cols = layoutMultiColumnAreaText('Vector graphics precision multi column typography engine test string', 320, 14, 0, 2, 20);
+  assert.equal(cols.length, 2);
+  assert.equal(cols[0].xOffset, 0);
+  assert.equal(cols[1].xOffset, 170);
+
+  const stamp = createSymbolStampObject('sparkle', 'l1', { x: 150, y: 150 }, 64, '#38BDF8', '#0F172A');
+  assert.equal(stamp.type, 'path');
+  assert.ok((stamp.pathData?.points.length ?? 0) >= 8);
+
+  const barChart = createGraphChartObjects('bar', [25, 80, 45, 95], 'l1', { x: 40, y: 40, width: 240, height: 140 });
+  assert.equal(barChart[0].type, 'group');
+  assert.equal(barChart.length, 5);
+
+  const donutChart = createGraphChartObjects('donut', [30, 50, 20], 'l1', { x: 40, y: 40, width: 160, height: 160 });
+  assert.equal(donutChart[0].type, 'group');
+  assert.equal(donutChart.length, 4);
+
+  // SVG Export of Inner Shadow, Extra Fills, Live Compound Boolean, Multi-Column & Inline Spans
+  const doc = createNewDocument({ name: 'FX Export Doc', width: 800, height: 600, starterContent: false });
+  const fxRect = createVectorObject('rect', doc.layers[0].id, {
+    x: 40,
+    y: 40,
+    width: 180,
+    height: 100,
+    effects: {
+      innerShadow: { enabled: true, dx: 3, dy: 4, blur: 6, color: '#000000', opacity: 0.45 },
+    },
+    extraFills: [{ id: 'ef_1', opacity: 0.5, fill: createDefaultFill({ color: '#EC4899' }) }],
+  });
+  const c1 = createVectorObject('rect', doc.layers[0].id, { x: 0, y: 0, width: 100, height: 100, fill: createDefaultFill({ color: '#38BDF8' }) });
+  const c2 = createVectorObject('ellipse', doc.layers[0].id, { x: 40, y: 20, width: 80, height: 80 });
+  const compoundGrp = createVectorObject('group', doc.layers[0].id, {
+    x: 300,
+    y: 50,
+    width: 120,
+    height: 100,
+    compoundOp: 'subtract',
+    childrenIds: [c1.id, c2.id],
+    fill: createDefaultFill({ color: '#38BDF8' }),
+  });
+  c1.parentId = compoundGrp.id;
+  c2.parentId = compoundGrp.id;
+
+  const richText = createVectorObject('text', doc.layers[0].id, {
+    x: 40,
+    y: 220,
+    width: 300,
+    height: 140,
+    text: 'Hello Vector World',
+    textBoxMode: 'area',
+    textColumns: 2,
+    textColumnGap: 18,
+    textSpans: [{ start: 0, end: 5, color: '#EF4444', fontWeight: 800 }],
+  });
+
+  doc.objects[fxRect.id] = fxRect;
+  doc.objects[c1.id] = c1;
+  doc.objects[c2.id] = c2;
+  doc.objects[compoundGrp.id] = compoundGrp;
+  doc.objects[richText.id] = richText;
+  doc.layers[0].objectIds.push(fxRect.id, compoundGrp.id, richText.id);
+
+  const svgOut = serializeArtboardToSvg(doc, doc.artboards[0]);
+  assert.ok(svgOut.includes(`fx_${fxRect.id}`) && svgOut.includes('feComposite'), 'Export SVG must include innerShadow filter chain');
+  assert.ok(svgOut.includes('#EC4899'), 'Export SVG must include extraFills appearance layer');
+  assert.ok(svgOut.includes('fill-rule="evenodd"'), 'Export SVG must evaluate live compoundOp boolean group');
+  assert.ok(svgOut.includes('<tspan') && svgOut.includes('#EF4444'), 'Export SVG must serialize inline textSpans');
+});
+
+test('Upgraded SVG Importer (<style>, <use>, affine matrix, evenodd compound subpaths, clipPath)', () => {
+  installNodeSvgDomShim();
+  const svg = `
+    <svg xmlns="http://www.w3.org/2000/svg" width="500" height="400">
+      <defs>
+        <style>
+          .accent { fill: #FF00AA; }
+          #heroRect { stroke: #112233; stroke-width: 3; }
+        </style>
+        <symbol id="badgeSym">
+          <rect x="0" y="0" width="40" height="40" fill="#22C55E" />
+        </symbol>
+        <clipPath id="clipBox">
+          <rect x="10" y="10" width="80" height="80" />
+        </clipPath>
+      </defs>
+      <rect id="heroRect" class="accent" x="10" y="20" width="120" height="60" transform="matrix(0 1 -1 0 120 80)" />
+      <use href="#badgeSym" x="200" y="50" />
+      <path d="M 0 0 L 100 0 L 100 100 L 0 100 Z M 25 25 L 75 25 L 75 75 L 25 75 Z" fill="#0EA5E9" fill-rule="evenodd" />
+      <rect x="0" y="0" width="140" height="140" fill="#6366F1" clip-path="url(#clipBox)" />
+    </svg>
+  `;
+  const pkg = importSvgPackage(svg, 'lyr_1');
+  const roots = pkg.rootIds.map((id) => pkg.objects.find((o) => o.id === id)).filter(Boolean);
+  assert.equal(roots.length, 4, 'Must import 4 root items (styled rect, <use> symbol, compound path, clipped group)');
+
+  const hero = roots[0]!;
+  assert.equal(hero.fill.color, '#FF00AA');
+  assert.equal(hero.stroke.color, '#112233');
+  assert.equal(hero.stroke.width, 3);
+  assert.equal(hero.rotation, 90);
+  assert.equal(hero.x, 130); // 10 + matrix tx 120
+  assert.equal(hero.y, 100); // 20 + matrix ty 80
+
+  const useGrp = roots[1]!;
+  assert.equal(useGrp.type, 'group');
+  assert.equal(useGrp.x, 200);
+  assert.equal(useGrp.y, 50);
+
+  const compound = roots[2]!;
+  assert.equal(compound.isCompoundPath, true);
+  assert.equal(compound.compoundPaths?.length, 2);
+
+  const clipped = roots[3]!;
+  assert.equal(clipped.type, 'group');
+  assert.equal(clipped.isClippingMask, true);
+  assert.equal(clipped.childrenIds?.length, 2);
+});
+
+test('Color Harmony, WCAG Contrast, Print Ink TAC, Vector Brush Eraser, Path Distort Effects & Brand Logo Assets', () => {
+  // 1. Color Harmony & Contrast Engine
+  const triadic = generateColorHarmony('#38BDF8', 'triadic');
+  assert.equal(triadic.length, 4);
+  assert.equal(triadic[0], '#38BDF8');
+
+  const comp = generateColorHarmony('#2563EB', 'complementary');
+  assert.equal(comp.length, 4);
+
+  const mono = generateColorHarmony('#38BDF8', 'monochromatic');
+  assert.equal(mono.length, 5);
+
+  const mixed = mixHexColors('#000000', '#FFFFFF', 0.5);
+  assert.equal(mixed, '#808080');
+
+  const bwContrast = evaluateWcagContrast('#000000', '#FFFFFF');
+  assert.ok(bwContrast.ratio >= 20.9 && bwContrast.aaNormal && bwContrast.aaaNormal);
+
+  const printCov = getPrintInkCoverage('#000000');
+  assert.ok(printCov.totalInkPct >= 100 && printCov.totalInkPct <= 400);
+
+  // 2. Vector Brush Eraser Engine (Geometric Carve, Split, Interior Hole & Open Path)
+  const doc = createNewDocument({ name: 'Eraser Test', width: 600, height: 400, starterContent: false });
+  const layerId = doc.layers[0].id;
+  const targetRect = createVectorObject('rect', layerId, {
+    x: 100,
+    y: 100,
+    width: 160,
+    height: 160,
+    fill: createDefaultFill({ color: '#38BDF8' }),
+  });
+  doc.objects[targetRect.id] = targetRect;
+  doc.layers[0].objectIds.push(targetRect.id);
+
+  // Horizontal stroke slicing right across middle of rect -> splits into 2 pieces
+  const splitRes = eraseBrushStrokeFromObject(
+    targetRect,
+    [
+      { x: 80, y: 180 },
+      { x: 280, y: 180 },
+    ],
+    14
+  );
+  assert.equal(splitRes.touched, true);
+  assert.equal(splitRes.replacements.length, 2, 'Horizontal eraser stroke across rect must split it into 2 pieces');
+
+  // Interior stamp inside rect -> carves an interior compound hole
+  const holeRes = eraseBrushStrokeFromObject(
+    targetRect,
+    [{ x: 180, y: 180 }],
+    16
+  );
+  assert.equal(holeRes.touched, true);
+  assert.equal(holeRes.replacements[0].isCompoundPath, true);
+  assert.ok((holeRes.replacements[0].compoundPaths?.length ?? 0) >= 2, 'Interior erase must carve compound hole');
+
+  // Whole-doc commit check
+  const erasedSummary = applyEraserStrokeToDoc(
+    doc,
+    [
+      { x: 80, y: 180 },
+      { x: 280, y: 180 },
+    ],
+    14
+  );
+  assert.equal(erasedSummary.changedCount, 1);
+  assert.equal(doc.layers[0].objectIds.length, 2);
+
+  // Open path split check
+  const openLine = createVectorObject('path', layerId, {
+    x: 50,
+    y: 50,
+    width: 200,
+    height: 10,
+    pathData: {
+      closed: false,
+      points: [
+        { id: 'p1', x: 0, y: 0, pointType: 'corner' },
+        { id: 'p2', x: 100, y: 0, pointType: 'corner' },
+        { id: 'p3', x: 200, y: 0, pointType: 'corner' },
+      ],
+    },
+  });
+  const lineSplit = eraseBrushStrokeFromObject(openLine, [{ x: 150, y: 50 }], 12);
+  assert.equal(lineSplit.touched, true);
+  assert.equal(lineSplit.replacements.length, 2, 'Eraser stroke through middle of open path must split into 2 open runs');
+
+  // 3. Path Distort & Stylize Effects Engine
+  const sqPd = shapeToPathData(targetRect);
+  const zig = applyZigZagToPath(sqPd, 10, 4, false);
+  assert.ok(zig.points.length >= 24);
+  const wave = applyZigZagToPath(sqPd, 10, 4, true);
+  assert.ok(wave.points.some((p) => Boolean(p.outHandle)));
+  const rough = applyRoughenToPath(sqPd, 8, 4, 42);
+  assert.ok(rough.points.length >= 16);
+  const pucker = applyPuckerBloatToPath(sqPd, -0.4);
+  assert.equal(pucker.points.length, 4);
+  assert.ok(pucker.points.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y)));
+  const bloat = applyPathDistortEffectToObject(targetRect, 'bloat', { amount: 0.4 });
+  assert.ok(bloat.points[0].outHandle !== undefined);
+  const twist = applyTwistToPath(sqPd, 65, 4);
+  assert.ok(twist.points.length >= 16);
+
+  // 4. Uploaded Brand Logo & Generated Platform Icons Check
+  const requiredAssets = [
+    'public/assets/aistudio/Vector_Master_Gradient_Icon_c79e809e.png',
+    'public/icons/icon-192.png',
+    'public/icons/icon-512.png',
+    'public/icons/foreground-512.png',
+    'public/manifest.webmanifest',
+    'public/favicon.svg',
+    'desktop/icon.png',
+    'desktop/icon.ico',
+  ];
+  for (const rel of requiredAssets) {
+    const abs = path.resolve(process.cwd(), rel);
+    assert.ok(fs.existsSync(abs) && fs.statSync(abs).size > 100, `Expected brand asset ${rel} to exist`);
+  }
+});
+
+test('Tools Sidebar Hover Tooltips & CSS Transitions + Automatic Canvas Alignment Guide Detection', () => {
+  // 1. Tools Sidebar CSS animations & popover tooltip wiring
+  const cssText = fs.readFileSync(path.resolve(process.cwd(), 'src/index.css'), 'utf8');
+  assert.ok(cssText.includes('@keyframes vmTooltipPop') && cssText.includes('.vm-tooltip-pop'), 'index.css must define vmTooltipPop keyframes and class');
+  assert.ok(cssText.includes('.vm-tool-btn'), 'index.css must define smooth .vm-tool-btn transition styles');
+
+  const toolsText = fs.readFileSync(path.resolve(process.cwd(), 'src/components/ToolsSidebar.tsx'), 'utf8');
+  assert.ok(toolsText.includes('vm-tool-btn') && toolsText.includes('vm-tooltip-pop'), 'ToolsSidebar must apply .vm-tool-btn and .vm-tooltip-pop');
+  assert.ok(toolsText.includes('hoveredTooltip') && toolsText.includes('showHoverTooltip'), 'ToolsSidebar must track hoveredTooltip state with hover intent');
+
+  // 2. Smart Guide merging, matchPoints, and matchedObjectIds
+  const doc = createNewDocument({ name: 'Align Guides Doc', width: 1200, height: 900, starterContent: false });
+  const lyr = doc.layers[0].id;
+  const ref1 = createVectorObject('rect', lyr, { x: 120, y: 100, width: 100, height: 80 });
+  const ref2 = createVectorObject('rect', lyr, { x: 120, y: 300, width: 100, height: 80 });
+  const moving = createVectorObject('rect', lyr, { x: 123, y: 500, width: 100, height: 80 });
+  doc.objects[ref1.id] = ref1;
+  doc.objects[ref2.id] = ref2;
+  doc.objects[moving.id] = moving;
+  doc.layers[0].objectIds.push(ref1.id, ref2.id, moving.id);
+
+  const moveSg = computeDynamicSmartGuides(
+    { x: moving.x, y: moving.y, width: moving.width, height: moving.height },
+    doc,
+    doc.artboards[0],
+    [moving.id],
+    7
+  );
+  assert.equal(moveSg.snappedX, 120);
+  assert.ok((moveSg.matchedObjectIds ?? []).includes(ref1.id) && (moveSg.matchedObjectIds ?? []).includes(ref2.id), 'Must report both aligned sibling object IDs');
+  const leftGuides = moveSg.guides.filter((g) => g.axis === 'x' && g.position === 120);
+  assert.equal(leftGuides.length, 1, 'Coincident Left alignment guides across multiple siblings must merge into one crisp line');
+  assert.ok((leftGuides[0].matchPoints?.length ?? 0) >= 3, 'Merged guide must preserve intersection tick markers across moving and sibling objects');
+
+  // 3. Resize smart guides matchedObjectIds & matchPoints
+  const resizeSg = computeResizeSmartGuides(
+    { x: 120, y: 200, width: 97, height: 177 },
+    { left: false, right: true, top: false, bottom: true },
+    doc,
+    doc.artboards[0],
+    [moving.id],
+    7
+  );
+  assert.ok(resizeSg.snapped);
+  assert.equal(resizeSg.snappedBox.width, 100);
+  assert.equal(resizeSg.snappedBox.height, 180);
+  assert.ok(resizeSg.guides.some((g) => (g.matchPoints?.length ?? 0) >= 1), 'Resize smart guide must expose matchPoints');
+
+  // 4. Direct-select anchor alignment guides (same-path + sibling bounds/vertices)
+  const anchorSg = computeAnchorAlignmentGuides({
+    point: { x: 123, y: 203 },
+    doc,
+    activeArtboard: doc.artboards[0],
+    excludeIds: [moving.id],
+    toleranceWorld: 7,
+    samePathAnchors: [{ x: 400, y: 200 }],
+  });
+  assert.equal(anchorSg.snappedX, true);
+  assert.equal(anchorSg.snappedY, true);
+  assert.equal(anchorSg.snappedPoint.x, 120);
+  assert.equal(anchorSg.snappedPoint.y, 200);
+  assert.ok(anchorSg.guides.some((g) => g.axis === 'x' && g.position === 120));
+  assert.ok(anchorSg.guides.some((g) => g.axis === 'y' && g.position === 200));
+
+  // 5. VectorCanvas wiring checks (no !movePolar suppression, anchor alignment wired, matchedObjectIds rendered)
+  const canvasText = fs.readFileSync(path.resolve(process.cwd(), 'src/canvas/VectorCanvas.tsx'), 'utf8');
+  assert.equal(canvasText.includes('view.showSmartGuides && !movePolar'), false, 'Polar tracking must not suppress smart guide detection during move');
+  assert.ok(canvasText.includes('computeAnchorAlignmentGuides'), 'VectorCanvas must wire computeAnchorAlignmentGuides during anchor-drag');
+  assert.ok(canvasText.includes('smartGuides.matchedObjectIds'), 'VectorCanvas must render alignment highlights for matched sibling objects');
+});
+
+test('All Tools, Group Flyout System, Contextual Controls & Canvas Tool Handlers', () => {
+  // 1. All 53 tools in TOOL_GROUPS / ALL_TOOLS exist cleanly & toolIcons gives distinct icons
+  assert.equal(ALL_TOOLS.length, 53, 'Expected 53 studio tools across TOOL_GROUPS');
+  const iconText = fs.readFileSync(path.resolve(process.cwd(), 'src/components/toolIcons.tsx'), 'utf8');
+  for (const tool of ALL_TOOLS) {
+    const keyMatch = iconText.includes(`'${tool.id}':`) || iconText.includes(`${tool.id}:`);
+    assert.ok(keyMatch, `TOOL_ICONS must map tool "${tool.id}"`);
+  }
+  assert.equal(
+    (iconText.match(/<Type className=/g) ?? []).length,
+    1,
+    'Only primary text tool should use <Type /> icon; vertical-text, area-type, and type-on-path must have distinct SVG icons'
+  );
+  assert.equal(
+    (iconText.match(/<Sparkles className=/g) ?? []).length,
+    1,
+    'Only symbol tool should use <Sparkles /> icon; spiral must have its own SVG icon'
+  );
+  assert.ok(TOOL_GROUPS.some((g) => g.tools.length > 1), 'TOOL_GROUPS must define multi-tool groups for flyouts');
+
+  // 2. ToolsSidebar group flyouts, hold-to-open, active sync, scroll indicators & drawer search
+  const sidebarText = fs.readFileSync(path.resolve(process.cwd(), 'src/components/ToolsSidebar.tsx'), 'utf8');
+  for (const token of [
+    'createPortal',
+    'flyoutRef',
+    'drawerRef',
+    'holdTimerRef',
+    'holdOpenedGroupRef',
+    'holdActiveRef',
+    'openGroupFlyout',
+    'groupPrimaryTool',
+    'scrollState',
+    'updateScrollState',
+    'ResizeObserver',
+    'filteredDrawerGroups',
+    'drawerQuery',
+    'data-tool-flyout',
+    'onContextMenu',
+  ]) {
+    assert.ok(sidebarText.includes(token), `ToolsSidebar.tsx missing "${token}"`);
+  }
+
+  // 3. TitleMenuBar valid preset enums & contextual toolbars + App.tsx action wiring
+  const titleBarText = fs.readFileSync(path.resolve(process.cwd(), 'src/components/TitleMenuBar.tsx'), 'utf8');
+  const symbolSelectMatch = titleBarText.match(/toolOptions\.symbolPreset[\s\S]*?<\/select>/);
+  assert.ok(symbolSelectMatch, 'Expected symbolPreset <select> in TitleMenuBar.tsx');
+  assert.equal(symbolSelectMatch[0].includes('value="leaf"'), false, 'Invalid symbolPreset "leaf" must not exist');
+  assert.equal(symbolSelectMatch[0].includes('value="arrow"'), false, 'Invalid symbolPreset "arrow" must not exist');
+  const taperSelectMatch = titleBarText.match(/toolOptions\.brushTaper[\s\S]*?<\/select>/);
+  assert.ok(taperSelectMatch, 'Expected brushTaper <select> in TitleMenuBar.tsx');
+  assert.equal(taperSelectMatch[0].includes('value="uniform"'), false, 'Invalid brushTaper "uniform" must be "none"');
+  for (const expected of [
+    'value="heart"',
+    'value="hexagon"',
+    'value="none"',
+    "activeTool === 'gradient'",
+    "activeTool === 'artboard'",
+    "activeTool === 'width'",
+    "activeTool === 'rotate'",
+    "activeTool === 'shape-builder'",
+    "activeTool === 'eyedropper'",
+    "activeTool === 'type-on-path'",
+  ]) {
+    assert.ok(titleBarText.includes(expected), `TitleMenuBar.tsx missing "${expected}"`);
+  }
+
+  const appText = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+  for (const action of [
+    'prop:gradient:',
+    "cmd === 'apply'",
+    "cmd === 'toggle-type'",
+    "cmd === 'reverse'",
+    'prop:widthProfile:',
+    'prop:textPathStartOffset:',
+    'obj:scale:',
+    'obj:rotate-45',
+    'obj:reset-skew',
+    'artboard:add:',
+    'artboard:delete',
+  ]) {
+    assert.ok(appText.includes(action), `App.tsx missing handler "${action}"`);
+  }
+
+  // 4. VectorCanvas coordinate transforms, tool handlers, overlays & pointerUp snapshot commits
+  const canvasText = fs.readFileSync(path.resolve(process.cwd(), 'src/canvas/VectorCanvas.tsx'), 'utf8');
+  for (const required of [
+    'getParentWorldOffset',
+    'objectLocalToWorld',
+    'worldToObjectLocal',
+    'worldDeltaToObjectLocal',
+    'getObjectOverlayTransform',
+    "drag.kind === 'gradient-draw'",
+    "drag.kind === 'artboard-move'",
+    "drag.kind === 'artboard-resize'",
+    "drag.kind === 'gradient-gizmo'",
+    "drag.kind === 'mesh-node'",
+    "drag.kind === 'width-profile'",
+    "drag.kind === 'live-rect-corner'",
+    "drag.kind === 'text-path-offset'",
+    "drag.kind === 'pen-handle'",
+    "drag.kind === 'anchor-drag'",
+    "activeTool === 'delete-anchor' || activeTool === 'convert-anchor'",
+    "drag.tool === 'area-type'",
+    '(orig.skewX || 0) + dSkewX',
+    "activeTool === 'group-select' && selectedObjects.length === 1 && selectedObjects[0].parentId",
+  ]) {
+    assert.ok(canvasText.includes(required), `VectorCanvas.tsx missing "${required}"`);
+  }
+});
+
+test('Spring-Physics Sidebar Tooltips, Vector Grid Generator & Always-On OSNAP Reference Lines', () => {
+  // 1. Spring-physics tooltip CSS & shortcut keycap badges in ToolsSidebar
+  const cssText = fs.readFileSync(path.resolve(process.cwd(), 'src/index.css'), 'utf8');
+  assert.ok(cssText.includes('--vm-spring-tooltip'), 'index.css must define spring-physics tooltip curve');
+  assert.ok(cssText.includes('vmTooltipBadgePop'), 'index.css must define vmTooltipBadgePop animation');
+  const sidebarText = fs.readFileSync(path.resolve(process.cwd(), 'src/components/ToolsSidebar.tsx'), 'utf8');
+  assert.ok(sidebarText.includes('vm-tooltip-pop'), 'ToolsSidebar must apply vm-tooltip-pop');
+  assert.ok(sidebarText.includes('vm-tooltip-badge'), 'ToolsSidebar must apply vm-tooltip-badge');
+  assert.ok(sidebarText.includes('hoveredTooltip.shortcut.split'), 'ToolsSidebar must split multi-key shortcut badges into keycaps');
+
+  // 2. Vector Grid Generator Engine (lines, dots, crosshairs, isometric)
+  const lineGrid = generateVectorGridObjects({
+    x: 100,
+    y: 120,
+    width: 300,
+    height: 300,
+    pattern: 'lines',
+    cols: 4,
+    rows: 4,
+    strokeColor: '#0F172A',
+    strokeWidth: 1.5,
+    dotRadius: 4,
+    fillColor: '#38BDF8',
+    includeBorder: true,
+    layerId: 'layer_1',
+  });
+  assert.equal(lineGrid.rootGroup.type, 'group');
+  assert.ok(lineGrid.elementCount >= 7, 'Line grid with border must include border rect + interior divider lines');
+
+  const dotGrid = generateVectorGridObjects({
+    x: 100,
+    y: 120,
+    width: 240,
+    height: 240,
+    pattern: 'dots',
+    cols: 5,
+    rows: 4,
+    strokeColor: '#0F172A',
+    strokeWidth: 1.5,
+    dotRadius: 5,
+    fillColor: '#38BDF8',
+    includeBorder: false,
+    layerId: 'layer_1',
+  });
+  const dotChildren = dotGrid.objects.filter((o) => o.type === 'ellipse');
+  assert.equal(dotChildren.length, 20, '5x4 dot grid without border must generate 20 ellipse dots');
+
+  const isoPreview = buildVectorGridPreviewPrimitives(300, 300, {
+    pattern: 'isometric',
+    cols: 6,
+    rows: 6,
+    dotRadius: 4,
+    includeBorder: true,
+  });
+  assert.ok(isoPreview.lines.length > 12, 'Isometric pattern must emit clipped diagonal and horizontal lines');
+
+  const crossPreview = buildVectorGridPreviewPrimitives(200, 200, {
+    pattern: 'crosshairs',
+    cols: 3,
+    rows: 3,
+    dotRadius: 4,
+    includeBorder: true,
+  });
+  assert.equal(crossPreview.lines.length, 18, '3x3 crosshairs pattern must emit 18 perpendicular tick segments');
+
+  // 3. Always-On Precision OSNAP + Dynamic Reference Lines
+  const doc = createNewDocument({ name: 'RefSnap', width: 1000, height: 800, starterContent: false });
+  const layerId = doc.layers[0].id;
+  const rect = createVectorObject('rect', layerId, { x: 200, y: 150, width: 120, height: 80 });
+  const line = createVectorObject('path', layerId, {
+    x: 100,
+    y: 300,
+    width: 300,
+    height: 1,
+    pathData: {
+      closed: false,
+      points: [
+        { id: 'p1', x: 0, y: 0, pointType: 'corner' },
+        { id: 'p2', x: 300, y: 0, pointType: 'corner' },
+      ],
+    },
+  });
+  doc.objects[rect.id] = rect;
+  doc.objects[line.id] = line;
+  doc.layers[0].objectIds.push(rect.id, line.id);
+
+  const artboard = doc.artboards[0];
+  const view: ViewSettings = {
+    zoom: 1,
+    panX: 0,
+    panY: 0,
+    showRulers: true,
+    showGuides: true,
+    showSmartGuides: true,
+    showGrid: false,
+    snapToGrid: false,
+    snapToPoint: true,
+    snapToObject: true,
+    snapEndpoints: true,
+    snapMidpoints: true,
+    snapCenters: true,
+    snapIntersections: true,
+    snapPerpendicular: true,
+    snapVertices: true,
+    polarEnabled: true,
+    polarPreset: '30-45-60-75-90',
+    showEdges: true,
+    presentationMode: false,
+  };
+  const index = buildSnapGeometryIndex(doc, [], true);
+
+  // Center OSNAP
+  const centerRes = resolvePrecisionSnap({ cursor: { x: 262, y: 189 }, doc, artboard, view, index });
+  assert.equal(centerRes.candidate?.kind, 'center');
+  assert.deepEqual(centerRes.point, { x: 260, y: 190 });
+
+  // Perpendicular OSNAP emits perpendicular normal & target-edge reference lines
+  const perpRes = resolvePrecisionSnap({
+    cursor: { x: 242, y: 302 },
+    fromOrigin: { x: 240, y: 200 },
+    doc,
+    artboard,
+    view,
+    index,
+  });
+  assert.equal(perpRes.candidate?.kind, 'perpendicular');
+  assert.ok(perpRes.referenceLines.some((r) => r.kind === 'perpendicular'));
+  assert.ok(perpRes.referenceLines.some((r) => r.kind === 'extension'));
+
+  // Object-Tracking Reference Line aligned vertically to rect left edge (x=200)
+  const trackRes = resolvePrecisionSnap({ cursor: { x: 202, y: 420 }, doc, artboard, view, index });
+  assert.equal(trackRes.snapped, true);
+  assert.equal(trackRes.point.x, 200);
+  assert.ok(trackRes.referenceLines.some((r) => r.kind === 'align-x'));
+
+  // VectorCanvas wiring for freehand tools (pencil/paintbrush/blob-brush), hover OSNAP, reference lines, and vector-grid
+  const canvasText = fs.readFileSync(path.resolve(process.cwd(), 'src/canvas/VectorCanvas.tsx'), 'utf8');
+  for (const token of [
+    'snapRefLines',
+    'data-snap-reference-lines="true"',
+    'data-osnap-marker={kind}',
+    "'vector-grid'",
+    'generateVectorGridObjects',
+    'buildVectorGridPreviewPrimitives',
+    "drag.kind === 'freehand'",
+    'freeSnap',
+    "'paintbrush'",
+    "'blob-brush'",
+    "'pencil'",
+  ]) {
+    assert.ok(canvasText.includes(token), `VectorCanvas.tsx missing "${token}"`);
+  }
 });
 
 async function runAll() {

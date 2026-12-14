@@ -210,10 +210,39 @@ function buildIcoFromEntries(entries) {
   return Buffer.concat([header, ...dirEntries, ...entries.map((e) => e.data)]);
 }
 
+import { execFileSync } from 'node:child_process';
+
 function main() {
   const root = process.cwd();
   fs.mkdirSync(path.join(root, 'desktop'), { recursive: true });
   fs.mkdirSync(path.join(root, 'public/icons'), { recursive: true });
+
+  const uploadedLogo = path.join(root, 'public/assets/aistudio/Vector_Master_Gradient_Icon_c79e809e.png');
+  if (fs.existsSync(uploadedLogo)) {
+    try {
+      execFileSync('convert', [uploadedLogo, '-resize', '512x512', '-strip', path.join(root, 'public/icons/icon-512.png')]);
+      execFileSync('convert', [uploadedLogo, '-resize', '192x192', '-strip', path.join(root, 'public/icons/icon-192.png')]);
+      execFileSync('convert', [
+        uploadedLogo,
+        '-resize',
+        '392x392',
+        '-background',
+        'none',
+        '-gravity',
+        'center',
+        '-extent',
+        '512x512',
+        '-strip',
+        path.join(root, 'public/icons/foreground-512.png'),
+      ]);
+      fs.copyFileSync(path.join(root, 'public/icons/icon-512.png'), path.join(root, 'desktop/icon.png'));
+      execFileSync('convert', [uploadedLogo, '-define', 'icon:auto-resize=256,48,32,16', path.join(root, 'desktop/icon.ico')]);
+      console.log('Generated desktop and mobile icons from uploaded brand logo.');
+      return;
+    } catch {
+      // Fall back to procedural icon generation if ImageMagick is unavailable
+    }
+  }
 
   const icoSizes = [16, 32, 48, 256];
   const icoEntries = icoSizes.map((size) => {

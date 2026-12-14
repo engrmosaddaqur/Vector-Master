@@ -18,12 +18,22 @@ export interface WorldSegment {
   midpoint: Point2D;
 }
 
+export interface IntersectionSegmentRecord {
+  pt: Point2D;
+  a0: Point2D;
+  a1: Point2D;
+  b0: Point2D;
+  b1: Point2D;
+}
+
 export interface SnapGeometryIndex {
   endpoints: Point2D[];
   vertices: Point2D[];
   midpoints: Point2D[];
+  centers: Point2D[];
   segments: WorldSegment[];
   intersections: Point2D[];
+  intersectionRecords: IntersectionSegmentRecord[];
 }
 
 export interface SnapCandidate {
@@ -40,11 +50,23 @@ export interface PolarGuideRay {
   distance: number;
 }
 
+export interface SnapReferenceLine {
+  id: string;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  kind: 'align-x' | 'align-y' | 'perpendicular' | 'intersection' | 'polar' | 'extension';
+  label?: string;
+  origin?: Point2D;
+}
+
 export interface PrecisionSnapResult {
   point: Point2D;
   snapped: boolean;
   candidate: SnapCandidate | null;
   polarRay: PolarGuideRay | null;
+  referenceLines: SnapReferenceLine[];
 }
 
 export const POLAR_PRESET_ANGLES: Record<PolarPreset, number[]> = {
@@ -144,7 +166,7 @@ export function projectPointToSegment(pt: Point2D, a: Point2D, b: Point2D): Poin
 }
 
 function addUniquePoint(list: Point2D[], pt: Point2D) {
-  for (let i = list.length - 1; i >= Math.max(0, list.length - 32); i--) {
+  for (let i = list.length - 1; i >= Math.max(0, list.length - 48); i--) {
     if (Math.abs(list[i].x - pt.x) < 0.25 && Math.abs(list[i].y - pt.y) < 0.25) return;
   }
   list.push(pt);
@@ -159,8 +181,10 @@ export function buildSnapGeometryIndex(
   const endpoints: Point2D[] = [];
   const vertices: Point2D[] = [];
   const midpoints: Point2D[] = [];
+  const centers: Point2D[] = [];
   const segments: WorldSegment[] = [];
   const intersections: Point2D[] = [];
+  const intersectionRecords: IntersectionSegmentRecord[] = [];
 
   const extractPathData = (obj: VectorObject, pd: PathData, parentOffset: Point2D) => {
     const pts = pd.points;
@@ -194,11 +218,26 @@ export function buildSnapGeometryIndex(
 
     if (obj.type === 'group' && obj.childrenIds) {
       const nextOffset = { x: parentOffset.x + obj.x, y: parentOffset.y + obj.y };
+      const groupCenter = transformObjLocalPoint(
+        obj,
+        { x: obj.width / 2, y: obj.height / 2 },
+        parentOffset
+      );
+      addUniquePoint(centers, groupCenter);
       for (const cid of obj.childrenIds) {
         const child = doc.objects[cid];
         if (child) visitObject(child, nextOffset);
       }
       return;
+    }
+
+    if (obj.width > 1 && obj.height > 1) {
+      const objCenter = transformObjLocalPoint(
+        obj,
+        { x: obj.width / 2, y: obj.height / 2 },
+        parentOffset
+      );
+      addUniquePoint(centers, objCenter);
     }
 
     if (obj.type === 'text' || obj.type === 'image') {
@@ -216,11 +255,6 @@ export function buildSnapGeometryIndex(
         segments.push({ objId: obj.id, p0: c, p1: next, midpoint: mid });
       });
       return;
-    }
-
-    if (obj.type === 'ellipse') {
-      const center = transformObjLocalPoint(obj, { x: obj.width / 2, y: obj.height / 2 }, parentOffset);
-      addUniquePoint(vertices, center);
     }
 
     if (obj.isCompoundPath && obj.compoundPaths?.length) {
@@ -258,7 +292,16 @@ export function buildSnapGeometryIndex(
           continue;
         }
         const hit = segmentIntersection(sa.p0, sa.p1, sb.p0, sb.p1);
-        if (hit) addUniquePoint(intersections, hit);
+        if (hit) {
+          addUniquePoint(intersections, hit);
+          intersectionRecords.push({
+            pt: hit,
+            a0: sa.p0,
+            a1: sa.p1,
+            b0: sb.p0,
+            b1: sb.p1,
+          });
+        }
       }
     }
 
@@ -267,22 +310,48 @@ export function buildSnapGeometryIndex(
     const vGuides = doc.guides.filter((g) => g.orientation === 'vertical');
     for (const hg of hGuides) {
       for (const vg of vGuides) {
-        addUniquePoint(intersections, { x: vg.position, y: hg.position });
+        const pt = { x: vg.position, y: hg.position };
+        addUniquePoint(intersections, pt);
+        intersectionRecords.push({
+          pt,
+          a0: { x: vg.position - 120, y: hg.position },
+          a1: { x: vg.position + 120, y: hg.position },
+          b0: { x: vg.position, y: hg.position - 120 },
+          b1: { x: vg.position, y: hg.position + 120 },
+        });
       }
     }
     for (const seg of segments.slice(0, cap)) {
       for (const hg of hGuides) {
         const hit = segmentIntersection(seg.p0, seg.p1, { x: -1e6, y: hg.position }, { x: 1e6, y: hg.position });
-        if (hit) addUniquePoint(intersections, hit);
+        if (hit) {
+          addUniquePoint(intersections, hit);
+          intersectionRecords.push({
+            pt: hit,
+            a0: seg.p0,
+            a1: seg.p1,
+            b0: { x: hit.x - 100, y: hg.position },
+            b1: { x: hit.x + 100, y: hg.position },
+          });
+        }
       }
       for (const vg of vGuides) {
         const hit = segmentIntersection(seg.p0, seg.p1, { x: vg.position, y: -1e6 }, { x: vg.position, y: 1e6 });
-        if (hit) addUniquePoint(intersections, hit);
+        if (hit) {
+          addUniquePoint(intersections, hit);
+          intersectionRecords.push({
+            pt: hit,
+            a0: seg.p0,
+            a1: seg.p1,
+            b0: { x: vg.position, y: hit.y - 100 },
+            b1: { x: vg.position, y: hit.y + 100 },
+          });
+        }
       }
     }
   }
 
-  return { endpoints, vertices, midpoints, segments, intersections };
+  return { endpoints, vertices, midpoints, centers, segments, intersections, intersectionRecords };
 }
 
 export function snapPointToGrid(
@@ -313,7 +382,9 @@ export function computePolarSnap(
   let rawDeg = (Math.atan2(-dy, dx) * 180) / Math.PI;
   if (rawDeg < 0) rawDeg += 360;
 
-  const angles = forceLock ? POLAR_PRESET_ANGLES['45'] : POLAR_PRESET_ANGLES[preset] ?? POLAR_PRESET_ANGLES['30-45-60-75-90'];
+  const angles = forceLock
+    ? POLAR_PRESET_ANGLES['45']
+    : POLAR_PRESET_ANGLES[preset] ?? POLAR_PRESET_ANGLES['30-45-60-75-90'];
   let bestAngle = angles[0];
   let minDiff = 360;
 
@@ -340,6 +411,158 @@ export function computePolarSnap(
   };
 }
 
+function buildTrackingReferenceLines(params: {
+  point: Point2D;
+  cursor: Point2D;
+  fromOrigin?: Point2D | null;
+  candidate: SnapCandidate | null;
+  perpSegment: WorldSegment | null;
+  perpOrigin: Point2D | null;
+  intersectionRec: IntersectionSegmentRecord | null;
+  polarRay: PolarGuideRay | null;
+  index: SnapGeometryIndex;
+  artboard: Artboard;
+  view: ViewSettings;
+}): SnapReferenceLine[] {
+  const {
+    point,
+    fromOrigin,
+    candidate,
+    perpSegment,
+    perpOrigin,
+    intersectionRec,
+    polarRay,
+    index,
+    artboard,
+    view,
+  } = params;
+
+  const refs: SnapReferenceLine[] = [];
+  const zoom = Math.max(0.08, view.zoom);
+  const ext = 18 / zoom;
+
+  // 1. Perpendicular normal & target-edge extension reference lines
+  if (candidate?.kind === 'perpendicular' && perpSegment) {
+    refs.push({
+      id: 'ref-perp-edge',
+      x1: perpSegment.p0.x,
+      y1: perpSegment.p0.y,
+      x2: perpSegment.p1.x,
+      y2: perpSegment.p1.y,
+      kind: 'extension',
+      label: 'Target Edge',
+    });
+    if (perpOrigin && Math.hypot(point.x - perpOrigin.x, point.y - perpOrigin.y) > 2) {
+      refs.push({
+        id: 'ref-perp-normal',
+        x1: perpOrigin.x,
+        y1: perpOrigin.y,
+        x2: point.x,
+        y2: point.y,
+        kind: 'perpendicular',
+        label: '⊥ 90°',
+        origin: perpOrigin,
+      });
+    }
+  }
+
+  // 2. Intersection crossing reference segments
+  if (candidate?.kind === 'intersection' && intersectionRec) {
+    refs.push(
+      {
+        id: 'ref-int-a',
+        x1: intersectionRec.a0.x,
+        y1: intersectionRec.a0.y,
+        x2: intersectionRec.a1.x,
+        y2: intersectionRec.a1.y,
+        kind: 'intersection',
+      },
+      {
+        id: 'ref-int-b',
+        x1: intersectionRec.b0.x,
+        y1: intersectionRec.b0.y,
+        x2: intersectionRec.b1.x,
+        y2: intersectionRec.b1.y,
+        kind: 'intersection',
+      }
+    );
+  }
+
+  // 3. Object-Tracking Horizontal & Vertical Reference Lines (aligning with vertices, endpoints, midpoints, centers, artboard center)
+  if (view.snapToPoint || view.snapToObject || view.showSmartGuides) {
+    const trackingPool: Point2D[] = [
+      ...index.endpoints,
+      ...index.vertices,
+      ...index.midpoints,
+      ...index.centers,
+      { x: artboard.x + artboard.width / 2, y: artboard.y + artboard.height / 2 },
+    ];
+    if (fromOrigin) trackingPool.push(fromOrigin);
+
+    const alignTol = 0.85;
+    let bestRefX: Point2D | null = null;
+    let bestDistX = Infinity;
+    let bestRefY: Point2D | null = null;
+    let bestDistY = Infinity;
+
+    for (const anchor of trackingPool) {
+      const dist = Math.hypot(anchor.x - point.x, anchor.y - point.y);
+      if (dist < 4) continue;
+      if (Math.abs(anchor.x - point.x) <= alignTol && dist < bestDistX) {
+        bestDistX = dist;
+        bestRefX = anchor;
+      }
+      if (Math.abs(anchor.y - point.y) <= alignTol && dist < bestDistY) {
+        bestDistY = dist;
+        bestRefY = anchor;
+      }
+    }
+
+    if (bestRefX) {
+      const dirY = point.y >= bestRefX.y ? 1 : -1;
+      refs.push({
+        id: 'ref-align-x',
+        x1: bestRefX.x,
+        y1: bestRefX.y,
+        x2: point.x,
+        y2: point.y + dirY * ext,
+        kind: 'align-x',
+        label: '90° Align',
+        origin: bestRefX,
+      });
+    }
+    if (bestRefY) {
+      const dirX = point.x >= bestRefY.x ? 1 : -1;
+      refs.push({
+        id: 'ref-align-y',
+        x1: bestRefY.x,
+        y1: bestRefY.y,
+        x2: point.x + dirX * ext,
+        y2: point.y,
+        kind: 'align-y',
+        label: '0° Align',
+        origin: bestRefY,
+      });
+    }
+  }
+
+  // 4. Polar extension reference ray
+  if (polarRay) {
+    refs.push({
+      id: 'ref-polar',
+      x1: polarRay.origin.x,
+      y1: polarRay.origin.y,
+      x2: point.x,
+      y2: point.y,
+      kind: 'polar',
+      label: `${polarRay.angleDeg}°`,
+      origin: polarRay.origin,
+    });
+  }
+
+  return refs;
+}
+
 export function resolvePrecisionSnap(params: {
   cursor: Point2D;
   fromOrigin?: Point2D | null;
@@ -351,31 +574,49 @@ export function resolvePrecisionSnap(params: {
   forceOrthoShift?: boolean;
 }): PrecisionSnapResult {
   const { cursor, fromOrigin, doc, artboard, view, index, perspectiveGeo, forceOrthoShift } = params;
-  const radius = 12 / Math.max(0.08, view.zoom);
+  const zoom = Math.max(0.08, view.zoom);
+  const radius = 12 / zoom;
 
   const osnapMaster = view.snapToPoint || view.snapToObject;
   const useEndpoints = osnapMaster && (view.snapEndpoints ?? true);
   const useMidpoints = osnapMaster && (view.snapMidpoints ?? true);
+  const useCenters = osnapMaster && (view.snapCenters ?? true);
   const useIntersections = osnapMaster && (view.snapIntersections ?? true);
   const usePerpendicular = osnapMaster && (view.snapPerpendicular ?? true);
   const useVertices = osnapMaster && (view.snapVertices ?? true);
+  const useNearest = osnapMaster && Boolean(view.snapNearest);
   const useGuides = view.showGuides && (view.snapToGuides ?? true);
   const usePolar = Boolean(fromOrigin && (view.polarEnabled || forceOrthoShift));
 
-  let bestPointCandidate: { candidate: SnapCandidate; dist: number; priority: number } | null = null;
+  let bestPointCandidate: {
+    candidate: SnapCandidate;
+    dist: number;
+    priority: number;
+    perpSeg?: WorldSegment;
+    perpOrigin?: Point2D;
+  } | null = null;
 
-  const consider = (kind: SnapPointType, pt: Point2D, label: string, priority: number) => {
+  const consider = (
+    kind: SnapPointType,
+    pt: Point2D,
+    label: string,
+    priority: number,
+    customRadius = radius,
+    perpMeta?: { seg: WorldSegment; origin: Point2D }
+  ) => {
     const dist = Math.hypot(pt.x - cursor.x, pt.y - cursor.y);
-    if (dist <= radius) {
+    if (dist <= customRadius) {
       if (
         !bestPointCandidate ||
-        dist < bestPointCandidate.dist - 1.5 / view.zoom ||
-        (Math.abs(dist - bestPointCandidate.dist) <= 1.5 / view.zoom && priority < bestPointCandidate.priority)
+        dist < bestPointCandidate.dist - 1.5 / zoom ||
+        (Math.abs(dist - bestPointCandidate.dist) <= 1.5 / zoom && priority < bestPointCandidate.priority)
       ) {
         bestPointCandidate = {
           candidate: { kind, x: pt.x, y: pt.y, label },
           dist,
           priority,
+          perpSeg: perpMeta?.seg,
+          perpOrigin: perpMeta?.origin,
         };
       }
     }
@@ -393,11 +634,47 @@ export function resolvePrecisionSnap(params: {
   if (useMidpoints) {
     for (const pt of index.midpoints) consider('midpoint', pt, 'Mid Point', 4);
   }
+  if (useCenters) {
+    for (const pt of index.centers) consider('center', pt, 'Center', 4.5);
+    const abCenter = { x: artboard.x + artboard.width / 2, y: artboard.y + artboard.height / 2 };
+    consider('center', abCenter, 'Artboard Center', 4.8);
+  }
+
+  // True Perpendicular foot from origin onto target segment (priority 5)
   if (usePerpendicular && fromOrigin) {
     for (const seg of index.segments) {
       const foot = projectPointToSegment(fromOrigin, seg.p0, seg.p1);
       if (foot) {
-        consider('perpendicular', foot, 'Perpendicular', 5);
+        consider('perpendicular', foot, 'Perpendicular', 5, radius * 1.15, {
+          seg,
+          origin: fromOrigin,
+        });
+      }
+    }
+  }
+
+  // Hover-mode Perpendicular / Normal projection onto target segment when no discrete point is closer (priority 6)
+  if (usePerpendicular && !fromOrigin && !bestPointCandidate) {
+    for (const seg of index.segments) {
+      const foot = projectPointToSegment(cursor, seg.p0, seg.p1);
+      if (foot) {
+        consider('perpendicular', foot, 'Perpendicular', 6, radius * 0.72, {
+          seg,
+          origin: cursor,
+        });
+      }
+    }
+  }
+
+  // Nearest On-Edge snap (optional, lowest OSNAP priority 7)
+  if (useNearest && !bestPointCandidate) {
+    for (const seg of index.segments) {
+      const foot = projectPointToSegment(cursor, seg.p0, seg.p1);
+      if (foot) {
+        consider('nearest', foot, 'On Edge', 7, radius, {
+          seg,
+          origin: cursor,
+        });
       }
     }
   }
@@ -426,30 +703,63 @@ export function resolvePrecisionSnap(params: {
   }
 
   // Polar tracking ray
-  const polarRay = usePolar && fromOrigin
-    ? computePolarSnap(
-        fromOrigin,
-        cursor,
-        view.polarPreset ?? '30-45-60-75-90',
-        4.5,
-        Boolean(forceOrthoShift)
-      )
-    : null;
+  const polarRay =
+    usePolar && fromOrigin
+      ? computePolarSnap(
+          fromOrigin,
+          cursor,
+          view.polarPreset ?? '30-45-60-75-90',
+          4.5,
+          Boolean(forceOrthoShift)
+        )
+      : null;
 
-  // Pick winning snap in clean engineering priority:
-  // 1. OSNAP Point (Intersection / Endpoint / Vertex / Midpoint / Perpendicular)
+  const findIntersectionRecord = (pt: Point2D): IntersectionSegmentRecord | null => {
+    for (const rec of index.intersectionRecords) {
+      if (Math.abs(rec.pt.x - pt.x) < 0.5 && Math.abs(rec.pt.y - pt.y) < 0.5) return rec;
+    }
+    return null;
+  };
+
+  // 1. OSNAP Point (Intersection / Endpoint / Vertex / Midpoint / Center / Perpendicular / Nearest)
   if (bestPointCandidate) {
-    const win = bestPointCandidate as { candidate: SnapCandidate };
+    const win = bestPointCandidate as {
+      candidate: SnapCandidate;
+      perpSeg?: WorldSegment;
+      perpOrigin?: Point2D;
+    };
+    const finalPt = { x: win.candidate.x, y: win.candidate.y };
+    const intRec = win.candidate.kind === 'intersection' ? findIntersectionRecord(finalPt) : null;
+    const referenceLines = buildTrackingReferenceLines({
+      point: finalPt,
+      cursor,
+      fromOrigin,
+      candidate: win.candidate,
+      perpSegment: win.perpSeg ?? null,
+      perpOrigin: win.perpOrigin ?? null,
+      intersectionRec: intRec,
+      polarRay,
+      index,
+      artboard,
+      view,
+    });
     return {
-      point: { x: win.candidate.x, y: win.candidate.y },
+      point: finalPt,
       snapped: true,
       candidate: win.candidate,
       polarRay,
+      referenceLines,
     };
   }
 
   // 2. Perspective Plane Lock (when 1pt/2pt/3pt perspective grid is active and not holding Shift)
-  if (!forceOrthoShift && perspectiveGeo && view.perspective && view.perspective.mode !== 'off' && view.perspective.snapToPlane) {
+  if (
+    !forceOrthoShift &&
+    perspectiveGeo &&
+    view.perspective &&
+    view.perspective.mode !== 'off' &&
+    view.perspective.snapToPlane
+  ) {
     const perspSnap = snapPointToPerspectivePlane(
       cursor,
       fromOrigin,
@@ -459,16 +769,30 @@ export function resolvePrecisionSnap(params: {
       radius * 1.25
     );
     if (perspSnap) {
+      const cand: SnapCandidate = {
+        kind: 'perspective',
+        x: perspSnap.point.x,
+        y: perspSnap.point.y,
+        label: perspSnap.label,
+      };
       return {
         point: perspSnap.point,
         snapped: true,
-        candidate: {
-          kind: 'perspective',
-          x: perspSnap.point.x,
-          y: perspSnap.point.y,
-          label: perspSnap.label,
-        },
+        candidate: cand,
         polarRay: null,
+        referenceLines: buildTrackingReferenceLines({
+          point: perspSnap.point,
+          cursor,
+          fromOrigin,
+          candidate: cand,
+          perpSegment: null,
+          perpOrigin: null,
+          intersectionRec: null,
+          polarRay: null,
+          index,
+          artboard,
+          view,
+        }),
       };
     }
   }
@@ -477,7 +801,6 @@ export function resolvePrecisionSnap(params: {
   if (polarRay) {
     let px = polarRay.endPoint.x;
     let py = polarRay.endPoint.y;
-    // Check if Polar ray aligns neatly onto a guide intersection
     if (guideSnapX !== null && Math.abs(Math.cos((-polarRay.angleDeg * Math.PI) / 180)) > 0.05) {
       const rad = (-polarRay.angleDeg * Math.PI) / 180;
       const t = (guideSnapX - polarRay.origin.x) / Math.cos(rad);
@@ -493,49 +816,158 @@ export function resolvePrecisionSnap(params: {
         py = guideSnapY;
       }
     }
+    const finalPt = { x: px, y: py };
+    const nextRay = { ...polarRay, endPoint: finalPt };
+    const cand: SnapCandidate = {
+      kind: 'polar',
+      x: px,
+      y: py,
+      label: `Polar ${polarRay.angleDeg}°`,
+    };
     return {
-      point: { x: px, y: py },
+      point: finalPt,
       snapped: true,
-      candidate: {
-        kind: 'polar',
-        x: px,
-        y: py,
-        label: `Polar ${polarRay.angleDeg}°`,
-      },
-      polarRay: { ...polarRay, endPoint: { x: px, y: py } },
+      candidate: cand,
+      polarRay: nextRay,
+      referenceLines: buildTrackingReferenceLines({
+        point: finalPt,
+        cursor,
+        fromOrigin,
+        candidate: cand,
+        perpSegment: null,
+        perpOrigin: null,
+        intersectionRec: null,
+        polarRay: nextRay,
+        index,
+        artboard,
+        view,
+      }),
     };
   }
 
-  // 3. Guide Lines
+  // 4. Guide Lines
   if (guideSnapX !== null || guideSnapY !== null) {
     const gx = guideSnapX ?? (view.snapToGrid ? snapPointToGrid(cursor, artboard, doc.gridSize).x : cursor.x);
     const gy = guideSnapY ?? (view.snapToGrid ? snapPointToGrid(cursor, artboard, doc.gridSize).y : cursor.y);
+    const finalPt = { x: gx, y: gy };
+    const cand: SnapCandidate = {
+      kind: 'guide',
+      x: gx,
+      y: gy,
+      label: guideSnapX !== null && guideSnapY !== null ? 'Guide Intersection' : 'Guide',
+    };
     return {
-      point: { x: gx, y: gy },
+      point: finalPt,
       snapped: true,
-      candidate: {
-        kind: 'guide',
-        x: gx,
-        y: gy,
-        label: guideSnapX !== null && guideSnapY !== null ? 'Guide Intersection' : 'Guide',
-      },
+      candidate: cand,
       polarRay: null,
+      referenceLines: buildTrackingReferenceLines({
+        point: finalPt,
+        cursor,
+        fromOrigin,
+        candidate: cand,
+        perpSegment: null,
+        perpOrigin: null,
+        intersectionRec: null,
+        polarRay: null,
+        index,
+        artboard,
+        view,
+      }),
     };
   }
 
-  // 4. Magnetic Grid Intersection
+  // 5. Object-Tracking Reference Alignment (OTRACK horizontal/vertical projection from existing vertices/midpoints/centers)
+  if (osnapMaster || view.showSmartGuides) {
+    const trackTol = 7 / zoom;
+    const trackingPool: Point2D[] = [
+      ...index.endpoints,
+      ...index.vertices,
+      ...index.midpoints,
+      ...index.centers,
+      { x: artboard.x + artboard.width / 2, y: artboard.y + artboard.height / 2 },
+    ];
+    if (fromOrigin) trackingPool.push(fromOrigin);
+
+    let trackX: number | null = null;
+    let bestDx = trackTol;
+    let trackY: number | null = null;
+    let bestDy = trackTol;
+    for (const anchor of trackingPool) {
+      const dx = Math.abs(cursor.x - anchor.x);
+      if (dx < bestDx) {
+        bestDx = dx;
+        trackX = anchor.x;
+      }
+      const dy = Math.abs(cursor.y - anchor.y);
+      if (dy < bestDy) {
+        bestDy = dy;
+        trackY = anchor.y;
+      }
+    }
+
+    if (trackX !== null || trackY !== null) {
+      const px = trackX ?? (view.snapToGrid ? snapPointToGrid(cursor, artboard, doc.gridSize).x : cursor.x);
+      const py = trackY ?? (view.snapToGrid ? snapPointToGrid(cursor, artboard, doc.gridSize).y : cursor.y);
+      const finalPt = { x: Number(px.toFixed(2)), y: Number(py.toFixed(2)) };
+      const cand: SnapCandidate = {
+        kind: trackX !== null && trackY !== null ? 'intersection' : 'guide',
+        x: finalPt.x,
+        y: finalPt.y,
+        label: trackX !== null && trackY !== null ? 'Track Intersection' : 'Reference Line',
+      };
+      const referenceLines = buildTrackingReferenceLines({
+        point: finalPt,
+        cursor,
+        fromOrigin,
+        candidate: cand,
+        perpSegment: null,
+        perpOrigin: null,
+        intersectionRec: null,
+        polarRay: null,
+        index,
+        artboard,
+        view,
+      });
+      if (referenceLines.length > 0) {
+        return {
+          point: finalPt,
+          snapped: true,
+          candidate: cand,
+          polarRay: null,
+          referenceLines,
+        };
+      }
+    }
+  }
+
+  // 6. Magnetic Grid Intersection
   if (view.snapToGrid) {
     const gp = snapPointToGrid(cursor, artboard, doc.gridSize);
+    const cand: SnapCandidate = {
+      kind: 'grid',
+      x: gp.x,
+      y: gp.y,
+      label: 'Grid Intersection',
+    };
     return {
       point: gp,
       snapped: true,
-      candidate: {
-        kind: 'grid',
-        x: gp.x,
-        y: gp.y,
-        label: 'Grid Intersection',
-      },
+      candidate: cand,
       polarRay: null,
+      referenceLines: buildTrackingReferenceLines({
+        point: gp,
+        cursor,
+        fromOrigin,
+        candidate: cand,
+        perpSegment: null,
+        perpOrigin: null,
+        intersectionRec: null,
+        polarRay: null,
+        index,
+        artboard,
+        view,
+      }),
     };
   }
 
@@ -544,5 +976,6 @@ export function resolvePrecisionSnap(params: {
     snapped: false,
     candidate: null,
     polarRay: null,
+    referenceLines: [],
   };
 }

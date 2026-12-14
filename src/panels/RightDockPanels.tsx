@@ -33,7 +33,8 @@ import {
 } from 'lucide-react';
 import { PathfinderOp } from '../engine/booleanOps';
 import { AlignMode, DistributeMode } from '../engine/documentFactory';
-import { Artboard, GradientDef, HistoryEntry, PanelId, ToolId, VectorDocument, VectorObject } from '../engine/types';
+import { PathDistortEffectType, PathDistortOptions } from '../engine/pathEffectsEngine';
+import { Artboard, GradientDef, HistoryEntry, PanelId, ToolId, VectorDocument, VectorObject, WarpPresetId } from '../engine/types';
 import {
   AlignPanel,
   ColorPanel,
@@ -113,6 +114,13 @@ interface RightDockPanelsProps {
   onUnlinkSymbol?: () => void;
   customFontFamilies?: string[];
   onRefreshCustomFonts?: (selectedFamily?: string) => void;
+  onOpenPrint?: () => void;
+  onApplyLiveCompound?: (op: 'unite' | 'subtract' | 'intersect' | 'exclude') => void;
+  onApplyWarpPreset?: (preset: WarpPresetId, bend?: number) => void;
+  onApplyPathDistortEffect?: (effect: PathDistortEffectType, options?: PathDistortOptions) => void;
+  onReplaceDoc?: (doc: VectorDocument, label?: string) => void;
+  liveSyncEnabled?: boolean;
+  onToggleLiveSync?: () => void;
 }
 
 const PANEL_META: Record<PanelId, { label: string; icon: React.ReactNode }> = {
@@ -342,7 +350,14 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
       case 'assets':
         return <AssetLibraryPanel {...props} onUpdateSelected={props.onUpdateSelected} />;
       case 'export':
-        return <ExportPanel doc={props.doc} selectedIds={props.selectedIds} onStatus={props.onStatus} />;
+        return (
+          <ExportPanel
+            doc={props.doc}
+            selectedIds={props.selectedIds}
+            onStatus={props.onStatus}
+            onOpenPrint={props.onOpenPrint}
+          />
+        );
       case 'doc-info':
         return <DocumentInfoPanel doc={props.doc} activeArtboard={props.activeArtboard} />;
       case 'ai-assistant':

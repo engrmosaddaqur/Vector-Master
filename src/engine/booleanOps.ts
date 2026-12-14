@@ -57,7 +57,7 @@ function signedArea(poly: Point2D[]): number {
   return area / 2;
 }
 
-function ensureCCW(poly: Point2D[]): Point2D[] {
+export function ensureCCW(poly: Point2D[]): Point2D[] {
   if (signedArea(poly) < 0) return [...poly].reverse();
   return poly;
 }
@@ -246,7 +246,7 @@ export function fitBezierAnchors(poly: Point2D[]): AnchorPoint[] {
   });
 }
 
-function clipTwoPolygons(
+export function clipTwoPolygons(
   subjPoly: Point2D[],
   clipPoly: Point2D[],
   mode: 'union' | 'intersect' | 'diff' | 'xor'
@@ -392,11 +392,8 @@ function clipTwoPolygons(
       if (current.intersect && steps > 1 && current.neighbor) {
         current = current.neighbor;
         onSubject = !onSubject;
-        if (mode === 'union' || mode === 'intersect') {
-          forward = current.entry;
-        } else if (mode === 'diff') {
-          forward = onSubject ? current.entry : !current.entry;
-        }
+        void onSubject;
+        forward = current.entry;
       }
 
       current = forward ? current.next! : current.prev!;
@@ -441,7 +438,7 @@ export function polygonToNormalizedPath(poly: Point2D[], closed = true): {
   };
 }
 
-function buildCompoundOrSingleResult(
+export function buildCompoundOrSingleResult(
   outers: Point2D[][],
   holes: Point2D[][],
   sourceStyleObj: VectorObject,

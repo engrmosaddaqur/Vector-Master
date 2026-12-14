@@ -23,6 +23,7 @@ import {
   PenTool,
   Pipette,
   PlusCircle,
+  QrCode,
   RotateCw,
   Ruler,
   Scissors,
@@ -77,12 +78,36 @@ export const TOOL_ICONS: Record<ToolId, React.ReactNode> = {
 
   // Row 4: Type | Line Segment
   text: <Type className="w-4 h-4" />,
-  'vertical-text': <Type className="w-4 h-4" />,
-  'area-type': <Type className="w-4 h-4" />,
-  'type-on-path': <Type className="w-4 h-4" />,
+  'vertical-text': (
+    <svg viewBox="0 0 18 18" className="w-4 h-4" fill="none">
+      <path d="M3.5 4.2H10.5M7 4.2V13.8" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" />
+      <path d="M13.5 4.2V13.5M13.5 13.5L11.5 11.4M13.5 13.5L15.5 11.4" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  ),
+  'area-type': (
+    <svg viewBox="0 0 18 18" className="w-4 h-4" fill="none">
+      <rect x="2.6" y="2.8" width="12.8" height="12.4" rx="1" stroke="currentColor" strokeWidth="1.2" strokeDasharray="2 1.4" />
+      <path d="M6 6.2H12M9 6.2V12.4" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" />
+    </svg>
+  ),
+  'type-on-path': (
+    <svg viewBox="0 0 18 18" className="w-4 h-4" fill="none">
+      <path d="M2.6 13.8C5.2 9.4 12.8 9.4 15.4 13.8" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" />
+      <path d="M6.2 4.2H11.8M9 4.2V9.2" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+    </svg>
+  ),
   line: <Minus className="w-4 h-4 -rotate-45" />,
   arc: <Waves className="w-4 h-4" />,
-  spiral: <Sparkles className="w-4 h-4" />,
+  spiral: (
+    <svg viewBox="0 0 18 18" className="w-4 h-4" fill="none">
+      <path
+        d="M9.2 9.2C9.2 8.1 10.4 7.6 11.2 8.2C12.4 9.1 12.1 11.1 10.7 11.9C8.7 13 6.2 11.8 5.6 9.5C4.8 6.5 7.1 3.7 10.2 3.5C13.7 3.3 16 6.3 15.6 9.8"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinecap="round"
+      />
+    </svg>
+  ),
   callout: <ArrowUpRight className="w-4 h-4" />,
 
   // Row 5: Rectangle | Paintbrush
@@ -140,6 +165,16 @@ export const TOOL_ICONS: Record<ToolId, React.ReactNode> = {
       <path d="M9 3.2V15.6M2.5 9.5L9 8.2L15.5 9.5" stroke="currentColor" strokeWidth="1.1" />
     </svg>
   ),
+  'vector-grid': (
+    <svg viewBox="0 0 18 18" className="w-4 h-4" fill="none">
+      <path d="M3 5.5H15M3 9H15M3 12.5H15M5.5 3V15M9 3V15M12.5 3V15" stroke="currentColor" strokeWidth="1" opacity="0.65" />
+      <circle cx="5.5" cy="5.5" r="1.25" fill="currentColor" />
+      <circle cx="12.5" cy="5.5" r="1.25" fill="currentColor" />
+      <circle cx="9" cy="9" r="1.35" fill="currentColor" />
+      <circle cx="5.5" cy="12.5" r="1.25" fill="currentColor" />
+      <circle cx="12.5" cy="12.5" r="1.25" fill="currentColor" />
+    </svg>
+  ),
 
   // Row 10: Mesh | Gradient
   mesh: (
@@ -171,9 +206,10 @@ export const TOOL_ICONS: Record<ToolId, React.ReactNode> = {
     </svg>
   ),
 
-  // Row 12: Symbol Sprayer | Column Graph
+  // Row 12: Symbol Sprayer | Column Graph | Vector QR Code
   symbol: <Sparkles className="w-4 h-4" />,
   graph: <BarChart3 className="w-4 h-4" />,
+  'qr-code': <QrCode className="w-4 h-4" />,
 
   // Row 13: Artboard | Slice / Knife
   artboard: <Crop className="w-4 h-4" />,

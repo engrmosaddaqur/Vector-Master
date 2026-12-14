@@ -92,6 +92,63 @@ ipcMain.handle('vm:save-export', async (_event, defaultName, base64Data) => {
   }
 });
 
+ipcMain.handle('vm:get-printers', async () => {
+  if (!mainWindow) return [];
+  try {
+    return await mainWindow.webContents.getPrintersAsync();
+  } catch (err) {
+    console.error('Failed to list printers:', err);
+    return [];
+  }
+});
+
+ipcMain.handle('vm:print-html', async (_event, payload) => {
+  if (!payload || typeof payload.html !== 'string') {
+    return { ok: false, error: 'Missing print payload.' };
+  }
+  let printWin = null;
+  try {
+    printWin = new BrowserWindow({
+      show: false,
+      webPreferences: {
+        nodeIntegration: false,
+        contextIsolation: true,
+        sandbox: true,
+      },
+    });
+    await printWin.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(payload.html)}`);
+    const result = await new Promise((resolve) => {
+      const printOpts = {
+        silent: false,
+        printBackground: true,
+        color: payload.color !== false,
+        copies: Math.max(1, Number(payload.copies) || 1),
+        landscape: Boolean(payload.landscape),
+        margins: { marginType: 'none' },
+      };
+      if (typeof payload.deviceName === 'string' && payload.deviceName) {
+        printOpts.deviceName = payload.deviceName;
+      }
+      if (payload.widthMicrons && payload.heightMicrons) {
+        printOpts.pageSize = {
+          width: Number(payload.widthMicrons),
+          height: Number(payload.heightMicrons),
+        };
+      }
+      printWin.webContents.print(printOpts, (success, failureReason) => {
+        resolve(success ? { ok: true } : { ok: false, error: failureReason || 'Cancelled' });
+      });
+    });
+    return result;
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Desktop print failed.' };
+  } finally {
+    if (printWin && !printWin.isDestroyed()) {
+      printWin.close();
+    }
+  }
+});
+
 app.on('open-file', (event, filePath) => {
   event.preventDefault();
   if (mainWindow && fs.existsSync(filePath)) {

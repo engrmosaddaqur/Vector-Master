@@ -1,4 +1,4 @@
-import { DropShadowEffect, GlowEffect, ObjectEffects } from './types';
+import { DropShadowEffect, GlowEffect, InnerShadowEffect, ObjectEffects } from './types';
 
 export const DEFAULT_DROP_SHADOW: DropShadowEffect = {
   enabled: true,
@@ -7,6 +7,15 @@ export const DEFAULT_DROP_SHADOW: DropShadowEffect = {
   blur: 10,
   color: '#000000',
   opacity: 0.35,
+};
+
+export const DEFAULT_INNER_SHADOW: InnerShadowEffect = {
+  enabled: true,
+  dx: 0,
+  dy: 3,
+  blur: 6,
+  color: '#000000',
+  opacity: 0.38,
 };
 
 export const DEFAULT_GLOW: GlowEffect = {
@@ -55,5 +64,10 @@ export function offsetToPolar(dx: number, dy: number, fallbackAngle = 63): { ang
 
 export function hasActiveObjectEffects(effects?: ObjectEffects): boolean {
   if (!effects) return false;
-  return Boolean(effects.dropShadow?.enabled || effects.glow?.enabled || effects.blur?.enabled);
+  return Boolean(
+    effects.dropShadow?.enabled ||
+      effects.innerShadow?.enabled ||
+      effects.glow?.enabled ||
+      effects.blur?.enabled
+  );
 }

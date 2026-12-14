@@ -1,7 +1,7 @@
 import { parseCssColorToHex, rgbToHex } from '../engine/colorEngine';
 import { createDefaultFill, createDefaultStroke, createVectorObject, getSelectionBounds } from '../engine/documentFactory';
-import { nextId, normalizePathToOrigin, svgDToPathData } from '../engine/pathEngine';
-import { AnchorPoint, GradientDef, GradientStop, VectorDocument, VectorObject } from '../engine/types';
+import { computePathBoundingBox, nextId, normalizePathToOrigin, svgDToPathData } from '../engine/pathEngine';
+import { AnchorPoint, GradientDef, GradientStop, PathData, VectorDocument, VectorObject } from '../engine/types';
 
 export function sanitizeSvgMarkup(rawSvg: string): string {
   return rawSvg
@@ -29,6 +29,70 @@ function parseInlineStyle(styleStr: string | null): Record<string, string> {
   return map;
 }
 
+function parseCssRules(svgEl: Element): Record<string, Record<string, string>> {
+  const rules: Record<string, Record<string, string>> = {};
+  const styleEls = svgEl.querySelectorAll('style');
+  let cssText = '';
+  styleEls.forEach((st) => {
+    cssText += `${st.textContent || ''}\n`;
+  });
+  if (!cssText.trim()) return rules;
+  const cleaned = cssText.replace(/\/\*[\s\S]*?\*\//g, '');
+  const ruleRe = /([^{}]+)\{([^}]*)\}/g;
+  let m: RegExpExecArray | null;
+  while ((m = ruleRe.exec(cleaned)) !== null) {
+    const selectors = m[1]
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const decls = parseInlineStyle(m[2]);
+    if (Object.keys(decls).length === 0) continue;
+    for (const sel of selectors) {
+      const key = sel.toLowerCase().startsWith('.') || sel.startsWith('#') ? sel : sel.toLowerCase();
+      rules[key] = { ...(rules[key] || {}), ...decls };
+    }
+  }
+  return rules;
+}
+
+function resolveNodeStyleMap(
+  node: Element,
+  tag: string,
+  cssRules: Record<string, Record<string, string>>
+): Record<string, string> {
+  const merged: Record<string, string> = {};
+  if (cssRules[tag]) {
+    Object.assign(merged, cssRules[tag]);
+  }
+  const classAttr = (node.getAttribute('class') || '').trim();
+  if (classAttr) {
+    for (const cls of classAttr.split(/\s+/)) {
+      if (!cls) continue;
+      if (cssRules[`.${cls}`]) Object.assign(merged, cssRules[`.${cls}`]);
+      if (cssRules[`${tag}.${cls}`]) Object.assign(merged, cssRules[`${tag}.${cls}`]);
+    }
+  }
+  const idAttr = node.getAttribute('id');
+  if (idAttr && cssRules[`#${idAttr}`]) {
+    Object.assign(merged, cssRules[`#${idAttr}`]);
+  }
+  Object.assign(merged, parseInlineStyle(node.getAttribute('style')));
+  return merged;
+}
+
+type Matrix2D = [number, number, number, number, number, number];
+
+function mulMat2D(m1: Matrix2D, m2: Matrix2D): Matrix2D {
+  return [
+    m1[0] * m2[0] + m1[2] * m2[1],
+    m1[1] * m2[0] + m1[3] * m2[1],
+    m1[0] * m2[2] + m1[2] * m2[3],
+    m1[1] * m2[2] + m1[3] * m2[3],
+    m1[0] * m2[4] + m1[2] * m2[5] + m1[4],
+    m1[1] * m2[4] + m1[3] * m2[5] + m1[5],
+  ];
+}
+
 function parseTransformAttr(transformStr: string | null): {
   tx: number;
   ty: number;
@@ -36,30 +100,113 @@ function parseTransformAttr(transformStr: string | null): {
   scaleX: number;
   scaleY: number;
 } {
-  let tx = 0;
-  let ty = 0;
-  let rotation = 0;
-  let scaleX = 1;
-  let scaleY = 1;
-  if (!transformStr) return { tx, ty, rotation, scaleX, scaleY };
+  if (!transformStr) return { tx: 0, ty: 0, rotation: 0, scaleX: 1, scaleY: 1 };
 
-  const trMatch = transformStr.match(/translate\(\s*([^,\s)]+)(?:[\s,]+([^)]+))?\s*\)/i);
-  if (trMatch) {
-    tx += parseFloat(trMatch[1]) || 0;
-    ty += parseFloat(trMatch[2] ?? '0') || 0;
+  let mat: Matrix2D = [1, 0, 0, 1, 0, 0];
+  const fnRe = /(matrix|translate|rotate|scale|skewx|skewy)\(\s*([^)]+)\)/gi;
+  let m: RegExpExecArray | null;
+  let matchedAny = false;
+
+  while ((m = fnRe.exec(transformStr)) !== null) {
+    matchedAny = true;
+    const fn = m[1].toLowerCase();
+    const nums = m[2]
+      .trim()
+      .split(/[\s,]+/)
+      .map((n) => parseFloat(n))
+      .filter((n) => Number.isFinite(n));
+
+    if (fn === 'matrix' && nums.length >= 6) {
+      mat = mulMat2D(mat, [nums[0], nums[1], nums[2], nums[3], nums[4], nums[5]]);
+    } else if (fn === 'translate' && nums.length >= 1) {
+      mat = mulMat2D(mat, [1, 0, 0, 1, nums[0], nums[1] ?? 0]);
+    } else if (fn === 'scale' && nums.length >= 1) {
+      const sx = nums[0];
+      const sy = nums[1] ?? sx;
+      mat = mulMat2D(mat, [sx, 0, 0, sy, 0, 0]);
+    } else if (fn === 'rotate' && nums.length >= 1) {
+      const rad = (nums[0] * Math.PI) / 180;
+      const cos = Math.cos(rad);
+      const sin = Math.sin(rad);
+      if (nums.length >= 3) {
+        const cx = nums[1];
+        const cy = nums[2];
+        mat = mulMat2D(mat, [1, 0, 0, 1, cx, cy]);
+        mat = mulMat2D(mat, [cos, sin, -sin, cos, 0, 0]);
+        mat = mulMat2D(mat, [1, 0, 0, 1, -cx, -cy]);
+      } else {
+        mat = mulMat2D(mat, [cos, sin, -sin, cos, 0, 0]);
+      }
+    } else if (fn === 'skewx' && nums.length >= 1) {
+      const t = Math.tan((nums[0] * Math.PI) / 180);
+      mat = mulMat2D(mat, [1, 0, t, 1, 0, 0]);
+    } else if (fn === 'skewy' && nums.length >= 1) {
+      const t = Math.tan((nums[0] * Math.PI) / 180);
+      mat = mulMat2D(mat, [1, t, 0, 1, 0, 0]);
+    }
   }
-  const rotMatch = transformStr.match(/rotate\(\s*([^,\s)]+)/i);
-  if (rotMatch) {
-    rotation += parseFloat(rotMatch[1]) || 0;
+
+  if (!matchedAny) return { tx: 0, ty: 0, rotation: 0, scaleX: 1, scaleY: 1 };
+
+  const [a, b, c, d, e, f] = mat;
+  const sx = Math.hypot(a, b);
+  const det = a * d - b * c;
+  const sy = sx > 1e-6 ? det / sx : Math.hypot(c, d);
+  const rawRot = (Math.atan2(b, a) * 180) / Math.PI;
+  const rotation = Math.abs(rawRot) < 1e-6 ? 0 : Math.round(rawRot * 1000) / 1000;
+
+  return {
+    tx: Math.abs(e) < 1e-6 ? 0 : e,
+    ty: Math.abs(f) < 1e-6 ? 0 : f,
+    rotation,
+    scaleX: Number.isFinite(sx) && sx > 1e-6 ? Math.round(sx * 10000) / 10000 : 1,
+    scaleY: Number.isFinite(sy) && Math.abs(sy) > 1e-6 ? Math.round(sy * 10000) / 10000 : 1,
+  };
+}
+
+function splitSvgSubpaths(d: string): PathData[] {
+  const chunks = d
+    .trim()
+    .split(/(?=[Mm])/)
+    .map((c) => c.trim())
+    .filter(Boolean);
+  if (chunks.length <= 1) {
+    const single = svgDToPathData(d);
+    return single.points.length >= 2 ? [single] : [];
   }
-  const scMatch = transformStr.match(/scale\(\s*([^,\s)]+)(?:[\s,]+([^)]+))?\s*\)/i);
-  if (scMatch) {
-    const sx = parseFloat(scMatch[1]);
-    const sy = scMatch[2] !== undefined ? parseFloat(scMatch[2]) : sx;
-    if (Number.isFinite(sx)) scaleX *= sx;
-    if (Number.isFinite(sy)) scaleY *= sy;
+
+  const out: PathData[] = [];
+  let prevX = 0;
+  let prevY = 0;
+
+  for (const chunk of chunks) {
+    let rewritten = chunk;
+    if (chunk.startsWith('m')) {
+      const mTokens = chunk.slice(1).trim().match(/^([-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?)[,\s]+([-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?)(.*)$/s);
+      if (mTokens) {
+        const dx = parseFloat(mTokens[1]) || 0;
+        const dy = parseFloat(mTokens[2]) || 0;
+        const rest = (mTokens[3] || '').trim();
+        const absX = prevX + dx;
+        const absY = prevY + dy;
+        const startsWithCmd = /^[a-zA-Z]/.test(rest);
+        rewritten = rest
+          ? `M ${absX} ${absY} ${startsWithCmd ? rest : `l ${rest}`}`
+          : `M ${absX} ${absY}`;
+      }
+    }
+    const pd = svgDToPathData(rewritten);
+    if (pd.points.length >= 2) {
+      out.push(pd);
+      const refPt = pd.closed ? pd.points[0] : pd.points[pd.points.length - 1];
+      prevX = refPt.x;
+      prevY = refPt.y;
+    } else if (pd.points.length === 1) {
+      prevX = pd.points[0].x;
+      prevY = pd.points[0].y;
+    }
   }
-  return { tx, ty, rotation, scaleX, scaleY };
+  return out;
 }
 
 function parseSvgDefsGradients(svgEl: Element): {
@@ -145,6 +292,25 @@ export function importSvgPackage(rawSvg: string, layerId: string): SvgImportPack
   }
 
   const { gradients, idMap } = parseSvgDefsGradients(svgEl);
+  const cssRules = parseCssRules(svgEl);
+  const elementsById: Record<string, Element> = {};
+  const clipPathById: Record<string, Element> = {};
+
+  const indexTree = (el: Element) => {
+    const id = el.getAttribute('id');
+    const tag = el.tagName.toLowerCase();
+    if (id) {
+      elementsById[id] = el;
+      if (tag === 'clippath') {
+        clipPathById[id] = el;
+      }
+    }
+    for (const ch of Array.from(el.children)) {
+      indexTree(ch);
+    }
+  };
+  indexTree(svgEl);
+
   const allObjects: VectorObject[] = [];
   const rootIds: string[] = [];
 
@@ -191,15 +357,190 @@ export function importSvgPackage(rawSvg: string, layerId: string): SvgImportPack
     fillAttr: string | null;
     strokeAttr: string | null;
     strokeWidth: string | null;
+    useStack: Set<string>;
   }
 
-  const walk = (node: Element, parentGroupId: string | null, ctx: InheritedCtx): VectorObject | null => {
+  const parseClipShapeElement = (clipEl: Element, targetBounds: { x: number; y: number; width: number; height: number }): VectorObject | null => {
+    const units = (clipEl.getAttribute('clipPathUnits') || 'userSpaceOnUse').toLowerCase();
+    const isBBox = units === 'objectboundingbox';
+    const shapeChild = Array.from(clipEl.children).find((c) => {
+      const t = c.tagName.toLowerCase();
+      return t === 'rect' || t === 'circle' || t === 'ellipse' || t === 'polygon' || t === 'path';
+    });
+    if (!shapeChild) return null;
+
+    const cTag = shapeChild.tagName.toLowerCase();
+    const cStyle = resolveNodeStyleMap(shapeChild, cTag, cssRules);
+    const cTr = parseTransformAttr(shapeChild.getAttribute('transform'));
+    const noFill = createDefaultFill({ type: 'none' });
+    const noStroke = createDefaultStroke({ type: 'none', width: 0 });
+
+    const scaleXVal = (v: number) => (isBBox ? targetBounds.x + v * targetBounds.width : v + cTr.tx);
+    const scaleYVal = (v: number) => (isBBox ? targetBounds.y + v * targetBounds.height : v + cTr.ty);
+    const scaleWVal = (v: number) => (isBBox ? v * targetBounds.width : v);
+    const scaleHVal = (v: number) => (isBBox ? v * targetBounds.height : v);
+
+    if (cTag === 'rect') {
+      return createVectorObject('rect', layerId, {
+        name: 'Clip Mask',
+        x: scaleXVal(numAttr(shapeChild, cStyle, 'x', 0)),
+        y: scaleYVal(numAttr(shapeChild, cStyle, 'y', 0)),
+        width: Math.max(1, scaleWVal(numAttr(shapeChild, cStyle, 'width', isBBox ? 1 : targetBounds.width))),
+        height: Math.max(1, scaleHVal(numAttr(shapeChild, cStyle, 'height', isBBox ? 1 : targetBounds.height))),
+        rx: scaleWVal(numAttr(shapeChild, cStyle, 'rx', 0)),
+        ry: scaleHVal(numAttr(shapeChild, cStyle, 'ry', 0)),
+        rotation: cTr.rotation,
+        fill: noFill,
+        stroke: noStroke,
+      });
+    }
+    if (cTag === 'circle') {
+      const r = Math.max(1, scaleWVal(numAttr(shapeChild, cStyle, 'r', isBBox ? 0.5 : 40)));
+      const cx = scaleXVal(numAttr(shapeChild, cStyle, 'cx', isBBox ? 0.5 : 0));
+      const cy = scaleYVal(numAttr(shapeChild, cStyle, 'cy', isBBox ? 0.5 : 0));
+      return createVectorObject('ellipse', layerId, {
+        name: 'Clip Mask',
+        x: cx - r,
+        y: cy - r,
+        width: r * 2,
+        height: r * 2,
+        rotation: cTr.rotation,
+        fill: noFill,
+        stroke: noStroke,
+      });
+    }
+    if (cTag === 'ellipse') {
+      const rx = Math.max(1, scaleWVal(numAttr(shapeChild, cStyle, 'rx', isBBox ? 0.5 : 50)));
+      const ry = Math.max(1, scaleHVal(numAttr(shapeChild, cStyle, 'ry', isBBox ? 0.5 : 40)));
+      const cx = scaleXVal(numAttr(shapeChild, cStyle, 'cx', isBBox ? 0.5 : 0));
+      const cy = scaleYVal(numAttr(shapeChild, cStyle, 'cy', isBBox ? 0.5 : 0));
+      return createVectorObject('ellipse', layerId, {
+        name: 'Clip Mask',
+        x: cx - rx,
+        y: cy - ry,
+        width: rx * 2,
+        height: ry * 2,
+        rotation: cTr.rotation,
+        fill: noFill,
+        stroke: noStroke,
+      });
+    }
+    if (cTag === 'polygon') {
+      const ptsRaw = (shapeChild.getAttribute('points') || '').trim().split(/[\s,]+/).map(Number).filter(Number.isFinite);
+      const pts: AnchorPoint[] = [];
+      for (let i = 0; i + 1 < ptsRaw.length; i += 2) {
+        pts.push({ id: nextId(), x: scaleXVal(ptsRaw[i]), y: scaleYVal(ptsRaw[i + 1]), pointType: 'corner' });
+      }
+      if (pts.length >= 2) {
+        const norm = normalizePathToOrigin({ closed: true, points: pts });
+        return createVectorObject('path', layerId, {
+          name: 'Clip Mask',
+          x: norm.offsetX,
+          y: norm.offsetY,
+          width: norm.width,
+          height: norm.height,
+          pathData: norm.normalized,
+          rotation: cTr.rotation,
+          fill: noFill,
+          stroke: noStroke,
+        });
+      }
+    }
+    if (cTag === 'path') {
+      const pd = svgDToPathData(shapeChild.getAttribute('d') || '');
+      if (pd.points.length >= 2) {
+        const mappedPts = isBBox
+          ? pd.points.map((pt) => ({
+              ...pt,
+              x: targetBounds.x + pt.x * targetBounds.width,
+              y: targetBounds.y + pt.y * targetBounds.height,
+              inHandle: pt.inHandle
+                ? { dx: pt.inHandle.dx * targetBounds.width, dy: pt.inHandle.dy * targetBounds.height }
+                : undefined,
+              outHandle: pt.outHandle
+                ? { dx: pt.outHandle.dx * targetBounds.width, dy: pt.outHandle.dy * targetBounds.height }
+                : undefined,
+            }))
+          : pd.points;
+        const norm = normalizePathToOrigin({ closed: pd.closed, points: mappedPts });
+        return createVectorObject('path', layerId, {
+          name: 'Clip Mask',
+          x: norm.offsetX + (isBBox ? 0 : cTr.tx),
+          y: norm.offsetY + (isBBox ? 0 : cTr.ty),
+          width: norm.width,
+          height: norm.height,
+          pathData: norm.normalized,
+          rotation: cTr.rotation,
+          fill: noFill,
+          stroke: noStroke,
+        });
+      }
+    }
+    return null;
+  };
+
+  const maybeWrapClipPath = (
+    node: Element,
+    styleMap: Record<string, string>,
+    obj: VectorObject,
+    parentGroupId: string | null
+  ): VectorObject => {
+    const clipAttr = styleMap['clip-path'] ?? node.getAttribute('clip-path') ?? '';
+    const m = clipAttr.match(/url\(\s*#([^)\s'"]+)\s*\)/i);
+    if (!m) return obj;
+    const clipEl = clipPathById[m[1]];
+    if (!clipEl) return obj;
+    const maskObj = parseClipShapeElement(clipEl, { x: obj.x, y: obj.y, width: obj.width, height: obj.height });
+    if (!maskObj) return obj;
+
+    const bounds = getSelectionBounds([obj, maskObj]) ?? { x: obj.x, y: obj.y, width: obj.width, height: obj.height };
+    const clipGroupId = nextId('clip');
+    obj.x = Math.round((obj.x - bounds.x) * 100) / 100;
+    obj.y = Math.round((obj.y - bounds.y) * 100) / 100;
+    obj.parentId = clipGroupId;
+    maskObj.x = Math.round((maskObj.x - bounds.x) * 100) / 100;
+    maskObj.y = Math.round((maskObj.y - bounds.y) * 100) / 100;
+    maskObj.parentId = clipGroupId;
+
+    const clipGroup = createVectorObject('group', layerId, {
+      id: clipGroupId,
+      name: `${obj.name} (Clipped)`,
+      x: bounds.x,
+      y: bounds.y,
+      width: Math.max(1, bounds.width),
+      height: Math.max(1, bounds.height),
+      isClippingMask: true,
+      fill: createDefaultFill({ type: 'none' }),
+      stroke: createDefaultStroke({ type: 'none', width: 0 }),
+      childrenIds: [obj.id, maskObj.id],
+      parentId: parentGroupId,
+    });
+    allObjects.push(maskObj, clipGroup);
+    return clipGroup;
+  };
+
+  const walk = (
+    node: Element,
+    parentGroupId: string | null,
+    ctx: InheritedCtx,
+    allowSymbol = false
+  ): VectorObject | null => {
     const tag = node.tagName.toLowerCase();
-    if (tag === 'defs' || tag === 'title' || tag === 'desc' || tag === 'metadata' || tag === 'style') {
+    if (
+      tag === 'defs' ||
+      tag === 'title' ||
+      tag === 'desc' ||
+      tag === 'metadata' ||
+      tag === 'style' ||
+      tag === 'clippath' ||
+      tag === 'lineargradient' ||
+      tag === 'radialgradient' ||
+      (tag === 'symbol' && !allowSymbol)
+    ) {
       return null;
     }
 
-    const styleMap = parseInlineStyle(node.getAttribute('style'));
+    const styleMap = resolveNodeStyleMap(node, tag, cssRules);
     const tr = parseTransformAttr(node.getAttribute('transform'));
     const nextCtx: InheritedCtx = {
       offsetX: ctx.offsetX + tr.tx,
@@ -207,7 +548,37 @@ export function importSvgPackage(rawSvg: string, layerId: string): SvgImportPack
       fillAttr: getAttrOrStyle(node, styleMap, 'fill', ctx.fillAttr),
       strokeAttr: getAttrOrStyle(node, styleMap, 'stroke', ctx.strokeAttr),
       strokeWidth: getAttrOrStyle(node, styleMap, 'stroke-width', ctx.strokeWidth),
+      useStack: ctx.useStack,
     };
+
+    if (tag === 'use') {
+      const refRaw = node.getAttribute('href') || node.getAttribute('xlink:href') || '';
+      const refId = refRaw.replace(/^#/, '').trim();
+      if (!refId || ctx.useStack.has(refId) || ctx.useStack.size >= 16) return null;
+      const targetEl = elementsById[refId];
+      if (!targetEl) return null;
+
+      const ux = numAttr(node, styleMap, 'x', 0);
+      const uy = numAttr(node, styleMap, 'y', 0);
+      const nextStack = new Set(ctx.useStack);
+      nextStack.add(refId);
+
+      const useCtx: InheritedCtx = {
+        ...nextCtx,
+        offsetX: nextCtx.offsetX + ux,
+        offsetY: nextCtx.offsetY + uy,
+        useStack: nextStack,
+      };
+      const cloned = walk(targetEl, parentGroupId, useCtx, true);
+      if (cloned) {
+        if (tr.rotation) cloned.rotation = (cloned.rotation + tr.rotation) % 360;
+        if (tr.scaleX !== 1) cloned.scaleX *= tr.scaleX;
+        if (tr.scaleY !== 1) cloned.scaleY *= tr.scaleY;
+        const opacityOverride = numAttr(node, styleMap, 'opacity', -1);
+        if (opacityOverride >= 0) cloned.opacity *= opacityOverride;
+      }
+      return cloned;
+    }
 
     const fill = parsePaint(nextCtx.fillAttr, '#0F172A', false);
     const strokePaint = parsePaint(nextCtx.strokeAttr, '#0F172A', true);
@@ -220,19 +591,18 @@ export function importSvgPackage(rawSvg: string, layerId: string): SvgImportPack
       width: strokeWidth,
     });
 
-    if (tag === 'g' || tag === 'svg') {
+    if (tag === 'g' || tag === 'svg' || (tag === 'symbol' && allowSymbol)) {
       const groupId = nextId('grp');
       const directChildren: VectorObject[] = [];
       for (const childEl of Array.from(node.children)) {
-        const childObj = walk(childEl, groupId, nextCtx);
+        const childObj = walk(childEl, groupId, nextCtx, false);
         if (childObj) {
           directChildren.push(childObj);
         }
       }
       if (directChildren.length === 0) return null;
 
-      // Top-level <g> becomes a real group object with children stored relative to group origin
-      if (tag === 'g') {
+      if (tag === 'g' || (tag === 'symbol' && allowSymbol)) {
         const bounds = getSelectionBounds(directChildren) ?? { x: 0, y: 0, width: 100, height: 100 };
         for (const child of directChildren) {
           child.x = Math.round(child.x - bounds.x);
@@ -240,7 +610,7 @@ export function importSvgPackage(rawSvg: string, layerId: string): SvgImportPack
         }
         const groupObj = createVectorObject('group', layerId, {
           id: groupId,
-          name: node.getAttribute('id') || 'SVG Group',
+          name: node.getAttribute('id') || (tag === 'symbol' ? 'SVG Symbol' : 'SVG Group'),
           x: bounds.x,
           y: bounds.y,
           width: bounds.width,
@@ -255,8 +625,9 @@ export function importSvgPackage(rawSvg: string, layerId: string): SvgImportPack
           parentId: parentGroupId,
         });
         allObjects.push(groupObj);
-        if (!parentGroupId) rootIds.push(groupObj.id);
-        return groupObj;
+        const finalGroup = maybeWrapClipPath(node, styleMap, groupObj, parentGroupId);
+        if (!parentGroupId) rootIds.push(finalGroup.id);
+        return finalGroup;
       }
       return null;
     }
@@ -372,9 +743,37 @@ export function importSvgPackage(rawSvg: string, layerId: string): SvgImportPack
       }
     } else if (tag === 'path') {
       const d = node.getAttribute('d') || '';
-      const pd = svgDToPathData(d);
-      if (pd.points.length >= 2) {
-        const norm = normalizePathToOrigin(pd);
+      const subpaths = splitSvgSubpaths(d);
+      if (subpaths.length > 1) {
+        const allPts = subpaths.flatMap((sp) => sp.points);
+        const bbox = computePathBoundingBox(allPts);
+        const shiftedSubs = subpaths.map((sp) => ({
+          ...sp,
+          points: sp.points.map((pt) => ({
+            ...pt,
+            x: Math.round((pt.x - bbox.x) * 100) / 100,
+            y: Math.round((pt.y - bbox.y) * 100) / 100,
+          })),
+        }));
+        created = createVectorObject('path', layerId, {
+          name: node.getAttribute('id') || 'Imported Compound Path',
+          x: bbox.x + nextCtx.offsetX,
+          y: bbox.y + nextCtx.offsetY,
+          width: Math.max(1, bbox.width),
+          height: Math.max(1, bbox.height),
+          pathData: shiftedSubs[0],
+          compoundPaths: shiftedSubs,
+          isCompoundPath: true,
+          rotation: tr.rotation,
+          scaleX: tr.scaleX,
+          scaleY: tr.scaleY,
+          fill,
+          stroke,
+          opacity,
+          parentId: parentGroupId,
+        });
+      } else if (subpaths.length === 1) {
+        const norm = normalizePathToOrigin(subpaths[0]);
         created = createVectorObject('path', layerId, {
           name: node.getAttribute('id') || 'Imported Path',
           x: norm.offsetX + nextCtx.offsetX,
@@ -415,15 +814,23 @@ export function importSvgPackage(rawSvg: string, layerId: string): SvgImportPack
 
     if (created) {
       allObjects.push(created);
-      if (!parentGroupId) rootIds.push(created.id);
-      return created;
+      const finalObj = maybeWrapClipPath(node, styleMap, created, parentGroupId);
+      if (!parentGroupId) rootIds.push(finalObj.id);
+      return finalObj;
     }
 
     return null;
   };
 
   for (const child of Array.from(svgEl.children)) {
-    walk(child, null, { offsetX: 0, offsetY: 0, fillAttr: null, strokeAttr: null, strokeWidth: null });
+    walk(child, null, {
+      offsetX: 0,
+      offsetY: 0,
+      fillAttr: null,
+      strokeAttr: null,
+      strokeWidth: null,
+      useStack: new Set<string>(),
+    });
   }
 
   return { objects: allObjects, rootIds, gradients };

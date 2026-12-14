@@ -467,6 +467,21 @@ export const TOOL_GROUPS: ToolGroup[] = [
     ],
   },
   {
+    id: 'vector-grid',
+    label: 'Vector Grid Generator',
+    tools: [
+      {
+        id: 'vector-grid',
+        name: 'Vector Grid Generator',
+        shortcut: 'Shift+G',
+        description: 'Generate editable geometric dot, line, crosshair, and isometric vector grids on the artboard.',
+        beginnerTip: 'Drag on the canvas (or click) to create a customizable dot or line vector grid.',
+        beginnerVisible: true,
+        standardVisible: true,
+      },
+    ],
+  },
+  {
     id: 'mesh',
     label: 'Mesh',
     tools: [
@@ -555,6 +570,21 @@ export const TOOL_GROUPS: ToolGroup[] = [
         shortcut: 'J',
         description: 'Drag to insert an editable vector column bar chart group.',
         beginnerTip: 'Drag on the canvas to drop a ready-made vector bar chart.',
+        standardVisible: true,
+      },
+    ],
+  },
+  {
+    id: 'qr-code',
+    label: 'Vector QR Code',
+    tools: [
+      {
+        id: 'qr-code',
+        name: 'Vector QR Code Tool',
+        shortcut: 'Shift+Q',
+        description: 'Generate crisp, scalable SVG vector QR codes directly onto your artboard.',
+        beginnerTip: 'Click the artboard to configure a QR code or drag to place immediately.',
+        beginnerVisible: true,
         standardVisible: true,
       },
     ],

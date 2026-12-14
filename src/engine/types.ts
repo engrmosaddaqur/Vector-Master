@@ -39,12 +39,14 @@ export type ToolId =
   | 'shear'
   | 'free-transform'
   | 'repeat-grid'
+  | 'vector-grid'
   | 'gradient'
   | 'mesh'
   | 'eyedropper'
   | 'blend'
   | 'symbol'
   | 'graph'
+  | 'qr-code'
   | 'callout'
   | 'measure'
   | 'perspective-grid'
@@ -180,14 +182,37 @@ export interface GlowEffect {
   opacity: number;
 }
 
+export interface InnerShadowEffect {
+  enabled: boolean;
+  dx: number;
+  dy: number;
+  blur: number;
+  color: string;
+  opacity: number;
+}
+
 export interface ObjectEffects {
   dropShadow?: DropShadowEffect;
+  innerShadow?: InnerShadowEffect;
   glow?: GlowEffect;
   blur?: {
     enabled: boolean;
     radius: number;
   };
 }
+
+export interface TextSpanStyle {
+  start: number;
+  end: number;
+  color?: string;
+  fontWeight?: number;
+  fontStyle?: 'normal' | 'italic';
+  fontSize?: number;
+}
+
+export type WarpPresetId = 'arc' | 'arch' | 'bulge' | 'flag' | 'wave' | 'fisheye';
+export type GraphChartType = 'bar' | 'line' | 'donut';
+export type SymbolStampPreset = 'star' | 'sparkle' | 'heart' | 'badge' | 'hexagon' | 'bolt';
 
 export type BlendModeType = 'normal' | 'multiply' | 'screen' | 'overlay' | 'darken' | 'lighten';
 
@@ -254,6 +279,9 @@ export interface VectorObject {
   paragraphSpacing?: number;
   verticalText?: boolean;
   textBoxMode?: 'point' | 'area';
+  textColumns?: number;
+  textColumnGap?: number;
+  textSpans?: TextSpanStyle[];
   textOnPathData?: PathData;
   textPathStartOffset?: number;
 
@@ -261,9 +289,10 @@ export interface VectorObject {
   src?: string;
   mimeType?: string;
 
-  // Group / Clipping / Symbols / Blend / Print
+  // Group / Clipping / Symbols / Blend / Live Boolean / Print
   childrenIds?: string[];
   isClippingMask?: boolean;
+  compoundOp?: 'unite' | 'subtract' | 'intersect' | 'exclude';
   symbolId?: string;
   blendGroup?: {
     steps: number;
@@ -344,9 +373,11 @@ export type SnapPointType =
   | 'guide'
   | 'endpoint'
   | 'midpoint'
+  | 'center'
   | 'intersection'
   | 'perpendicular'
   | 'vertex'
+  | 'nearest'
   | 'polar'
   | 'perspective';
 
@@ -383,9 +414,11 @@ export interface ViewSettings {
   snapToGuides?: boolean;
   snapEndpoints?: boolean;
   snapMidpoints?: boolean;
+  snapCenters?: boolean;
   snapIntersections?: boolean;
   snapPerpendicular?: boolean;
   snapVertices?: boolean;
+  snapNearest?: boolean;
   polarEnabled?: boolean;
   polarPreset?: PolarPreset;
   perspective?: PerspectiveSettings;
@@ -408,6 +441,16 @@ export interface ProjectSummary {
   height: number;
   objectCount: number;
   previewSvg?: string;
+}
+
+export interface DocumentCheckpoint {
+  id: string;
+  docId: string;
+  name: string;
+  createdAt: string;
+  objectCount: number;
+  artboardCount: number;
+  snapshot: VectorDocument;
 }
 
 export interface CustomFontAsset {

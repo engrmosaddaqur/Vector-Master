@@ -1,13 +1,16 @@
-import { CustomFontAsset, EditorPreferences, ProjectSummary, VectorDocument } from '../engine/types';
+import { CustomFontAsset, DocumentCheckpoint, EditorPreferences, ProjectSummary, VectorDocument } from '../engine/types';
 import { renderDocumentThumbnailSvg } from '../export/exportEngine';
 
 const DB_NAME = 'vector_master_db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_PROJECTS = 'projects';
+const STORE_CHECKPOINTS = 'checkpoints';
+const STORE_AUTOSAVE = 'autosave';
 const AUTOSAVE_KEY = 'vm_autosave_recovery_v1';
 const PREFS_KEY = 'vm_preferences_v1';
 const CUSTOM_FONTS_KEY = 'vm_custom_fonts_v1';
 const LS_PROJ_PREFIX = 'vm_proj_';
+const LS_CP_PREFIX = 'vm_cp_';
 
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -20,6 +23,12 @@ function openDb(): Promise<IDBDatabase> {
       const db = req.result;
       if (!db.objectStoreNames.contains(STORE_PROJECTS)) {
         db.createObjectStore(STORE_PROJECTS, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORE_CHECKPOINTS)) {
+        db.createObjectStore(STORE_CHECKPOINTS, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORE_AUTOSAVE)) {
+        db.createObjectStore(STORE_AUTOSAVE, { keyPath: 'id' });
       }
     };
     req.onsuccess = () => {
@@ -161,11 +170,139 @@ export async function deleteProjectFromStore(id: string): Promise<void> {
   }
 }
 
+let pendingAutosaveTimer: number | null = null;
+
 export function saveAutosaveRecovery(doc: VectorDocument): void {
+  // Always persist asynchronously to IndexedDB for large docs, plus small-doc localStorage sync fallback
+  if (typeof indexedDB !== 'undefined') {
+    void openDb()
+      .then((db) => {
+        const tx = db.transaction(STORE_AUTOSAVE, 'readwrite');
+        tx.objectStore(STORE_AUTOSAVE).put({ id: 'latest', doc });
+        tx.oncomplete = () => db.close();
+        tx.onerror = () => db.close();
+      })
+      .catch(() => {});
+  }
   try {
-    localStorage.setItem(AUTOSAVE_KEY, JSON.stringify(doc));
+    if (typeof localStorage !== 'undefined') {
+      const json = JSON.stringify(doc);
+      // Avoid blocking main thread or blowing 5MB quota on multi-MB embedded images
+      if (json.length < 1_800_000) {
+        localStorage.setItem(AUTOSAVE_KEY, json);
+      }
+    }
   } catch {
     // Ignore quota errors cleanly
+  }
+}
+
+export function scheduleAutosaveRecovery(doc: VectorDocument, delayMs = 900): void {
+  if (typeof window === 'undefined') return;
+  if (pendingAutosaveTimer !== null) {
+    window.clearTimeout(pendingAutosaveTimer);
+  }
+  pendingAutosaveTimer = window.setTimeout(() => {
+    pendingAutosaveTimer = null;
+    saveAutosaveRecovery(doc);
+  }, delayMs);
+}
+
+export async function saveDocumentCheckpoint(doc: VectorDocument, name: string): Promise<DocumentCheckpoint> {
+  const cp: DocumentCheckpoint = {
+    id: `cp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    docId: doc.id,
+    name: name.trim() || `Checkpoint ${new Date().toLocaleTimeString()}`,
+    createdAt: new Date().toISOString(),
+    objectCount: Object.keys(doc.objects).length,
+    artboardCount: doc.artboards.length,
+    snapshot: structuredClone(doc),
+  };
+  try {
+    const db = await openDb();
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(STORE_CHECKPOINTS, 'readwrite');
+        tx.objectStore(STORE_CHECKPOINTS).put(cp);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error ?? new Error('Checkpoint save failed'));
+      });
+      return cp;
+    } finally {
+      db.close();
+    }
+  } catch {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(`${LS_CP_PREFIX}${cp.id}`, JSON.stringify(cp));
+      }
+    } catch {
+      // Ignore quota
+    }
+    return cp;
+  }
+}
+
+export async function listDocumentCheckpoints(docId?: string): Promise<DocumentCheckpoint[]> {
+  const results: DocumentCheckpoint[] = [];
+  if (typeof localStorage !== 'undefined') {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k || !k.startsWith(LS_CP_PREFIX)) continue;
+      try {
+        const parsed = JSON.parse(localStorage.getItem(k) || '') as DocumentCheckpoint;
+        if (parsed?.id && (!docId || parsed.docId === docId)) results.push(parsed);
+      } catch {
+        // Ignore malformed
+      }
+    }
+  }
+  try {
+    const db = await openDb();
+    try {
+      const rows = await new Promise<DocumentCheckpoint[]>((resolve, reject) => {
+        const tx = db.transaction(STORE_CHECKPOINTS, 'readonly');
+        const req = tx.objectStore(STORE_CHECKPOINTS).getAll();
+        req.onsuccess = () => resolve((req.result as DocumentCheckpoint[]) ?? []);
+        req.onerror = () => reject(req.error ?? new Error('Checkpoint list failed'));
+      });
+      const seen = new Set(results.map((r) => r.id));
+      for (const r of rows) {
+        if (r?.id && !seen.has(r.id) && (!docId || r.docId === docId)) {
+          results.push(r);
+        }
+      }
+    } finally {
+      db.close();
+    }
+  } catch {
+    // Fallback to localStorage rows
+  }
+  return results.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+export async function deleteDocumentCheckpoint(checkpointId: string): Promise<void> {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(`${LS_CP_PREFIX}${checkpointId}`);
+    }
+  } catch {
+    // Ignore
+  }
+  try {
+    const db = await openDb();
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(STORE_CHECKPOINTS, 'readwrite');
+        tx.objectStore(STORE_CHECKPOINTS).delete(checkpointId);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error ?? new Error('Checkpoint delete failed'));
+      });
+    } finally {
+      db.close();
+    }
+  } catch {
+    // Ignore
   }
 }
 

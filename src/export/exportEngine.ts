@@ -1,5 +1,7 @@
 import { strToU8, zipSync } from 'fflate';
 import { jsPDF } from 'jspdf';
+import { layoutMultiColumnAreaText } from '../engine/advancedToolsEngine';
+import { runPathfinderOperation } from '../engine/booleanOps';
 import { hexToRgb } from '../engine/colorEngine';
 import { hasActiveObjectEffects } from '../engine/effectsEngine';
 import { convertTextObjectToGlyphOutlines, wrapTextLines } from '../engine/fontOutlineEngine';
@@ -9,7 +11,7 @@ import {
   samplePathToPolyline,
   shapeToPathData,
 } from '../engine/pathEngine';
-import { Artboard, GradientDef, PathData, VectorDocument, VectorObject } from '../engine/types';
+import { Artboard, GradientDef, PathData, TextSpanStyle, VectorDocument, VectorObject } from '../engine/types';
 
 export interface PrintMarksOptions {
   cropMarks?: boolean;
@@ -147,8 +149,9 @@ function renderFilterDef(obj: VectorObject): string {
   const hasBlur = Boolean(obj.effects.blur?.enabled);
   const hasShadow = Boolean(obj.effects.dropShadow?.enabled);
   const hasGlow = Boolean(obj.effects.glow?.enabled);
+  const hasInnerShadow = Boolean(obj.effects.innerShadow?.enabled);
 
-  if (hasBlur && !hasShadow && !hasGlow) {
+  if (hasBlur && !hasShadow && !hasGlow && !hasInnerShadow) {
     return `<filter id="fx_${obj.id}" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="${obj.effects.blur!.radius}" /></filter>`;
   }
 
@@ -182,6 +185,19 @@ function renderFilterDef(obj: VectorObject): string {
   }
 
   mergeNodes.push(`<feMergeNode in="${baseInput}" />`);
+
+  if (hasInnerShadow && obj.effects.innerShadow) {
+    const ins = obj.effects.innerShadow;
+    parts.push(
+      `<feFlood flood-color="${ins.color}" flood-opacity="${ins.opacity}" result="fxInnerFlood" />`,
+      `<feComposite in="fxInnerFlood" in2="SourceAlpha" operator="out" result="fxInnerInverse" />`,
+      `<feGaussianBlur in="fxInnerInverse" stdDeviation="${ins.blur}" result="fxInnerBlur" />`,
+      `<feOffset in="fxInnerBlur" dx="${ins.dx}" dy="${ins.dy}" result="fxInnerOffset" />`,
+      `<feComposite in="fxInnerOffset" in2="SourceAlpha" operator="in" result="fxInnerShadowOut" />`
+    );
+    mergeNodes.push('<feMergeNode in="fxInnerShadowOut" />');
+  }
+
   parts.push(`<feMerge>${mergeNodes.join('')}</feMerge>`);
 
   return `<filter id="fx_${obj.id}" x="-60%" y="-60%" width="220%" height="220%">${parts.join('')}</filter>`;
@@ -214,6 +230,54 @@ function renderClipPathDef(grp: VectorObject, doc: VectorDocument): string {
   const maskObj = doc.objects[grp.childrenIds[grp.childrenIds.length - 1]];
   if (!maskObj) return '';
   return `<clipPath id="clip_${grp.id}">${renderClipPathShape(maskObj)}</clipPath>`;
+}
+
+function renderLineWithSpansSvg(
+  lineText: string,
+  lineStartOffset: number,
+  spans: TextSpanStyle[] | undefined,
+  defaultFill: string
+): string {
+  if (!spans || spans.length === 0 || !lineText) {
+    return escapeXml(lineText || ' ');
+  }
+  const lineEnd = lineStartOffset + lineText.length;
+  const cuts = new Set<number>([0, lineText.length]);
+  for (const sp of spans) {
+    const relS = Math.max(0, Math.min(lineText.length, sp.start - lineStartOffset));
+    const relE = Math.max(0, Math.min(lineText.length, sp.end - lineStartOffset));
+    if (relE > relS) {
+      cuts.add(relS);
+      cuts.add(relE);
+    }
+  }
+  const sorted = Array.from(cuts).sort((a, b) => a - b);
+  const parts: string[] = [];
+  for (let i = 0; i < sorted.length - 1; i++) {
+    const s = sorted[i];
+    const e = sorted[i + 1];
+    if (e <= s) continue;
+    const absS = lineStartOffset + s;
+    const absE = lineStartOffset + e;
+    const slice = escapeXml(lineText.slice(s, e));
+    const active = spans.filter((sp) => sp.start < absE && sp.end > absS);
+    if (active.length === 0) {
+      parts.push(slice);
+    } else {
+      const merged = Object.assign({}, ...active) as TextSpanStyle;
+      const attrs = [
+        merged.color ? `fill="${merged.color}"` : defaultFill ? `fill="${defaultFill}"` : '',
+        merged.fontWeight ? `font-weight="${merged.fontWeight}"` : '',
+        merged.fontStyle ? `font-style="${merged.fontStyle}"` : '',
+        merged.fontSize ? `font-size="${merged.fontSize}"` : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+      parts.push(attrs ? `<tspan ${attrs}>${slice}</tspan>` : slice);
+    }
+  }
+  void lineEnd;
+  return parts.length > 0 ? parts.join('') : escapeXml(lineText || ' ');
 }
 
 function renderObjectToSvg(obj: VectorObject, doc: VectorDocument): string {
@@ -277,6 +341,46 @@ function renderObjectToSvg(obj: VectorObject, doc: VectorDocument): string {
   const common = `opacity="${obj.opacity}" transform="${transforms.join(' ')}"${filterAttr}${blendStyle}${overprintAttr}${spotAttr}`;
 
   if (obj.type === 'group' && obj.childrenIds) {
+    if (obj.compoundOp && obj.childrenIds.length >= 2) {
+      const childObjs = obj.childrenIds
+        .map((cid) => doc.objects[cid])
+        .filter((c): c is VectorObject => Boolean(c && c.visible));
+      if (childObjs.length >= 2) {
+        try {
+          const op = obj.compoundOp === 'subtract' ? 'minus-front' : obj.compoundOp;
+          const results = runPathfinderOperation(childObjs, op);
+          if (results.length > 0) {
+            const lead = childObjs[0];
+            const cFill =
+              obj.fill.type !== 'none'
+                ? fillVal
+                : lead.fill.type === 'none'
+                  ? 'none'
+                  : lead.fill.type === 'gradient' && lead.fill.gradientId && doc.gradients[lead.fill.gradientId]
+                    ? `url(#${lead.fill.gradientId})`
+                    : lead.fill.color;
+            const cStroke =
+              obj.stroke.type !== 'none' && obj.stroke.width > 0
+                ? strokeAttrs
+                : lead.stroke.type === 'none' || lead.stroke.width <= 0
+                  ? 'stroke="none"'
+                  : `stroke="${lead.stroke.color}" stroke-width="${lead.stroke.width}"`;
+            const pathsSvg = results
+              .map((res) => {
+                const d = res.compoundPaths?.length
+                  ? res.compoundPaths.map(pathDataToSvgD).join(' ')
+                  : pathDataToSvgD(res.pathData);
+                return `<path d="${d}" transform="translate(${res.x}, ${res.y})" fill-rule="evenodd" fill="${cFill}" ${cStroke} />`;
+              })
+              .join('');
+            return `<g ${common}>${pathsSvg}</g>`;
+          }
+        } catch {
+          // Fall through to normal group export
+        }
+      }
+    }
+
     if (obj.isClippingMask && obj.childrenIds.length >= 2) {
       const clippedInner = obj.childrenIds
         .slice(0, -1)
@@ -302,7 +406,8 @@ function renderObjectToSvg(obj: VectorObject, doc: VectorDocument): string {
 
   let baseSvg = '';
   const hasExtraStrokes = Boolean(obj.extraStrokes && obj.extraStrokes.length > 0);
-  const shapeAttrs = hasExtraStrokes || hasVariableWidth ? '' : ` ${common}`;
+  const hasExtraFills = Boolean(obj.extraFills && obj.extraFills.length > 0);
+  const shapeAttrs = hasExtraStrokes || hasExtraFills || hasVariableWidth ? '' : ` ${common}`;
 
   if (obj.type === 'rect') {
     baseSvg = `<rect x="0" y="0" width="${obj.width}" height="${obj.height}" rx="${obj.rx ?? 0}" ry="${obj.ry ?? 0}" fill="${fillVal}" ${strokeAttrs}${shapeAttrs} />`;
@@ -336,36 +441,80 @@ function renderObjectToSvg(obj: VectorObject, doc: VectorDocument): string {
       baseSvg = `<g${shapeAttrs}><path id="${tpId}" d="${pathDataToSvgD(obj.textOnPathData)}" fill="none" stroke="none" /><text fill="${fillVal}" font-family="${escapeXml(obj.fontFamily ?? 'Plus Jakarta Sans')}" font-size="${fs}" font-weight="${obj.fontWeight ?? 600}"><textPath href="#${tpId}" startOffset="${startOffset}%">${escapeXml(obj.text ?? '')}</textPath></text></g>`;
     } else {
       const isArea = obj.textBoxMode === 'area' && obj.width > 12;
-      const lines = isArea
-        ? wrapTextLines(obj.text ?? '', obj.width, fs, obj.letterSpacing ?? 0)
-        : (obj.text ?? '').split('\n');
+      const colCount = isArea && (obj.textColumns ?? 1) > 1 ? Math.min(4, Math.max(1, obj.textColumns ?? 1)) : 1;
       const align = obj.textAlign ?? 'left';
       const anchor = align === 'center' ? 'middle' : align === 'right' ? 'end' : 'start';
-      const textX = align === 'center' ? obj.width / 2 : align === 'right' ? obj.width : 0;
       const lh = fs * (obj.lineHeight ?? 1.3);
-      const tspans = lines
-        .map((line, idx) => `<tspan x="${textX}" dy="${idx === 0 ? fs : lh}">${escapeXml(line || ' ')}</tspan>`)
-        .join('');
       const deco = obj.textDecoration && obj.textDecoration !== 'none' ? ` text-decoration="${obj.textDecoration}"` : '';
       const vertStyle = obj.verticalText ? ' style="writing-mode: vertical-rl;"' : '';
-      baseSvg = `<text y="0" fill="${fillVal}" ${strokeAttrs} font-family="${escapeXml(obj.fontFamily ?? 'Plus Jakarta Sans')}" font-size="${fs}" font-weight="${obj.fontWeight ?? 400}" font-style="${obj.fontStyle ?? 'normal'}"${deco} text-anchor="${anchor}" letter-spacing="${obj.letterSpacing ?? 0}"${vertStyle}${shapeAttrs}>${tspans}</text>`;
+
+      if (colCount > 1) {
+        const colLayouts = layoutMultiColumnAreaText(
+          obj.text ?? '',
+          obj.width,
+          fs,
+          obj.letterSpacing ?? 0,
+          colCount,
+          obj.textColumnGap ?? 18
+        );
+        let runningOffset = 0;
+        const tspans: string[] = [];
+        colLayouts.forEach((col) => {
+          const textX =
+            align === 'center'
+              ? col.xOffset + col.colWidth / 2
+              : align === 'right'
+                ? col.xOffset + col.colWidth
+                : col.xOffset;
+          col.lines.forEach((line, lIdx) => {
+            const inner = renderLineWithSpansSvg(line, runningOffset, obj.textSpans, fillVal);
+            runningOffset += line.length + 1;
+            const attrs = lIdx === 0 ? `x="${textX}" y="${fs}"` : `x="${textX}" dy="${lh}"`;
+            tspans.push(`<tspan ${attrs}>${inner}</tspan>`);
+          });
+        });
+        baseSvg = `<text y="0" fill="${fillVal}" ${strokeAttrs} font-family="${escapeXml(obj.fontFamily ?? 'Plus Jakarta Sans')}" font-size="${fs}" font-weight="${obj.fontWeight ?? 400}" font-style="${obj.fontStyle ?? 'normal'}"${deco} text-anchor="${anchor}" letter-spacing="${obj.letterSpacing ?? 0}"${vertStyle}${shapeAttrs}>${tspans.join('')}</text>`;
+      } else {
+        const lines = isArea
+          ? wrapTextLines(obj.text ?? '', obj.width, fs, obj.letterSpacing ?? 0)
+          : (obj.text ?? '').split('\n');
+        const textX = align === 'center' ? obj.width / 2 : align === 'right' ? obj.width : 0;
+        let runningOffset = 0;
+        const tspans = lines
+          .map((line, idx) => {
+            const inner = renderLineWithSpansSvg(line, runningOffset, obj.textSpans, fillVal);
+            runningOffset += line.length + 1;
+            return `<tspan x="${textX}" dy="${idx === 0 ? fs : lh}">${inner}</tspan>`;
+          })
+          .join('');
+        baseSvg = `<text y="0" fill="${fillVal}" ${strokeAttrs} font-family="${escapeXml(obj.fontFamily ?? 'Plus Jakarta Sans')}" font-size="${fs}" font-weight="${obj.fontWeight ?? 400}" font-style="${obj.fontStyle ?? 'normal'}"${deco} text-anchor="${anchor}" letter-spacing="${obj.letterSpacing ?? 0}"${vertStyle}${shapeAttrs}>${tspans}</text>`;
+      }
     }
   }
 
   if (!baseSvg) return '';
-  if (!hasExtraStrokes && !hasVariableWidth) return baseSvg;
+  if (!hasExtraStrokes && !hasExtraFills && !hasVariableWidth) return baseSvg;
 
   const extraD =
     obj.isCompoundPath && obj.compoundPaths?.length
       ? obj.compoundPaths.map(pathDataToSvgD).join(' ')
       : pathDataToSvgD(shapeToPathData(obj));
+  const extraFillNodes = (obj.extraFills ?? [])
+    .map((ef) => {
+      const fColor =
+        ef.fill.type === 'gradient' && ef.fill.gradientId && doc.gradients[ef.fill.gradientId]
+          ? `url(#${ef.fill.gradientId})`
+          : ef.fill.color;
+      return `<path d="${extraD}" fill="${fColor}" stroke="none" opacity="${ef.opacity}" />`;
+    })
+    .join('\n');
   const extras = (obj.extraStrokes ?? [])
     .map(
       (es) =>
         `<path d="${extraD}" fill="none" stroke="${es.stroke.color}" stroke-width="${es.stroke.width}" stroke-linecap="${es.stroke.lineCap}" stroke-linejoin="${es.stroke.lineJoin}" opacity="${es.opacity}" />`
     )
     .join('\n');
-  return `<g ${common}>${baseSvg}${extras ? `\n${extras}` : ''}</g>`;
+  return `<g ${common}>${baseSvg}${extraFillNodes ? `\n${extraFillNodes}` : ''}${extras ? `\n${extras}` : ''}</g>`;
 }
 
 function renderSvgPrintMarks(artboard: Artboard, doc: VectorDocument, marks: PrintMarksOptions): string {

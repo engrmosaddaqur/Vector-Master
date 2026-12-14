@@ -172,11 +172,13 @@ export const MobileWorkspace: React.FC<MobileWorkspaceProps> = ({
       {/* Compact Touch Top Bar (52px) */}
       <header className="h-[52px] shrink-0 px-2.5 bg-[var(--vm-bg-panel)] border-b border-[var(--vm-border)] flex items-center justify-between gap-1.5 z-30">
         <div className="flex items-center gap-2 min-w-0">
-          <div className="w-7 h-7 rounded-lg bg-sky-500/15 border border-sky-500/30 flex items-center justify-center shrink-0">
-            <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none">
-              <path d="M5 18L12 4L19 18" stroke="#38BDF8" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
-              <path d="M8 14H16" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
-            </svg>
+          <div className="w-7 h-7 rounded-lg overflow-hidden border border-white/15 flex items-center justify-center shrink-0 bg-[#090D52]">
+            <img
+              src="./assets/aistudio/Vector_Master_Gradient_Icon_c79e809e.png"
+              alt="VECTOR MASTER"
+              className="w-full h-full object-cover"
+              draggable={false}
+            />
           </div>
           <span className="font-display font-bold text-sm truncate">{doc.name}</span>
         </div>

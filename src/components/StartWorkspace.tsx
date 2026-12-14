@@ -121,12 +121,13 @@ export const StartWorkspace: React.FC<StartWorkspaceProps> = ({
         <div className="space-y-6">
           {/* App Brand Lockup */}
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-sky-500/15 border border-sky-500/35 flex items-center justify-center shrink-0">
-              <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none">
-                <path d="M5 18L12 4L19 18" stroke="#38BDF8" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
-                <path d="M8 14H16" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
-                <circle cx="12" cy="4" r="2" fill="#38BDF8" />
-              </svg>
+            <div className="w-9 h-9 rounded-lg overflow-hidden border border-white/15 flex items-center justify-center shrink-0 bg-[#090D52]">
+              <img
+                src="./assets/aistudio/Vector_Master_Gradient_Icon_c79e809e.png"
+                alt="VECTOR MASTER"
+                className="w-full h-full object-cover"
+                draggable={false}
+              />
             </div>
             <div>
               <div className="font-display font-bold text-sm leading-tight">VECTOR MASTER</div>

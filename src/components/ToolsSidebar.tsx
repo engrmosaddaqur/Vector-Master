@@ -1,16 +1,21 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowLeftRight,
+  Check,
+  ChevronDown,
   ChevronsLeft,
   ChevronsRight,
+  ChevronUp,
   MoreHorizontal,
   PanelLeftClose,
   PanelLeftOpen,
+  Search,
 } from 'lucide-react';
 import { DrawMode } from '../app/useVectorEditor';
 import { normalizeHex } from '../engine/colorEngine';
 import { ToolId, WorkspaceMode } from '../engine/types';
-import { ALL_TOOLS, TOOL_GROUPS, ToolDef } from '../tools/toolDefinitions';
+import { ALL_TOOLS, TOOL_GROUPS, ToolDef, ToolGroup } from '../tools/toolDefinitions';
 import { DrawModeIcon, TOOL_ICONS } from './toolIcons';
 
 interface ToolsSidebarProps {
@@ -34,6 +39,18 @@ interface ToolsSidebarProps {
   onChangeDrawMode?: (mode: DrawMode) => void;
   collapsed?: boolean;
   onToggleCollapse?: () => void;
+}
+
+interface HoveredToolTip {
+  id: string;
+  name: string;
+  shortcut?: string;
+  description: string;
+  hasFlyout?: boolean;
+  groupCount?: number;
+  icon?: React.ReactNode;
+  top: number;
+  left: number;
 }
 
 export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
@@ -63,6 +80,7 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
   const [localCollapsed, setLocalCollapsed] = useState(false);
   const collapsed = controlledCollapsed ?? localCollapsed;
   const toggleCollapsed = () => {
+    setHoveredTooltip(null);
     if (onToggleCollapse) onToggleCollapse();
     else setLocalCollapsed((v) => !v);
   };
@@ -73,40 +91,156 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
     onChangeSwatchTarget?.(t);
   };
 
-  const [openFlyout, setOpenFlyout] = useState<{ groupId: string; top: number } | null>(null);
+  const [openFlyout, setOpenFlyout] = useState<{ groupId: string; top: number; left: number } | null>(null);
   const [showAllToolsDrawer, setShowAllToolsDrawer] = useState(false);
+  const [drawerQuery, setDrawerQuery] = useState('');
   const [groupPrimaryTool, setGroupPrimaryTool] = useState<Record<string, ToolId>>({});
+  const [hoveredTooltip, setHoveredTooltip] = useState<HoveredToolTip | null>(null);
+  const [holdingGroupId, setHoldingGroupId] = useState<string | null>(null);
+  const [scrollState, setScrollState] = useState<{ canUp: boolean; canDown: boolean }>({ canUp: false, canDown: false });
+  const hoverTimerRef = useRef<number | null>(null);
+  const holdTimerRef = useRef<number | null>(null);
+  const holdOpenedGroupRef = useRef<string | null>(null);
+  const holdActiveRef = useRef(false);
   const sidebarRef = useRef<HTMLElement>(null);
+  const flyoutRef = useRef<HTMLDivElement>(null);
+  const drawerRef = useRef<HTMLDivElement>(null);
+  const toolGridRef = useRef<HTMLDivElement>(null);
+
+  const updateScrollState = useCallback(() => {
+    const el = toolGridRef.current;
+    if (!el) return;
+    const canUp = el.scrollTop > 3;
+    const canDown = el.scrollTop + el.clientHeight < el.scrollHeight - 3;
+    setScrollState((prev) => (prev.canUp === canUp && prev.canDown === canDown ? prev : { canUp, canDown }));
+  }, []);
+
+  // Keep groupPrimaryTool synced whenever activeTool changes via shortcut, menu, or command search
+  useEffect(() => {
+    const ownerGroup = TOOL_GROUPS.find((g) => g.tools.some((t) => t.id === activeTool));
+    if (!ownerGroup) return;
+    setGroupPrimaryTool((prev) => (prev[ownerGroup.id] === activeTool ? prev : { ...prev, [ownerGroup.id]: activeTool }));
+  }, [activeTool]);
+
+  const clearHoverTooltip = () => {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+    setHoveredTooltip(null);
+  };
+
+  const clearHoldTimer = () => {
+    if (holdTimerRef.current !== null) {
+      window.clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+  };
+
+  const showHoverTooltip = (
+    el: HTMLElement,
+    info: Omit<HoveredToolTip, 'top' | 'left'>,
+    immediate = false
+  ) => {
+    if (openFlyout || showAllToolsDrawer) return;
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+    const rect = el.getBoundingClientRect();
+    const sideRect = sidebarRef.current?.getBoundingClientRect();
+    const left = (sideRect ? sideRect.right : rect.right) + 8;
+    const top = Math.max(36, Math.min(window.innerHeight - 84, rect.top + rect.height / 2));
+
+    const apply = () => {
+      setHoveredTooltip({
+        ...info,
+        top,
+        left,
+      });
+    };
+
+    if (immediate || hoveredTooltip) {
+      apply();
+    } else {
+      hoverTimerRef.current = window.setTimeout(apply, 90);
+    }
+  };
 
   useEffect(() => {
-    const onMouseDown = (e: MouseEvent) => {
-      if (sidebarRef.current && !sidebarRef.current.contains(e.target as Node)) {
+    return () => {
+      if (hoverTimerRef.current !== null) {
+        window.clearTimeout(hoverTimerRef.current);
+      }
+      clearHoldTimer();
+    };
+  }, []);
+
+  useEffect(() => {
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      const insideSidebar = Boolean(sidebarRef.current?.contains(target));
+      const insideFlyout = Boolean(flyoutRef.current?.contains(target));
+      const insideDrawer = Boolean(drawerRef.current?.contains(target));
+      if (!insideSidebar && !insideFlyout && !insideDrawer) {
         setOpenFlyout(null);
         setShowAllToolsDrawer(false);
+        setHoveredTooltip(null);
       }
+    };
+    const onWindowPointerUp = () => {
+      clearHoldTimer();
+      setHoldingGroupId(null);
+      window.setTimeout(() => {
+        holdActiveRef.current = false;
+        holdOpenedGroupRef.current = null;
+      }, 60);
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setOpenFlyout(null);
         setShowAllToolsDrawer(false);
+        setHoveredTooltip(null);
       }
     };
-    window.addEventListener('mousedown', onMouseDown);
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('pointerup', onWindowPointerUp);
+    window.addEventListener('pointercancel', onWindowPointerUp);
     window.addEventListener('keydown', onKeyDown);
     return () => {
-      window.removeEventListener('mousedown', onMouseDown);
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('pointerup', onWindowPointerUp);
+      window.removeEventListener('pointercancel', onWindowPointerUp);
       window.removeEventListener('keydown', onKeyDown);
     };
   }, []);
 
-  const visibleGroups = TOOL_GROUPS.map((group) => {
-    const filtered = group.tools.filter((t) => {
-      if (workspaceMode === 'beginner') return t.beginnerVisible;
-      if (workspaceMode === 'standard') return t.standardVisible || t.beginnerVisible;
-      return true;
-    });
-    return { ...group, tools: filtered };
-  }).filter((g) => g.tools.length > 0);
+  const visibleGroups = useMemo(
+    () =>
+      TOOL_GROUPS.map((group) => {
+        const filtered = group.tools.filter((t) => {
+          if (workspaceMode === 'beginner') return t.beginnerVisible;
+          if (workspaceMode === 'standard') return t.standardVisible || t.beginnerVisible;
+          return true;
+        });
+        return { ...group, tools: filtered };
+      }).filter((g) => g.tools.length > 0),
+    [workspaceMode]
+  );
+
+  useEffect(() => {
+    const el = toolGridRef.current;
+    if (!el) return;
+    updateScrollState();
+    const ro = new ResizeObserver(updateScrollState);
+    ro.observe(el);
+    window.addEventListener('resize', updateScrollState);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', updateScrollState);
+    };
+  }, [collapsed, twoCol, visibleGroups.length, updateScrollState]);
 
   const getPrimaryTool = (groupId: string, tools: ToolDef[]): ToolDef => {
     const activeInGroup = tools.find((t) => t.id === activeTool);
@@ -120,11 +254,31 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
 
   const computeFlyoutTop = (btnEl: HTMLElement, toolCount: number) => {
     const rect = btnEl.getBoundingClientRect();
-    const estHeight = toolCount * 32 + 44;
-    return Math.max(8, Math.min(rect.top, window.innerHeight - estHeight - 12));
+    const estHeight = toolCount * 46 + 44;
+    return Math.max(8, Math.min(rect.top, window.innerHeight - estHeight - 10));
   };
 
-  const flyoutLeft = twoCol ? 72 : 46;
+  const getFlyoutLeft = (btnEl?: HTMLElement | null) => {
+    const sideRect = sidebarRef.current?.getBoundingClientRect();
+    const btnRect = btnEl?.getBoundingClientRect();
+    const anchorRight = sideRect ? sideRect.right : btnRect ? btnRect.right : twoCol ? 68 : 42;
+    return Math.round(anchorRight + 6);
+  };
+  const flyoutLeft = getFlyoutLeft();
+
+  const openGroupFlyout = (group: ToolGroup, btnEl: HTMLElement, selectPrimary: boolean) => {
+    clearHoverTooltip();
+    setShowAllToolsDrawer(false);
+    if (selectPrimary) {
+      const primary = getPrimaryTool(group.id, group.tools);
+      onSelectTool(primary.id);
+    }
+    setOpenFlyout({
+      groupId: group.id,
+      top: computeFlyoutTop(btnEl, group.tools.length),
+      left: getFlyoutLeft(btnEl),
+    });
+  };
 
   const cycleDrawMode = () => {
     const order: DrawMode[] = ['normal', 'behind', 'inside'];
@@ -132,344 +286,681 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
     onChangeDrawMode?.(next);
   };
 
+  const activeToolDef = ALL_TOOLS.find((t) => t.id === activeTool);
+
+  const selectGroupTool = (groupId: string, tool: ToolDef) => {
+    setGroupPrimaryTool((prev) => ({ ...prev, [groupId]: tool.id }));
+    onSelectTool(tool.id);
+    setOpenFlyout(null);
+    setShowAllToolsDrawer(false);
+    holdActiveRef.current = false;
+    holdOpenedGroupRef.current = null;
+    clearHoverTooltip();
+  };
+
+  const activeFlyoutGroup = useMemo(() => {
+    if (!openFlyout) return null;
+    return (
+      visibleGroups.find((g) => g.id === openFlyout.groupId) ??
+      TOOL_GROUPS.find((g) => g.id === openFlyout.groupId) ??
+      null
+    );
+  }, [openFlyout, visibleGroups]);
+
+  const filteredDrawerGroups = useMemo(() => {
+    const q = drawerQuery.trim().toLowerCase();
+    if (!q) return TOOL_GROUPS;
+    return TOOL_GROUPS.map((g) => ({
+      ...g,
+      tools: g.tools.filter(
+        (t) =>
+          t.name.toLowerCase().includes(q) ||
+          t.description.toLowerCase().includes(q) ||
+          (t.shortcut && t.shortcut.toLowerCase().includes(q)) ||
+          g.label.toLowerCase().includes(q)
+      ),
+    })).filter((g) => g.tools.length > 0);
+  }, [drawerQuery]);
+
   return (
-    <aside
-      ref={sidebarRef}
-      className={`relative z-30 shrink-0 h-full bg-[var(--vm-bg-panel)] border-r border-[var(--vm-border)] flex flex-col items-center justify-between select-none overflow-hidden vm-dock-panel ${
-        collapsed ? 'w-7' : twoCol ? 'w-[68px]' : 'w-[42px]'
-      }`}
-    >
-      {/* Top Grip, 1-Col / 2-Col Toggle & Dock Collapse/Expand Button */}
-      <div className="w-full h-5 border-b border-[var(--vm-border)] bg-[var(--vm-bg-app)] flex items-center justify-between px-1 shrink-0">
-        {collapsed ? (
-          <button
-            type="button"
-            onClick={toggleCollapsed}
-            title="Expand Tools Dock"
-            aria-label="Expand Tools Dock"
-            className="w-full h-4 rounded-xs flex items-center justify-center text-[var(--vm-text-secondary)] hover:text-[var(--vm-accent)] hover:bg-[var(--vm-bg-elevated)] transition-colors"
-          >
-            <PanelLeftOpen className="w-3.5 h-3.5" />
-          </button>
-        ) : (
-          <>
-            <button
-              type="button"
-              onClick={() => setTwoCol((v) => !v)}
-              title={twoCol ? 'Switch to Single-Column Tools' : 'Switch to Double-Column Tools'}
-              className="p-0.5 rounded-xs text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)] flex items-center"
-            >
-              {twoCol ? <ChevronsLeft className="w-3 h-3" /> : <ChevronsRight className="w-3 h-3" />}
-            </button>
-            {twoCol && (
-              <div className="flex items-center gap-[2px] opacity-35" aria-hidden="true">
-                <span className="w-0.5 h-2.5 bg-current rounded-full" />
-                <span className="w-0.5 h-2.5 bg-current rounded-full" />
-              </div>
-            )}
+    <>
+      <aside
+        ref={sidebarRef}
+        onMouseLeave={clearHoverTooltip}
+        className={`relative z-30 shrink-0 h-full bg-[var(--vm-bg-panel)] border-r border-[var(--vm-border)] flex flex-col items-center justify-between select-none overflow-hidden vm-dock-panel ${
+          collapsed ? 'w-7' : twoCol ? 'w-[68px]' : 'w-[42px]'
+        }`}
+      >
+        {/* Top Grip, 1-Col / 2-Col Toggle & Dock Collapse/Expand Button */}
+        <div className="w-full h-5 border-b border-[var(--vm-border)] bg-[var(--vm-bg-app)] flex items-center justify-between px-1 shrink-0">
+          {collapsed ? (
             <button
               type="button"
               onClick={toggleCollapsed}
-              title="Collapse Tools Dock"
-              aria-label="Collapse Tools Dock"
-              className="p-0.5 rounded-xs text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)] flex items-center transition-colors"
+              onMouseEnter={(e) =>
+                showHoverTooltip(e.currentTarget, {
+                  id: 'expand-dock',
+                  name: 'Expand Tools Sidebar',
+                  description: 'Show full vector toolset, fill/stroke controls, and draw modes.',
+                })
+              }
+              onMouseLeave={clearHoverTooltip}
+              aria-label="Expand Tools Dock"
+              className="w-full h-4 rounded-xs flex items-center justify-center text-[var(--vm-text-secondary)] hover:text-[var(--vm-accent)] hover:bg-[var(--vm-bg-elevated)] vm-tool-btn"
             >
-              <PanelLeftClose className="w-3 h-3" />
+              <PanelLeftOpen className="w-3.5 h-3.5" />
             </button>
-          </>
-        )}
-      </div>
-
-      {/* Sliding Dock Body Container */}
-      <div className="relative flex-1 w-full overflow-hidden">
-        {/* Collapsed Mini Indicator Strip (slides in from left when collapsed) */}
-        <div
-          aria-hidden={!collapsed}
-          className={`absolute inset-0 flex flex-col items-center justify-between py-1.5 vm-spring-drawer ${
-            collapsed ? 'translate-x-0 scale-100 opacity-100' : '-translate-x-5 scale-95 opacity-0 pointer-events-none'
-          }`}
-        >
-          <button
-            type="button"
-            onClick={toggleCollapsed}
-            title={`Active Tool: ${activeTool} — Click to Expand Tools Dock`}
-            className="w-5 h-5 rounded-xs flex items-center justify-center bg-[var(--vm-bg-app)] text-[var(--vm-accent)] border border-[var(--vm-border-subtle)]"
-          >
-            {TOOL_ICONS[activeTool]}
-          </button>
-          <button
-            type="button"
-            onClick={toggleCollapsed}
-            title="Expand Tools Dock"
-            className="flex flex-col items-center gap-1 pb-1"
-          >
-            <span
-              className="w-3.5 h-3.5 rounded-[1px] border border-[var(--vm-border)]"
-              style={{ backgroundColor: fillNone ? '#ffffff' : safeFill }}
-            />
-            <span
-              className="w-3.5 h-3.5 rounded-[1px] border-2 bg-[var(--vm-bg-panel)]"
-              style={{ borderColor: strokeNone ? '#94A3B8' : safeStroke }}
-            />
-          </button>
-        </div>
-
-        {/* Expanded Full Toolbar Drawer (slides cleanly out/in horizontally) */}
-        <div
-          aria-hidden={collapsed}
-          className={`h-full flex flex-col items-center justify-between vm-spring-drawer ${
-            twoCol ? 'w-[68px]' : 'w-[42px]'
-          } ${collapsed ? '-translate-x-6 scale-95 opacity-0 pointer-events-none' : 'translate-x-0 scale-100 opacity-100'}`}
-        >
-      {/* 14-Row x 2-Column Tool Grid */}
-      <div
-        className={`flex-1 w-full overflow-y-auto py-1 px-1 ${
-          twoCol ? 'grid grid-cols-2 gap-0.5 auto-rows-min content-start' : 'flex flex-col items-center gap-0.5'
-        }`}
-      >
-        {visibleGroups.map((group) => {
-          const primary = getPrimaryTool(group.id, group.tools);
-          const isGroupActive = group.tools.some((t) => t.id === activeTool);
-          const hasFlyout = group.tools.length > 1;
-          const isFlyoutOpen = openFlyout?.groupId === group.id;
-
-          return (
-            <div key={group.id} className="relative flex justify-center">
+          ) : (
+            <>
               <button
                 type="button"
-                title={`${primary.name}${primary.shortcut ? ` (${primary.shortcut})` : ''} — ${primary.description}`}
-                onClick={(e) => {
-                  setShowAllToolsDrawer(false);
-                  onSelectTool(primary.id);
-                  if (hasFlyout && isGroupActive) {
-                    setOpenFlyout(
-                      isFlyoutOpen ? null : { groupId: group.id, top: computeFlyoutTop(e.currentTarget, group.tools.length) }
-                    );
-                  } else {
-                    setOpenFlyout(null);
-                  }
+                onClick={() => {
+                  clearHoverTooltip();
+                  setTwoCol((v) => !v);
                 }}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  setShowAllToolsDrawer(false);
-                  if (hasFlyout) {
-                    setOpenFlyout(
-                      isFlyoutOpen ? null : { groupId: group.id, top: computeFlyoutTop(e.currentTarget, group.tools.length) }
-                    );
-                  }
+                onMouseEnter={(e) =>
+                  showHoverTooltip(e.currentTarget, {
+                    id: 'toggle-cols',
+                    name: twoCol ? 'Single-Column Toolbar' : 'Double-Column Toolbar',
+                    description: twoCol
+                      ? 'Compact single-column dock for extra canvas space.'
+                      : 'Classic double-column studio grid layout.',
+                  })
+                }
+                onMouseLeave={clearHoverTooltip}
+                aria-label={twoCol ? 'Switch to Single-Column Tools' : 'Switch to Double-Column Tools'}
+                className="p-0.5 rounded-xs text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)] flex items-center vm-tool-btn"
+              >
+                {twoCol ? <ChevronsLeft className="w-3 h-3" /> : <ChevronsRight className="w-3 h-3" />}
+              </button>
+              {twoCol && (
+                <div className="flex items-center gap-[2px] opacity-35" aria-hidden="true">
+                  <span className="w-0.5 h-2.5 bg-current rounded-full" />
+                  <span className="w-0.5 h-2.5 bg-current rounded-full" />
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={toggleCollapsed}
+                onMouseEnter={(e) =>
+                  showHoverTooltip(e.currentTarget, {
+                    id: 'collapse-dock',
+                    name: 'Collapse Tools Sidebar',
+                    description: 'Minimize sidebar to a compact indicator strip.',
+                  })
+                }
+                onMouseLeave={clearHoverTooltip}
+                aria-label="Collapse Tools Dock"
+                className="p-0.5 rounded-xs text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)] flex items-center vm-tool-btn"
+              >
+                <PanelLeftClose className="w-3 h-3" />
+              </button>
+            </>
+          )}
+        </div>
+
+        {/* Sliding Dock Body Container */}
+        <div className="relative flex-1 w-full min-h-0 overflow-hidden">
+          {/* Collapsed Mini Indicator Strip (slides in from left when collapsed) */}
+          <div
+            aria-hidden={!collapsed}
+            className={`absolute inset-0 flex flex-col items-center justify-between py-1.5 vm-spring-drawer ${
+              collapsed ? 'translate-x-0 scale-100 opacity-100' : '-translate-x-5 scale-95 opacity-0 pointer-events-none'
+            }`}
+          >
+            <button
+              type="button"
+              onClick={toggleCollapsed}
+              onMouseEnter={(e) =>
+                showHoverTooltip(e.currentTarget, {
+                  id: `mini-${activeTool}`,
+                  name: activeToolDef?.name ?? activeTool,
+                  shortcut: activeToolDef?.shortcut,
+                  description: 'Click to expand Tools Sidebar.',
+                  icon: TOOL_ICONS[activeTool],
+                })
+              }
+              onMouseLeave={clearHoverTooltip}
+              aria-label={`Active Tool: ${activeToolDef?.name ?? activeTool}`}
+              className="w-5 h-5 rounded-xs flex items-center justify-center bg-[var(--vm-bg-app)] text-[var(--vm-accent)] border border-[var(--vm-border-subtle)] vm-tool-btn"
+            >
+              {TOOL_ICONS[activeTool]}
+            </button>
+            <button
+              type="button"
+              onClick={toggleCollapsed}
+              onMouseEnter={(e) =>
+                showHoverTooltip(e.currentTarget, {
+                  id: 'mini-swatch',
+                  name: 'Fill & Stroke Colors',
+                  shortcut: 'X',
+                  description: 'Click to expand Fill & Stroke swatch controls.',
+                })
+              }
+              onMouseLeave={clearHoverTooltip}
+              aria-label="Expand Tools Dock"
+              className="flex flex-col items-center gap-1 pb-1 vm-tool-btn"
+            >
+              <span
+                className="w-3.5 h-3.5 rounded-[1px] border border-[var(--vm-border)]"
+                style={{ backgroundColor: fillNone ? '#ffffff' : safeFill }}
+              />
+              <span
+                className="w-3.5 h-3.5 rounded-[1px] border-2 bg-[var(--vm-bg-panel)]"
+                style={{ borderColor: strokeNone ? '#94A3B8' : safeStroke }}
+              />
+            </button>
+          </div>
+
+          {/* Expanded Full Toolbar Drawer (slides cleanly out/in horizontally) */}
+          <div
+            aria-hidden={collapsed}
+            className={`h-full min-h-0 flex flex-col items-center justify-between vm-spring-drawer ${
+              twoCol ? 'w-[68px]' : 'w-[42px]'
+            } ${collapsed ? '-translate-x-6 scale-95 opacity-0 pointer-events-none' : 'translate-x-0 scale-100 opacity-100'}`}
+          >
+            {/* Scrollable Tool Grid Wrapper with Top/Bottom Overflow Indicators */}
+            <div className="relative flex-1 w-full min-h-0 flex flex-col">
+              {scrollState.canUp && (
+                <button
+                  type="button"
+                  aria-label="Scroll Tools Up"
+                  onClick={() => toolGridRef.current?.scrollBy({ top: -72, behavior: 'smooth' })}
+                  className="w-full h-3.5 shrink-0 flex items-center justify-center bg-[var(--vm-bg-app)]/95 border-b border-[var(--vm-border-subtle)] text-[var(--vm-accent)] hover:bg-[var(--vm-bg-elevated)]"
+                >
+                  <ChevronUp className="w-3 h-3" />
+                </button>
+              )}
+
+              <div
+                ref={toolGridRef}
+                onScroll={() => {
+                  clearHoverTooltip();
+                  updateScrollState();
                 }}
-                className={`relative rounded-xs flex items-center justify-center transition-colors ${
-                  twoCol ? 'w-[28px] h-[26px]' : 'w-8 h-7'
-                } ${
-                  isGroupActive
-                    ? 'bg-[var(--vm-bg-app)] text-[var(--vm-accent)] border border-[var(--vm-border-subtle)] shadow-inner'
-                    : 'text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)] border border-transparent'
+                className={`flex-1 w-full min-h-0 overflow-y-auto overflow-x-hidden py-1 px-1 ${
+                  twoCol ? 'grid grid-cols-2 gap-[2px] auto-rows-min content-start' : 'flex flex-col items-center gap-[2px]'
                 }`}
               >
-                {TOOL_ICONS[primary.id]}
-                {hasFlyout && (
-                  <span
-                    className="absolute bottom-[2px] right-[2px] w-0 h-0 border-l-[4px] border-l-transparent border-b-[4px] border-b-current opacity-65 pointer-events-none"
-                  />
-                )}
-              </button>
+                {visibleGroups.map((group) => {
+                  const primary = getPrimaryTool(group.id, group.tools);
+                  const isGroupActive = group.tools.some((t) => t.id === activeTool);
+                  const hasFlyout = group.tools.length > 1;
+                  const isFlyoutOpen = openFlyout?.groupId === group.id;
 
-              {isFlyoutOpen && openFlyout && (
-                <div
-                  className="fixed z-50 w-60 p-1.5 rounded-lg bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] shadow-2xl vm-menu-pop"
-                  style={{ top: openFlyout.top, left: flyoutLeft }}
+                  return (
+                    <div key={group.id} className="relative flex justify-center">
+                      <button
+                        type="button"
+                        data-tool-group={group.id}
+                        aria-label={`${primary.name}${primary.shortcut ? ` (${primary.shortcut})` : ''}`}
+                        aria-haspopup={hasFlyout ? 'menu' : undefined}
+                        aria-expanded={hasFlyout ? isFlyoutOpen : undefined}
+                        onMouseEnter={(e) =>
+                          showHoverTooltip(e.currentTarget, {
+                            id: primary.id,
+                            name: primary.name,
+                            shortcut: primary.shortcut,
+                            description: primary.description,
+                            hasFlyout,
+                            groupCount: hasFlyout ? group.tools.length : undefined,
+                            icon: TOOL_ICONS[primary.id],
+                          })
+                        }
+                        onMouseLeave={() => {
+                          clearHoverTooltip();
+                          clearHoldTimer();
+                          setHoldingGroupId(null);
+                        }}
+                        onFocus={(e) =>
+                          showHoverTooltip(
+                            e.currentTarget,
+                            {
+                              id: primary.id,
+                              name: primary.name,
+                              shortcut: primary.shortcut,
+                              description: primary.description,
+                              hasFlyout,
+                              groupCount: hasFlyout ? group.tools.length : undefined,
+                              icon: TOOL_ICONS[primary.id],
+                            },
+                            true
+                          )
+                        }
+                        onBlur={clearHoverTooltip}
+                        onPointerDown={(e) => {
+                          if (e.pointerType === 'mouse' && e.button !== 0) return;
+                          clearHoldTimer();
+                          holdOpenedGroupRef.current = null;
+                          holdActiveRef.current = false;
+                          if (!hasFlyout) return;
+                          const targetBtn = e.currentTarget;
+                          setHoldingGroupId(group.id);
+                          holdTimerRef.current = window.setTimeout(() => {
+                            setHoldingGroupId(null);
+                            holdOpenedGroupRef.current = group.id;
+                            holdActiveRef.current = true;
+                            openGroupFlyout(group, targetBtn, true);
+                          }, 220);
+                        }}
+                        onPointerUp={() => {
+                          clearHoldTimer();
+                          setHoldingGroupId(null);
+                        }}
+                        onPointerCancel={() => {
+                          clearHoldTimer();
+                          setHoldingGroupId(null);
+                          holdActiveRef.current = false;
+                        }}
+                        onClick={(e) => {
+                          clearHoldTimer();
+                          setHoldingGroupId(null);
+                          clearHoverTooltip();
+                          setShowAllToolsDrawer(false);
+                          if (holdOpenedGroupRef.current === group.id) {
+                            holdOpenedGroupRef.current = null;
+                            return;
+                          }
+                          onSelectTool(primary.id);
+                          if (hasFlyout && isGroupActive) {
+                            if (isFlyoutOpen) setOpenFlyout(null);
+                            else openGroupFlyout(group, e.currentTarget, false);
+                          } else {
+                            setOpenFlyout(null);
+                          }
+                        }}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          clearHoldTimer();
+                          setHoldingGroupId(null);
+                          clearHoverTooltip();
+                          setShowAllToolsDrawer(false);
+                          if (hasFlyout) {
+                            if (isFlyoutOpen) setOpenFlyout(null);
+                            else openGroupFlyout(group, e.currentTarget, false);
+                          }
+                        }}
+                        className={`group/tool relative rounded-xs flex items-center justify-center vm-tool-btn ${
+                          twoCol ? 'w-[28px] h-[23px]' : 'w-8 h-[24px]'
+                        } ${
+                          holdingGroupId === group.id ? 'scale-95 ring-1 ring-sky-400/70' : ''
+                        } ${
+                          isGroupActive || isFlyoutOpen
+                            ? 'bg-[var(--vm-bg-app)] text-[var(--vm-accent)] border border-[var(--vm-border-subtle)] shadow-inner'
+                            : 'text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)] border border-transparent'
+                        }`}
+                      >
+                        <span
+                          aria-hidden="true"
+                          className={`absolute left-[1.5px] top-1 bottom-1 w-[2px] rounded-full bg-[var(--vm-accent)] transition-all duration-150 ${
+                            isGroupActive ? 'opacity-100 scale-y-100' : 'opacity-0 scale-y-0 group-hover/tool:opacity-45 group-hover/tool:scale-y-75'
+                          }`}
+                        />
+                        <span className="scale-[0.9] flex items-center justify-center">{TOOL_ICONS[primary.id]}</span>
+                        {hasFlyout && (
+                          <span
+                            role="button"
+                            tabIndex={-1}
+                            aria-label={`${group.label} Variants`}
+                            onPointerDown={(e) => {
+                              if (e.pointerType === 'mouse' && e.button !== 0) return;
+                              e.stopPropagation();
+                              clearHoldTimer();
+                            }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              clearHoverTooltip();
+                              setShowAllToolsDrawer(false);
+                              const parentBtn = e.currentTarget.parentElement;
+                              if (parentBtn) {
+                                if (isFlyoutOpen) setOpenFlyout(null);
+                                else openGroupFlyout(group, parentBtn, false);
+                              }
+                            }}
+                            className="absolute bottom-0 right-0 w-3 h-3 flex items-end justify-end p-[1.5px] cursor-pointer"
+                          >
+                            <span className="w-0 h-0 border-l-[5px] border-l-transparent border-b-[5px] border-b-current opacity-80 group-hover/tool:opacity-100 transition-opacity duration-150" />
+                          </span>
+                        )}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {scrollState.canDown && (
+                <button
+                  type="button"
+                  aria-label="Scroll Tools Down"
+                  onClick={() => toolGridRef.current?.scrollBy({ top: 72, behavior: 'smooth' })}
+                  className="w-full h-3.5 shrink-0 flex items-center justify-center bg-[var(--vm-bg-app)]/95 border-t border-[var(--vm-border-subtle)] text-[var(--vm-accent)] hover:bg-[var(--vm-bg-elevated)]"
                 >
-                  <div className="px-2 py-1 text-[10px] font-semibold text-[var(--vm-text-muted)] uppercase tracking-wider border-b border-[var(--vm-border-subtle)] mb-1">
-                    {group.label}
-                  </div>
-                  {group.tools.map((tool) => (
+                  <ChevronDown className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+
+            {/* Bottom Fill/Stroke, Paint Mode Micro Bar, Draw Mode & Edit Toolbar */}
+            <div className="py-1 border-t border-[var(--vm-border)] bg-[var(--vm-bg-panel)] flex flex-col items-center gap-1 w-full px-1 shrink-0">
+              {/* Fill & Stroke Overlapping Dual Swatch */}
+              <div className="relative w-9 h-9">
+                {/* Swap Fill & Stroke (Top-Right) */}
+                <button
+                  type="button"
+                  onClick={onSwapColors}
+                  onMouseEnter={(e) =>
+                    showHoverTooltip(e.currentTarget, {
+                      id: 'swap-colors',
+                      name: 'Swap Fill & Stroke',
+                      shortcut: 'Shift+X',
+                      description: 'Exchange current fill and stroke colors.',
+                    })
+                  }
+                  onMouseLeave={clearHoverTooltip}
+                  aria-label="Swap Fill & Stroke (Shift+X)"
+                  className="absolute top-0 right-0 z-10 p-0.5 rounded-xs text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] vm-tool-btn"
+                >
+                  <ArrowLeftRight className="w-2.5 h-2.5" />
+                </button>
+
+                {/* Default White Fill / Black Stroke (Bottom-Left) */}
+                <button
+                  type="button"
+                  onClick={onResetDefaultColors}
+                  onMouseEnter={(e) =>
+                    showHoverTooltip(e.currentTarget, {
+                      id: 'default-colors',
+                      name: 'Default Fill & Stroke',
+                      shortcut: 'D',
+                      description: 'Reset colors to crisp white fill and dark stroke.',
+                    })
+                  }
+                  onMouseLeave={clearHoverTooltip}
+                  aria-label="Default Fill & Stroke (D)"
+                  className="absolute bottom-0 left-0 z-10 w-3.5 h-3.5 vm-tool-btn"
+                >
+                  <span className="absolute bottom-0 right-0 w-2 h-2 bg-black border border-white/70 block" />
+                  <span className="absolute top-0 left-0 w-2 h-2 bg-white border border-slate-700 block" />
+                </button>
+
+                {/* Stroke Square (Hollow Frame) */}
+                <label
+                  aria-label="Stroke Color"
+                  onClick={() => setActiveSwatchTarget('stroke')}
+                  onMouseEnter={(e) =>
+                    showHoverTooltip(e.currentTarget, {
+                      id: 'stroke-swatch',
+                      name: 'Stroke Color',
+                      shortcut: 'X',
+                      description: 'Click to pick stroke color or press X to switch focus.',
+                    })
+                  }
+                  onMouseLeave={clearHoverTooltip}
+                  className={`absolute bottom-0 right-0 w-[20px] h-[20px] rounded-[1px] border cursor-pointer overflow-hidden shadow-xs vm-tool-btn ${
+                    activeSwatchTarget === 'stroke' ? 'border-sky-400 z-[5]' : 'border-[#1A1A1A] z-[2]'
+                  }`}
+                >
+                  <input
+                    type="color"
+                    value={safeStroke}
+                    onChange={(e) => onChangeStroke(e.target.value)}
+                    className="opacity-0 w-full h-full cursor-pointer"
+                  />
+                  <span
+                    className="absolute inset-0 pointer-events-none flex items-center justify-center bg-[var(--vm-bg-panel)]"
+                    style={{ border: strokeNone ? '3px solid #FFFFFF' : `4px solid ${safeStroke}` }}
+                  >
+                    {strokeNone && <span className="w-full h-0.5 bg-rose-500 -rotate-45 block" />}
+                  </span>
+                </label>
+
+                {/* Fill Square */}
+                <label
+                  aria-label="Fill Color"
+                  onClick={() => setActiveSwatchTarget('fill')}
+                  onMouseEnter={(e) =>
+                    showHoverTooltip(e.currentTarget, {
+                      id: 'fill-swatch',
+                      name: 'Fill Color',
+                      shortcut: 'X',
+                      description: 'Click to pick fill color or press X to switch focus.',
+                    })
+                  }
+                  onMouseLeave={clearHoverTooltip}
+                  className={`absolute top-0 left-0 w-[20px] h-[20px] rounded-[1px] border cursor-pointer overflow-hidden shadow-xs vm-tool-btn ${
+                    activeSwatchTarget === 'fill' ? 'border-sky-400 z-[6]' : 'border-[#1A1A1A] z-[4]'
+                  }`}
+                >
+                  <input
+                    type="color"
+                    value={safeFill}
+                    onChange={(e) => onChangeFill(e.target.value)}
+                    className="opacity-0 w-full h-full cursor-pointer"
+                  />
+                  <span
+                    className="flex items-center justify-center w-full h-full pointer-events-none"
+                    style={{ backgroundColor: fillNone ? '#ffffff' : safeFill }}
+                  >
+                    {fillNone && <span className="w-full h-0.5 bg-rose-500 -rotate-45 block" />}
+                  </span>
+                </label>
+              </div>
+
+              {/* 3-Button Paint Mode Bar: Color / Gradient / None */}
+              <div className="flex items-center justify-center gap-0.5">
+                <button
+                  type="button"
+                  onClick={() => onOpenColorPanel?.()}
+                  onMouseEnter={(e) =>
+                    showHoverTooltip(e.currentTarget, {
+                      id: 'paint-solid',
+                      name: 'Solid Color',
+                      shortcut: '<',
+                      description: 'Open Color & Harmony panel for active fill/stroke.',
+                    })
+                  }
+                  onMouseLeave={clearHoverTooltip}
+                  aria-label="Solid Color (<)"
+                  className="w-4 h-3 rounded-[1px] border border-[var(--vm-border)] hover:border-sky-400 flex items-center justify-center vm-tool-btn"
+                  style={{ backgroundColor: activeSwatchTarget === 'fill' ? safeFill : safeStroke }}
+                />
+                <button
+                  type="button"
+                  onClick={() => onApplyQuickGradient?.()}
+                  onMouseEnter={(e) =>
+                    showHoverTooltip(e.currentTarget, {
+                      id: 'paint-grad',
+                      name: 'Gradient Fill',
+                      shortcut: '.',
+                      description: 'Apply smooth vector gradient fill to selection.',
+                    })
+                  }
+                  onMouseLeave={clearHoverTooltip}
+                  aria-label="Gradient Fill (.)"
+                  className="w-4 h-3 rounded-[1px] border border-[var(--vm-border)] hover:border-sky-400 vm-tool-btn"
+                  style={{ background: 'linear-gradient(135deg, #F8FAFC 0%, #38BDF8 55%, #0F172A 100%)' }}
+                />
+                <button
+                  type="button"
+                  onClick={() => onSetNoneColor(activeSwatchTarget)}
+                  onMouseEnter={(e) =>
+                    showHoverTooltip(e.currentTarget, {
+                      id: 'paint-none',
+                      name: `Clear ${activeSwatchTarget === 'fill' ? 'Fill' : 'Stroke'}`,
+                      shortcut: '/',
+                      description: 'Set active paint channel to transparent / none.',
+                    })
+                  }
+                  onMouseLeave={clearHoverTooltip}
+                  aria-label={`None — Clear ${activeSwatchTarget === 'fill' ? 'Fill' : 'Stroke'} (/)`}
+                  className="w-4 h-3 rounded-[1px] border border-[var(--vm-border)] bg-white hover:border-rose-400 relative overflow-hidden vm-tool-btn"
+                >
+                  <span className="absolute inset-0 bg-[linear-gradient(to_top_right,transparent_44%,#EF4444_47%,#EF4444_53%,transparent_56%)]" />
+                </button>
+              </div>
+
+              {/* Draw Mode Selector: Normal / Behind / Inside (Shift+D) */}
+              {twoCol ? (
+                <div className="grid grid-cols-3 gap-0.5 w-full px-0.5">
+                  {(
+                    [
+                      { mode: 'normal', title: 'Draw Normal', desc: 'Place newly drawn artwork above selected objects.' },
+                      { mode: 'behind', title: 'Draw Behind', desc: 'Place newly drawn artwork behind selected layers.' },
+                      { mode: 'inside', title: 'Draw Inside', desc: 'Clip new strokes and shapes inside the active selection.' },
+                    ] as const
+                  ).map((item) => (
                     <button
-                      key={tool.id}
+                      key={item.mode}
                       type="button"
-                      onClick={() => {
-                        setGroupPrimaryTool((prev) => ({ ...prev, [group.id]: tool.id }));
-                        onSelectTool(tool.id);
-                        setOpenFlyout(null);
-                      }}
-                      className={`w-full px-2 py-1.5 rounded flex items-center justify-between text-xs transition-colors ${
-                        activeTool === tool.id
-                          ? 'bg-sky-500/20 text-sky-400'
-                          : 'text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]'
+                      aria-label={`${item.title} (Shift+D)`}
+                      onMouseEnter={(e) =>
+                        showHoverTooltip(e.currentTarget, {
+                          id: `draw-${item.mode}`,
+                          name: item.title,
+                          shortcut: 'Shift+D',
+                          description: item.desc,
+                        })
+                      }
+                      onMouseLeave={clearHoverTooltip}
+                      onClick={() => onChangeDrawMode?.(item.mode)}
+                      className={`h-4 rounded-xs flex items-center justify-center border vm-tool-btn ${
+                        drawMode === item.mode
+                          ? 'bg-[var(--vm-bg-app)] text-[var(--vm-accent)] border-[var(--vm-border-subtle)]'
+                          : 'border-transparent text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]'
                       }`}
                     >
-                      <span className="flex items-center gap-2 truncate">
-                        {TOOL_ICONS[tool.id]}
-                        <span className="truncate">{tool.name}</span>
-                      </span>
-                      {tool.shortcut && (
-                        <span className="text-[10px] font-mono-tabular text-[var(--vm-text-muted)] ml-2">
-                          {tool.shortcut}
-                        </span>
-                      )}
+                      <DrawModeIcon mode={item.mode} />
                     </button>
                   ))}
                 </div>
+              ) : (
+                <button
+                  type="button"
+                  aria-label={`Draw Mode: ${drawMode} (Shift+D)`}
+                  onMouseEnter={(e) =>
+                    showHoverTooltip(e.currentTarget, {
+                      id: `draw-${drawMode}`,
+                      name: `Draw Mode: ${drawMode[0].toUpperCase()}${drawMode.slice(1)}`,
+                      shortcut: 'Shift+D',
+                      description: 'Cycle between Normal, Draw Behind, and Draw Inside.',
+                    })
+                  }
+                  onMouseLeave={clearHoverTooltip}
+                  onClick={cycleDrawMode}
+                  className="w-7 h-4.5 rounded-xs flex items-center justify-center bg-[var(--vm-bg-app)] border border-[var(--vm-border-subtle)] text-[var(--vm-accent)] vm-tool-btn"
+                >
+                  <DrawModeIcon mode={drawMode} />
+                </button>
               )}
-            </div>
-          );
-        })}
-      </div>
 
-      {/* Bottom Classic Illustrator Fill/Stroke, Paint Mode Micro Bar, Draw Mode & Edit Toolbar */}
-      <div className="py-1.5 border-t border-[var(--vm-border)] bg-[var(--vm-bg-panel)] flex flex-col items-center gap-1.5 w-full px-1 shrink-0">
-        {/* Fill & Stroke Overlapping Dual Swatch */}
-        <div className="relative w-10 h-10">
-          {/* Swap Fill & Stroke (Top-Right) */}
-          <button
-            type="button"
-            onClick={onSwapColors}
-            title="Swap Fill & Stroke (Shift+X)"
-            className="absolute top-0 right-0 z-10 p-0.5 rounded-xs text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)]"
-          >
-            <ArrowLeftRight className="w-2.5 h-2.5" />
-          </button>
-
-          {/* Default White Fill / Black Stroke (Bottom-Left) */}
-          <button
-            type="button"
-            onClick={onResetDefaultColors}
-            title="Default Fill & Stroke (D)"
-            className="absolute bottom-0 left-0 z-10 w-3.5 h-3.5 hover:opacity-90"
-          >
-            <span className="absolute bottom-0 right-0 w-2 h-2 bg-black border border-white/70 block" />
-            <span className="absolute top-0 left-0 w-2 h-2 bg-white border border-slate-700 block" />
-          </button>
-
-          {/* Stroke Square (Hollow Frame) */}
-          <label
-            title="Stroke Color (Press X to toggle Fill/Stroke)"
-            onClick={() => setActiveSwatchTarget('stroke')}
-            className={`absolute bottom-0 right-0 w-[22px] h-[22px] rounded-[1px] border cursor-pointer overflow-hidden shadow-xs ${
-              activeSwatchTarget === 'stroke' ? 'border-sky-400 z-[5]' : 'border-[#1A1A1A] z-[2]'
-            }`}
-          >
-            <input
-              type="color"
-              value={safeStroke}
-              onChange={(e) => onChangeStroke(e.target.value)}
-              className="opacity-0 w-full h-full cursor-pointer"
-            />
-            <span
-              className="absolute inset-0 pointer-events-none flex items-center justify-center bg-[var(--vm-bg-panel)]"
-              style={{ border: strokeNone ? '3px solid #FFFFFF' : `4.5px solid ${safeStroke}` }}
-            >
-              {strokeNone && <span className="w-full h-0.5 bg-rose-500 -rotate-45 block" />}
-            </span>
-          </label>
-
-          {/* Fill Square */}
-          <label
-            title="Fill Color (Press X to toggle Fill/Stroke)"
-            onClick={() => setActiveSwatchTarget('fill')}
-            className={`absolute top-0 left-0 w-[22px] h-[22px] rounded-[1px] border cursor-pointer overflow-hidden shadow-xs ${
-              activeSwatchTarget === 'fill' ? 'border-sky-400 z-[6]' : 'border-[#1A1A1A] z-[4]'
-            }`}
-          >
-            <input
-              type="color"
-              value={safeFill}
-              onChange={(e) => onChangeFill(e.target.value)}
-              className="opacity-0 w-full h-full cursor-pointer"
-            />
-            <span
-              className="flex items-center justify-center w-full h-full pointer-events-none"
-              style={{ backgroundColor: fillNone ? '#ffffff' : safeFill }}
-            >
-              {fillNone && <span className="w-full h-0.5 bg-rose-500 -rotate-45 block" />}
-            </span>
-          </label>
-        </div>
-
-        {/* 3-Button Paint Mode Bar: Color / Gradient / None */}
-        <div className="flex items-center justify-center gap-0.5">
-          <button
-            type="button"
-            onClick={() => onOpenColorPanel?.()}
-            title="Solid Color (<)"
-            className="w-4 h-3.5 rounded-[1px] border border-[var(--vm-border)] hover:border-sky-400 flex items-center justify-center"
-            style={{ backgroundColor: activeSwatchTarget === 'fill' ? safeFill : safeStroke }}
-          />
-          <button
-            type="button"
-            onClick={() => onApplyQuickGradient?.()}
-            title="Gradient Fill (.)"
-            className="w-4 h-3.5 rounded-[1px] border border-[var(--vm-border)] hover:border-sky-400"
-            style={{ background: 'linear-gradient(135deg, #F8FAFC 0%, #38BDF8 55%, #0F172A 100%)' }}
-          />
-          <button
-            type="button"
-            onClick={() => onSetNoneColor(activeSwatchTarget)}
-            title={`None — Clear ${activeSwatchTarget === 'fill' ? 'Fill' : 'Stroke'} (/)`}
-            className="w-4 h-3.5 rounded-[1px] border border-[var(--vm-border)] bg-white hover:border-rose-400 relative overflow-hidden"
-          >
-            <span className="absolute inset-0 bg-[linear-gradient(to_top_right,transparent_44%,#EF4444_47%,#EF4444_53%,transparent_56%)]" />
-          </button>
-        </div>
-
-        {/* Draw Mode Selector: Normal / Behind / Inside (Shift+D) */}
-        {twoCol ? (
-          <div className="grid grid-cols-3 gap-0.5 w-full px-0.5" title="Draw Mode (Shift+D): Normal / Behind / Inside">
-            {(
-              [
-                { mode: 'normal', label: 'Draw Normal (Shift+D)' },
-                { mode: 'behind', label: 'Draw Behind (Shift+D)' },
-                { mode: 'inside', label: 'Draw Inside Selected Shape (Shift+D)' },
-              ] as const
-            ).map((item) => (
+              {/* Edit / All Tools Popover Trigger (...) */}
               <button
-                key={item.mode}
                 type="button"
-                title={item.label}
-                onClick={() => onChangeDrawMode?.(item.mode)}
-                className={`h-4.5 rounded-xs flex items-center justify-center border transition-colors ${
-                  drawMode === item.mode
-                    ? 'bg-[var(--vm-bg-app)] text-[var(--vm-accent)] border-[var(--vm-border-subtle)]'
-                    : 'border-transparent text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]'
+                aria-label="All Tools & Toolbar Layout"
+                onMouseEnter={(e) =>
+                  showHoverTooltip(e.currentTarget, {
+                    id: 'all-tools',
+                    name: 'All Studio Tools',
+                    description: `Browse all ${ALL_TOOLS.length} vector tools and customize toolbar columns.`,
+                  })
+                }
+                onMouseLeave={clearHoverTooltip}
+                onClick={() => {
+                  clearHoverTooltip();
+                  setOpenFlyout(null);
+                  setDrawerQuery('');
+                  setShowAllToolsDrawer((v) => !v);
+                }}
+                className={`w-full h-3.5 rounded-xs flex items-center justify-center vm-tool-btn ${
+                  showAllToolsDrawer
+                    ? 'bg-[var(--vm-bg-app)] text-[var(--vm-accent)]'
+                    : 'text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]'
                 }`}
               >
-                <DrawModeIcon mode={item.mode} />
+                <MoreHorizontal className="w-3.5 h-3.5" />
               </button>
-            ))}
+            </div>
           </div>
-        ) : (
-          <button
-            type="button"
-            title={`Draw Mode: ${drawMode} (Click or Shift+D to cycle)`}
-            onClick={cycleDrawMode}
-            className="w-7 h-5 rounded-xs flex items-center justify-center bg-[var(--vm-bg-app)] border border-[var(--vm-border-subtle)] text-[var(--vm-accent)]"
+        </div>
+      </aside>
+
+      {/* Group Tools Dropdown Flyout (Portaled to document.body so overflow/transform never clips it) */}
+      {openFlyout &&
+        activeFlyoutGroup &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            ref={flyoutRef}
+            data-tool-flyout={activeFlyoutGroup.id}
+            role="menu"
+            aria-label={`${activeFlyoutGroup.label} Tools`}
+            onContextMenu={(e) => e.preventDefault()}
+            className="fixed z-[90] w-68 p-1.5 rounded-lg bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] shadow-2xl vm-menu-pop select-none"
+            style={{ top: openFlyout.top, left: openFlyout.left }}
           >
-            <DrawModeIcon mode={drawMode} />
-          </button>
+            <div className="px-2 py-1 flex items-center justify-between text-[10px] font-semibold text-[var(--vm-text-muted)] uppercase tracking-wider border-b border-[var(--vm-border-subtle)] mb-1">
+              <span>{activeFlyoutGroup.label}</span>
+              <span className="font-mono-tabular text-[9px] opacity-75">{activeFlyoutGroup.tools.length} tools</span>
+            </div>
+            <div className="space-y-0.5">
+              {activeFlyoutGroup.tools.map((tool) => {
+                const isCurrent = activeTool === tool.id;
+                return (
+                  <button
+                    key={tool.id}
+                    type="button"
+                    role="menuitem"
+                    onPointerUp={() => {
+                      if (holdActiveRef.current) {
+                        selectGroupTool(activeFlyoutGroup.id, tool);
+                      }
+                    }}
+                    onClick={() => selectGroupTool(activeFlyoutGroup.id, tool)}
+                    className={`w-full px-2 py-1.5 rounded-md flex items-center justify-between gap-2 text-left vm-tool-btn ${
+                      isCurrent
+                        ? 'bg-sky-500/20 text-sky-300 font-medium border border-sky-500/35'
+                        : 'text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)] border border-transparent'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <span className="w-4 h-4 shrink-0 flex items-center justify-center text-sky-400">
+                        {TOOL_ICONS[tool.id]}
+                      </span>
+                      <span className="flex flex-col min-w-0">
+                        <span className="text-xs truncate flex items-center gap-1.5">
+                          {tool.name}
+                          {isCurrent && <Check className="w-3 h-3 text-sky-400 shrink-0" />}
+                        </span>
+                        <span className="text-[10px] text-[var(--vm-text-muted)] truncate leading-tight">
+                          {tool.description}
+                        </span>
+                      </span>
+                    </span>
+                    {tool.shortcut && (
+                      <kbd className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-[10px] font-mono-tabular text-[var(--vm-text-muted)] shrink-0">
+                        {tool.shortcut}
+                      </kbd>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>,
+          document.body
         )}
 
-        {/* Edit / All Tools Popover Trigger (...) */}
-        <button
-          type="button"
-          title="All Tools & Toolbar Layout"
-          onClick={() => {
-            setOpenFlyout(null);
-            setShowAllToolsDrawer((v) => !v);
-          }}
-          className={`w-full h-4 rounded-xs flex items-center justify-center transition-colors ${
-            showAllToolsDrawer
-              ? 'bg-[var(--vm-bg-app)] text-[var(--vm-accent)]'
-              : 'text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]'
-          }`}
-        >
-          <MoreHorizontal className="w-3.5 h-3.5" />
-        </button>
-
-        {showAllToolsDrawer && (
+      {/* All Studio Tools Drawer (Portaled to document.body so overflow/transform never clips it) */}
+      {showAllToolsDrawer &&
+        typeof document !== 'undefined' &&
+        createPortal(
           <div
-            className="fixed bottom-8 z-50 w-72 max-h-[70vh] overflow-y-auto p-2 rounded-lg bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] shadow-2xl vm-menu-pop"
+            ref={drawerRef}
+            onContextMenu={(e) => e.preventDefault()}
+            className="fixed bottom-6 z-[90] w-80 max-h-[76vh] flex flex-col p-2.5 rounded-lg bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] shadow-2xl vm-menu-pop select-none"
             style={{ left: flyoutLeft }}
           >
-            <div className="flex items-center justify-between pb-1.5 mb-2 border-b border-[var(--vm-border-subtle)]">
+            <div className="flex items-center justify-between pb-1.5 mb-2 border-b border-[var(--vm-border-subtle)] shrink-0">
               <span className="text-[11px] font-semibold">All Studio Tools ({ALL_TOOLS.length})</span>
               <button
                 type="button"
@@ -479,38 +970,117 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
                 {twoCol ? '1-Col View' : '2-Col View'}
               </button>
             </div>
-            <div className="grid grid-cols-2 gap-1">
-              {ALL_TOOLS.map((tool) => (
-                <button
-                  key={tool.id}
-                  type="button"
-                  onClick={() => {
-                    onSelectTool(tool.id);
-                    setShowAllToolsDrawer(false);
-                  }}
-                  className={`px-2 py-1.5 rounded flex items-center justify-between text-[11px] text-left transition-colors ${
-                    activeTool === tool.id
-                      ? 'bg-sky-500/20 text-sky-400'
-                      : 'text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]'
-                  }`}
-                >
-                  <span className="flex items-center gap-1.5 truncate">
-                    <span className="shrink-0">{TOOL_ICONS[tool.id]}</span>
-                    <span className="truncate">{tool.name.replace(' Tool', '')}</span>
-                  </span>
-                  {tool.shortcut && (
-                    <span className="text-[9px] font-mono-tabular text-[var(--vm-text-muted)] ml-1 shrink-0">
-                      {tool.shortcut}
-                    </span>
-                  )}
-                </button>
+            <div className="relative mb-2 shrink-0">
+              <Search className="w-3 h-3 absolute left-2 top-1/2 -translate-y-1/2 text-[var(--vm-text-muted)]" />
+              <input
+                type="text"
+                value={drawerQuery}
+                onChange={(e) => setDrawerQuery(e.target.value)}
+                placeholder="Filter tools or shortcuts..."
+                className="w-full pl-6 pr-2 py-1 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-[11px] focus:outline-none focus:border-sky-500"
+              />
+            </div>
+            <div className="overflow-y-auto space-y-2 pr-0.5">
+              {filteredDrawerGroups.map((grp) => (
+                <div key={grp.id}>
+                  <div className="text-[9px] font-semibold uppercase tracking-wider text-[var(--vm-text-muted)] px-1 mb-0.5">
+                    {grp.label}
+                  </div>
+                  <div className="grid grid-cols-2 gap-1">
+                    {grp.tools.map((tool) => (
+                      <button
+                        key={tool.id}
+                        type="button"
+                        onClick={() => selectGroupTool(grp.id, tool)}
+                        className={`px-2 py-1.5 rounded flex items-center justify-between text-[11px] text-left vm-tool-btn ${
+                          activeTool === tool.id
+                            ? 'bg-sky-500/20 text-sky-400'
+                            : 'text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]'
+                        }`}
+                      >
+                        <span className="flex items-center gap-1.5 truncate">
+                          <span className="shrink-0">{TOOL_ICONS[tool.id]}</span>
+                          <span className="truncate">{tool.name.replace(' Tool', '')}</span>
+                        </span>
+                        {tool.shortcut && (
+                          <span className="text-[9px] font-mono-tabular text-[var(--vm-text-muted)] ml-1 shrink-0">
+                            {tool.shortcut}
+                          </span>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               ))}
             </div>
-          </div>
+          </div>,
+          document.body
         )}
-      </div>
-        </div>
-      </div>
-    </aside>
+
+      {/* Spring-Physics Hover Tooltip Indicator with Tactile Shortcut Badges */}
+      {hoveredTooltip &&
+        !openFlyout &&
+        !showAllToolsDrawer &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            key={hoveredTooltip.id}
+            role="tooltip"
+            style={{
+              top: hoveredTooltip.top,
+              left: hoveredTooltip.left,
+              transform: 'translateY(-50%)',
+            }}
+            className="fixed z-[95] pointer-events-none select-none"
+          >
+            <div className="relative w-60 px-3 py-2.5 rounded-lg bg-slate-950/96 border border-slate-700/85 text-slate-100 shadow-[0_14px_34px_-8px_rgba(2,6,23,0.75)] backdrop-blur-md vm-tooltip-pop">
+              <span
+                aria-hidden="true"
+                className="absolute -left-[5px] top-1/2 -translate-y-1/2 w-2.5 h-2.5 rotate-45 bg-slate-950 border-l border-b border-slate-700/85"
+              />
+              <div className="flex items-start justify-between gap-2">
+                <span className="flex items-center gap-2 min-w-0">
+                  {hoveredTooltip.icon && (
+                    <span className="w-5 h-5 rounded bg-sky-500/15 border border-sky-400/25 flex items-center justify-center text-sky-400 shrink-0">
+                      {hoveredTooltip.icon}
+                    </span>
+                  )}
+                  <span className="text-[11.5px] font-semibold tracking-tight text-white leading-tight">
+                    {hoveredTooltip.name}
+                  </span>
+                </span>
+                {hoveredTooltip.shortcut && (
+                  <span className="flex items-center gap-0.5 shrink-0 vm-tooltip-badge">
+                    {hoveredTooltip.shortcut.split('+').map((part, i, arr) => (
+                      <React.Fragment key={`${part}-${i}`}>
+                        <kbd className="min-w-[20px] h-5 px-1.5 inline-flex items-center justify-center rounded-[5px] bg-gradient-to-b from-slate-700/95 to-slate-800/95 border border-slate-500/70 border-b-2 border-b-slate-950 shadow-[inset_0_1px_0_rgba(255,255,255,0.16)] text-[10px] font-semibold font-mono-tabular text-sky-200 leading-none">
+                          {part}
+                        </kbd>
+                        {i < arr.length - 1 && (
+                          <span className="text-[9px] text-slate-500 font-semibold px-[1px]">+</span>
+                        )}
+                      </React.Fragment>
+                    ))}
+                  </span>
+                )}
+              </div>
+              <p className="mt-1.5 text-[10.5px] leading-snug text-slate-300/95">
+                {hoveredTooltip.description}
+              </p>
+              {hoveredTooltip.hasFlyout && (
+                <div className="mt-1.5 pt-1.5 border-t border-slate-800/90 flex items-center justify-between gap-1.5 text-[9.5px] text-slate-400">
+                  <span>Right-click or hold for variants</span>
+                  {hoveredTooltip.groupCount && (
+                    <span className="font-mono-tabular text-sky-300/90 font-medium">
+                      {hoveredTooltip.groupCount} tools
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>,
+          document.body
+        )}
+    </>
   );
 };

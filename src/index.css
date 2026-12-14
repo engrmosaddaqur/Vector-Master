@@ -272,6 +272,66 @@
   transition: transform 340ms var(--vm-spring-ease);
 }
 
+@keyframes vmTooltipPop {
+  0% {
+    opacity: 0;
+    transform: translate3d(-12px, 0, 0) scale(0.86);
+  }
+  58% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes vmTooltipBadgePop {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 3px, 0) scale(0.8);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.vm-tooltip-pop {
+  --vm-spring-tooltip: linear(
+    0, 0.008 1.2%, 0.032 2.5%, 0.13 5.2%, 0.505 11.4%,
+    0.858 17.5%, 1.078 23.6%, 1.132 27.6%, 1.124 31.8%,
+    1.041 41.2%, 0.988 50.8%, 0.985 57.6%, 1.004 71.2%,
+    1.001 86%, 1
+  );
+  animation: vmTooltipPop 310ms var(--vm-spring-tooltip) both;
+  transform-origin: left center;
+  will-change: transform, opacity;
+}
+
+.vm-tooltip-badge {
+  animation: vmTooltipBadgePop 320ms 45ms var(--vm-spring-tooltip, var(--vm-spring-ease)) both;
+  transform-origin: center bottom;
+  will-change: transform, opacity;
+}
+
+.vm-tool-btn {
+  transition:
+    transform 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    color 150ms cubic-bezier(0.16, 1, 0.3, 1);
+  will-change: transform;
+}
+
+.vm-tool-btn:hover {
+  transform: translateY(-0.5px) scale(1.06);
+}
+
+.vm-tool-btn:active {
+  transform: scale(0.94);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

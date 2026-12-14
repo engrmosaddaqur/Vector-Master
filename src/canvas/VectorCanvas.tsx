@@ -3,8 +3,20 @@ import { objectToWorldPolygon, pointInPolygon, runPathfinderOperation } from '..
 import { getSelectionBounds } from '../engine/documentFactory';
 import { createDefaultFill, createDefaultStroke, createVectorObject } from '../engine/documentFactory';
 import { hasActiveObjectEffects } from '../engine/effectsEngine';
+import { applyEraserStrokeToDoc } from '../engine/eraserEngine';
 import { convertTextObjectToGlyphOutlines, wrapTextLines } from '../engine/fontOutlineEngine';
 import { exportDocument } from '../export/exportEngine';
+import {
+  computeCatmullRomHandles,
+  computeReflectedTransform,
+  createGraphChartObjects,
+  createMeshGridNodes,
+  createSymbolStampObject,
+  findMagicWandMatches,
+  findObjectsInsideLasso,
+  layoutMultiColumnAreaText,
+  sliceObjectAlongWorldLine,
+} from '../engine/advancedToolsEngine';
 import {
   applyCornerRadiusToPath,
   applyCustomHandleToAnchor,
@@ -32,15 +44,21 @@ import {
 import {
   AlignmentGuideLine,
   EqualSpacingIndicator,
+  RotationSmartSnapResult,
+  computeAnchorAlignmentGuides,
   computeDynamicSmartGuides,
   computeResizeSmartGuides,
+  computeRotationSmartSnap,
   snapDraggedGuidePosition,
 } from '../engine/smartGuides';
+import { generateVectorQrObjects } from '../engine/qrEngine';
+import { buildVectorGridPreviewPrimitives, generateVectorGridObjects } from '../engine/vectorGridEngine';
 import {
   buildSnapGeometryIndex,
   PolarGuideRay,
   resolvePrecisionSnap,
   SnapCandidate,
+  SnapReferenceLine,
 } from '../engine/snapEngine';
 import { BBox, buildSpatialIndexFromBounds } from '../engine/spatialIndex';
 import {
@@ -76,6 +94,405 @@ function collectSubtreeIds(root: VectorObject, objects: Record<string, VectorObj
   return ids;
 }
 
+function renderStyledLineTspans(
+  lineText: string,
+  lineStartOffset: number,
+  spans: VectorObject['textSpans'],
+  defaultFill: string
+): React.ReactNode {
+  if (!spans || spans.length === 0) return lineText || ' ';
+  const lineEnd = lineStartOffset + lineText.length;
+  const intersecting = spans.filter((s) => s.end > lineStartOffset && s.start < lineEnd);
+  if (intersecting.length === 0) return lineText || ' ';
+
+  const breaks = new Set<number>([0, lineText.length]);
+  for (const s of intersecting) {
+    breaks.add(Math.max(0, s.start - lineStartOffset));
+    breaks.add(Math.min(lineText.length, s.end - lineStartOffset));
+  }
+  const sorted = Array.from(breaks).sort((a, b) => a - b);
+  const parts: React.ReactNode[] = [];
+  for (let i = 0; i < sorted.length - 1; i++) {
+    const segStart = sorted[i];
+    const segEnd = sorted[i + 1];
+    if (segEnd <= segStart) continue;
+    const globalMid = lineStartOffset + (segStart + segEnd) / 2;
+    const active = intersecting.filter((s) => globalMid >= s.start && globalMid <= s.end);
+    const merged = active[active.length - 1];
+    const slice = lineText.slice(segStart, segEnd);
+    if (!merged) {
+      parts.push(<React.Fragment key={segStart}>{slice}</React.Fragment>);
+    } else {
+      parts.push(
+        <tspan
+          key={segStart}
+          fill={merged.color ?? defaultFill}
+          fontWeight={merged.fontWeight}
+          fontStyle={merged.fontStyle}
+          fontSize={merged.fontSize}
+        >
+          {slice}
+        </tspan>
+      );
+    }
+  }
+  return parts.length > 0 ? parts : lineText || ' ';
+}
+
+interface MemoVectorObjectProps {
+  obj: VectorObject;
+  objectsMap: Record<string, VectorObject>;
+  gradients: Record<string, GradientDef>;
+  isolatedGroupId: string | null;
+  visibleCulledSet: Set<string> | null;
+  insideIsolatedTree?: boolean;
+  onEditText: (id: string) => void;
+  onEnterIsolation: (id: string, name: string) => void;
+}
+
+const MemoVectorObject: React.FC<MemoVectorObjectProps> = React.memo(
+  ({
+    obj,
+    objectsMap,
+    gradients,
+    isolatedGroupId,
+    visibleCulledSet,
+    insideIsolatedTree = false,
+    onEditText,
+    onEnterIsolation,
+  }) => {
+    if (!obj.visible) return null;
+    if (!insideIsolatedTree && !obj.parentId && visibleCulledSet && !visibleCulledSet.has(obj.id)) {
+      return null;
+    }
+
+    const cx = obj.width / 2;
+    const cy = obj.height / 2;
+    const transformParts = [`translate(${obj.x}, ${obj.y})`];
+    if (obj.rotation) transformParts.push(`rotate(${obj.rotation}, ${cx}, ${cy})`);
+    if (obj.scaleX !== 1 || obj.scaleY !== 1) {
+      transformParts.push(`translate(${cx}, ${cy}) scale(${obj.scaleX}, ${obj.scaleY}) translate(${-cx}, ${-cy})`);
+    }
+    if (obj.skewX) transformParts.push(`skewX(${obj.skewX})`);
+    if (obj.skewY) transformParts.push(`skewY(${obj.skewY})`);
+
+    const fillVal =
+      obj.fill.type === 'none'
+        ? 'none'
+        : obj.fill.type === 'mesh' && obj.fill.mesh?.nodes.length
+          ? `url(#mesh_pat_${obj.id})`
+          : obj.fill.type === 'gradient' && obj.fill.gradientId && gradients[obj.fill.gradientId]
+            ? `url(#${obj.fill.gradientId})`
+            : obj.fill.color;
+
+    const strokeVal =
+      obj.stroke.type === 'none' || obj.stroke.width <= 0
+        ? 'none'
+        : obj.stroke.type === 'gradient' && obj.stroke.gradientId && gradients[obj.stroke.gradientId]
+          ? `url(#${obj.stroke.gradientId})`
+          : obj.stroke.color;
+
+    const hasVariableWidth =
+      strokeVal !== 'none' &&
+      obj.stroke.width > 0 &&
+      Boolean(obj.stroke.widthProfile && obj.stroke.widthProfile.length >= 2) &&
+      (obj.type === 'path' || obj.type === 'polygon' || obj.type === 'star' || obj.type === 'line' || obj.type === 'rect' || obj.type === 'ellipse');
+
+    const variableWidthOutline = hasVariableWidth
+      ? buildVariableWidthOutlinePathData(shapeToPathData(obj), obj.stroke.width, obj.stroke.widthProfile ?? [])
+      : null;
+    const variableWidthRibbonD = variableWidthOutline ? pathDataToSvgD(variableWidthOutline) : null;
+
+    const filterAttr = hasActiveObjectEffects(obj.effects) ? `url(#fx_${obj.id})` : undefined;
+
+    const commonProps = {
+      fill: fillVal,
+      stroke: hasVariableWidth ? 'none' : strokeVal,
+      strokeWidth: strokeVal === 'none' || hasVariableWidth ? 0 : obj.stroke.width,
+      strokeDasharray: obj.stroke.dashArray.length ? obj.stroke.dashArray.join(' ') : undefined,
+      strokeLinecap: obj.stroke.lineCap,
+      strokeLinejoin: obj.stroke.lineJoin,
+      strokeMiterlimit: obj.stroke.miterLimit,
+      markerStart: obj.stroke.startArrow !== 'none' ? `url(#mk_${obj.stroke.startArrow})` : undefined,
+      markerEnd: obj.stroke.endArrow !== 'none' ? `url(#mk_${obj.stroke.endArrow})` : undefined,
+    };
+
+    const isDimmedByIsolation = Boolean(isolatedGroupId) && !insideIsolatedTree && obj.id !== isolatedGroupId;
+    const isNowInIsolatedSubtree = insideIsolatedTree || obj.id === isolatedGroupId;
+
+    const shapePathD =
+      obj.type === 'polygon' || obj.type === 'star' || obj.type === 'path' || obj.type === 'line' || obj.type === 'rect' || obj.type === 'ellipse'
+        ? obj.isCompoundPath && obj.compoundPaths?.length
+          ? obj.compoundPaths.map(pathDataToSvgD).join(' ')
+          : pathDataToSvgD(shapeToPathData(obj))
+        : null;
+
+    // Non-destructive Live Compound Boolean group rendering (unless isolated for source editing)
+    const liveCompoundResults = (() => {
+      if (obj.type !== 'group' || !obj.compoundOp || !obj.childrenIds?.length || obj.id === isolatedGroupId || insideIsolatedTree) {
+        return null;
+      }
+      const children = obj.childrenIds
+        .map((cid) => objectsMap[cid])
+        .filter((c): c is VectorObject => Boolean(c && c.visible));
+      if (children.length < 2) return null;
+      const mappedOp = obj.compoundOp === 'subtract' ? 'minus-front' : obj.compoundOp;
+      const results = runPathfinderOperation(children, mappedOp);
+      if (results.length === 0) return null;
+      const first = children[0];
+      return { results, fallbackStyle: first };
+    })();
+
+    return (
+      <g
+        transform={transformParts.join(' ')}
+        opacity={isDimmedByIsolation ? (obj.opacity ?? 1) * 0.18 : obj.opacity}
+        style={{
+          mixBlendMode: obj.blendMode,
+          pointerEvents: isDimmedByIsolation ? 'none' : undefined,
+        }}
+        filter={filterAttr}
+        onDoubleClick={(e) => {
+          e.stopPropagation();
+          if (obj.type === 'text') onEditText(obj.id);
+          else if (obj.type === 'group') onEnterIsolation(obj.id, obj.name);
+        }}
+      >
+        {/* Extra Fills layered behind primary fill */}
+        {shapePathD &&
+          obj.extraFills?.map((ef) => (
+            <path
+              key={ef.id}
+              d={shapePathD}
+              fill={ef.fill.type === 'none' ? 'none' : ef.fill.color}
+              fillRule={obj.isCompoundPath ? 'evenodd' : 'nonzero'}
+              stroke="none"
+              opacity={ef.opacity}
+            />
+          ))}
+
+        {liveCompoundResults ? (
+          <g>
+            {liveCompoundResults.results.map((res, idx) => {
+              const fb = liveCompoundResults.fallbackStyle;
+              const useFill =
+                obj.fill.type !== 'none'
+                  ? fillVal
+                  : fb.fill.type === 'gradient' && fb.fill.gradientId && gradients[fb.fill.gradientId]
+                    ? `url(#${fb.fill.gradientId})`
+                    : fb.fill.type === 'none'
+                      ? 'none'
+                      : fb.fill.color;
+              const useStroke =
+                obj.stroke.type !== 'none' && obj.stroke.width > 0
+                  ? strokeVal
+                  : fb.stroke.type === 'none' || fb.stroke.width <= 0
+                    ? 'none'
+                    : fb.stroke.color;
+              const useSw = obj.stroke.type !== 'none' && obj.stroke.width > 0 ? obj.stroke.width : fb.stroke.width;
+              return (
+                <path
+                  key={`lcb_${obj.id}_${idx}`}
+                  d={pathDataToSvgD(res.pathData)}
+                  transform={`translate(${res.x}, ${res.y})`}
+                  fill={useFill}
+                  stroke={useStroke}
+                  strokeWidth={useStroke === 'none' ? 0 : useSw}
+                  fillRule="evenodd"
+                />
+              );
+            })}
+          </g>
+        ) : (
+          obj.type === 'group' &&
+          obj.childrenIds &&
+          (obj.isClippingMask && obj.childrenIds.length >= 2 ? (
+            <>
+              <g clipPath={`url(#clip_${obj.id})`}>
+                {obj.childrenIds
+                  .slice(0, -1)
+                  .map((cid) => objectsMap[cid])
+                  .filter(Boolean)
+                  .map((child) => (
+                    <MemoVectorObject
+                      key={child.id}
+                      obj={child}
+                      objectsMap={objectsMap}
+                      gradients={gradients}
+                      isolatedGroupId={isolatedGroupId}
+                      visibleCulledSet={visibleCulledSet}
+                      insideIsolatedTree={isNowInIsolatedSubtree}
+                      onEditText={onEditText}
+                      onEnterIsolation={onEnterIsolation}
+                    />
+                  ))}
+              </g>
+              {(() => {
+                const maskObj = objectsMap[obj.childrenIds[obj.childrenIds.length - 1]];
+                if (!maskObj || !maskObj.visible || maskObj.stroke.type === 'none' || maskObj.stroke.width <= 0) return null;
+                return (
+                  <MemoVectorObject
+                    obj={{ ...maskObj, fill: { type: 'none', color: '#000000' } }}
+                    objectsMap={objectsMap}
+                    gradients={gradients}
+                    isolatedGroupId={isolatedGroupId}
+                    visibleCulledSet={visibleCulledSet}
+                    insideIsolatedTree={isNowInIsolatedSubtree}
+                    onEditText={onEditText}
+                    onEnterIsolation={onEnterIsolation}
+                  />
+                );
+              })()}
+            </>
+          ) : (
+            <g>
+              {obj.childrenIds
+                .map((cid) => objectsMap[cid])
+                .filter(Boolean)
+                .map((child) => (
+                  <MemoVectorObject
+                    key={child.id}
+                    obj={child}
+                    objectsMap={objectsMap}
+                    gradients={gradients}
+                    isolatedGroupId={isolatedGroupId}
+                    visibleCulledSet={visibleCulledSet}
+                    insideIsolatedTree={isNowInIsolatedSubtree}
+                    onEditText={onEditText}
+                    onEnterIsolation={onEnterIsolation}
+                  />
+                ))}
+            </g>
+          ))
+        )}
+
+        {obj.type === 'rect' && (
+          <rect x={0} y={0} width={obj.width} height={obj.height} rx={obj.rx ?? 0} ry={obj.ry ?? 0} {...commonProps} />
+        )}
+
+        {obj.type === 'ellipse' && <ellipse cx={cx} cy={cy} rx={cx} ry={cy} {...commonProps} />}
+
+        {(obj.type === 'polygon' || obj.type === 'star' || obj.type === 'path' || obj.type === 'line') && (
+          <path d={shapePathD ?? ''} fillRule={obj.isCompoundPath ? 'evenodd' : 'nonzero'} {...commonProps} />
+        )}
+
+        {variableWidthRibbonD && <path d={variableWidthRibbonD} fill={strokeVal} stroke="none" pointerEvents="none" />}
+
+        {obj.type === 'image' && obj.src && (
+          <image href={obj.src} x={0} y={0} width={obj.width} height={obj.height} preserveAspectRatio="none" />
+        )}
+
+        {obj.type === 'text' && !obj.textOnPathData && (
+          <text
+            y={0}
+            fill={fillVal}
+            stroke={strokeVal}
+            strokeWidth={strokeVal === 'none' ? 0 : obj.stroke.width}
+            fontFamily={obj.fontFamily ?? 'Plus Jakarta Sans'}
+            fontSize={obj.fontSize ?? 24}
+            fontWeight={obj.fontWeight ?? 400}
+            fontStyle={obj.fontStyle ?? 'normal'}
+            textDecoration={obj.textDecoration ?? 'none'}
+            letterSpacing={obj.letterSpacing ?? 0}
+            textAnchor={obj.textAlign === 'center' ? 'middle' : obj.textAlign === 'right' ? 'end' : 'start'}
+            style={{
+              writingMode: obj.verticalText ? 'vertical-rl' : 'horizontal-tb',
+              userSelect: 'none',
+            }}
+          >
+            {(() => {
+              const fs = obj.fontSize ?? 24;
+              const lh = fs * (obj.lineHeight ?? 1.3);
+              const isArea = obj.textBoxMode === 'area' && obj.width > 12;
+              const cols = Math.max(1, Math.min(4, obj.textColumns ?? 1));
+              if (isArea && cols > 1) {
+                const colLayouts = layoutMultiColumnAreaText(
+                  obj.text ?? '',
+                  obj.width,
+                  fs,
+                  obj.letterSpacing ?? 0,
+                  cols,
+                  obj.textColumnGap ?? 24
+                );
+                return colLayouts.flatMap((col) => {
+                  const anchorOffset =
+                    obj.textAlign === 'center' ? col.colWidth / 2 : obj.textAlign === 'right' ? col.colWidth : 0;
+                  return col.lines.map((lineText, lineIdx) => (
+                    <tspan key={`${col.colIndex}_${lineIdx}`} x={col.xOffset + anchorOffset} y={fs + lineIdx * lh}>
+                      {lineText || ' '}
+                    </tspan>
+                  ));
+                });
+              }
+              const tx = obj.textAlign === 'center' ? obj.width / 2 : obj.textAlign === 'right' ? obj.width : 0;
+              const renderedLines = isArea
+                ? wrapTextLines(obj.text ?? '', obj.width, fs, obj.letterSpacing ?? 0)
+                : (obj.text ?? '').split('\n');
+              let offsetCursor = 0;
+              const fullText = obj.text ?? '';
+              return renderedLines.map((line, idx) => {
+                const foundIdx = fullText.indexOf(line, offsetCursor);
+                const lineStart = foundIdx >= 0 ? foundIdx : offsetCursor;
+                offsetCursor = lineStart + line.length;
+                return (
+                  <tspan key={idx} x={tx} dy={idx === 0 ? fs : lh}>
+                    {renderStyledLineTspans(line, lineStart, obj.textSpans, fillVal)}
+                  </tspan>
+                );
+              });
+            })()}
+          </text>
+        )}
+
+        {obj.type === 'text' && obj.textOnPathData && (
+          <>
+            <path
+              id={`tpath_${obj.id}`}
+              d={pathDataToSvgD(obj.textOnPathData)}
+              fill="none"
+              stroke="rgba(56,189,248,0.35)"
+              strokeDasharray="4 4"
+            />
+            <text
+              fill={fillVal}
+              fontFamily={obj.fontFamily ?? 'Plus Jakarta Sans'}
+              fontSize={obj.fontSize ?? 24}
+              fontWeight={obj.fontWeight ?? 600}
+            >
+              <textPath href={`#tpath_${obj.id}`} startOffset={`${Math.max(0, Math.min(95, obj.textPathStartOffset ?? 5))}%`}>
+                {obj.text}
+              </textPath>
+            </text>
+          </>
+        )}
+
+        {/* Extra appearances (Appearance panel) */}
+        {shapePathD &&
+          obj.extraStrokes?.map((es) => (
+            <path
+              key={es.id}
+              d={shapePathD}
+              fill="none"
+              stroke={es.stroke.color}
+              strokeWidth={es.stroke.width}
+              strokeLinecap={es.stroke.lineCap}
+              strokeLinejoin={es.stroke.lineJoin}
+              strokeDasharray={es.stroke.dashArray.length ? es.stroke.dashArray.join(' ') : undefined}
+              opacity={es.opacity}
+            />
+          ))}
+      </g>
+    );
+  },
+  (prev, next) =>
+    prev.obj === next.obj &&
+    prev.gradients === next.gradients &&
+    prev.isolatedGroupId === next.isolatedGroupId &&
+    prev.visibleCulledSet === next.visibleCulledSet &&
+    prev.insideIsolatedTree === next.insideIsolatedTree &&
+    (prev.obj.type !== 'group' || prev.objectsMap === next.objectsMap)
+);
+
 interface VectorCanvasProps {
   doc: VectorDocument;
   activeArtboard: Artboard;
@@ -99,6 +516,7 @@ interface VectorCanvasProps {
   onRoundAnchorCorners?: (objId: string, pointIndices: number[], radius: number) => void;
   onSmoothAnchorPoint?: (objId: string, pointIndices: number[], tension?: number) => void;
   onApplyRepeatGrid?: (rows: number, cols: number, gap: number, radialCount?: number) => void;
+  onRequestOpenQrModal?: (x?: number, y?: number) => void;
   onApplyPathfinderUnite: (explicitIds?: string[]) => void;
   onApplyPathfinderOp?: (op: 'unite' | 'minus-front' | 'intersect' | 'divide', explicitIds?: string[]) => void;
   isolatedGroupId?: string | null;
@@ -130,7 +548,21 @@ type DragMode =
       rootIds: string[];
       origObjects: Record<string, VectorObject>;
     }
-  | { kind: 'rotate'; center: Point2D; startAngle: number; origRotations: Record<string, number> }
+  | {
+      kind: 'shear';
+      edge: 'n' | 'e' | 's' | 'w';
+      startWorld: Point2D;
+      origBox: { x: number; y: number; width: number; height: number };
+      rootIds: string[];
+      origObjects: Record<string, { skewX: number; skewY: number }>;
+    }
+  | {
+      kind: 'rotate';
+      center: Point2D;
+      startAngle: number;
+      origRotations: Record<string, number>;
+      rotatingBox: { x: number; y: number; width: number; height: number };
+    }
   | { kind: 'marquee'; startWorld: Point2D; currWorld: Point2D }
   | { kind: 'anchor-marquee'; startWorld: Point2D; currWorld: Point2D }
   | { kind: 'lasso'; points: Point2D[] }
@@ -146,9 +578,18 @@ type DragMode =
       origObjects: Record<string, VectorObject>;
     }
   | { kind: 'gradient-gizmo'; gradientId: string; objId: string; handle: 'start' | 'end' | 'center' | 'radius'; origGradient: GradientDef }
-  | { kind: 'transform-tool'; tool: ToolId; startWorld: Point2D; rootIds: string[]; origObjects: Record<string, VectorObject> }
+  | {
+      kind: 'transform-tool';
+      tool: ToolId;
+      startWorld: Point2D;
+      rootIds: string[];
+      origObjects: Record<string, VectorObject>;
+      center?: Point2D;
+      startAngle?: number;
+      rotatingBox?: { x: number; y: number; width: number; height: number };
+    }
   | { kind: 'knife'; startWorld: Point2D; currWorld: Point2D }
-  | { kind: 'erase'; erasedIds: string[] }
+  | { kind: 'erase'; points: Point2D[]; radius: number; erasedIds: string[]; wholeObjectMode?: boolean }
   | {
       kind: 'guide-drag';
       guideId: string | null;
@@ -210,6 +651,42 @@ type DragMode =
       startPt: Point2D;
       endPt: Point2D;
       offsetPct: number;
+    }
+  | {
+      kind: 'reflect-axis';
+      axisStart: Point2D;
+      axisEnd: Point2D;
+      rootIds: string[];
+      origObjects: Record<string, VectorObject>;
+      duplicate: boolean;
+      hasDragged: boolean;
+    }
+  | {
+      kind: 'symbol-spray';
+      lastStampWorld: Point2D;
+      stampedCount: number;
+    }
+  | {
+      kind: 'gradient-draw';
+      objId: string;
+      gradientId: string;
+      startWorld: Point2D;
+      currWorld: Point2D;
+      hasDragged: boolean;
+    }
+  | {
+      kind: 'artboard-move';
+      artboardId: string;
+      startWorld: Point2D;
+      origX: number;
+      origY: number;
+    }
+  | {
+      kind: 'artboard-resize';
+      artboardId: string;
+      handle: string;
+      startWorld: Point2D;
+      origBox: { x: number; y: number; width: number; height: number };
     };
 
 export const VectorCanvas: React.FC<VectorCanvasProps> = ({
@@ -235,6 +712,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
   onRoundAnchorCorners,
   onSmoothAnchorPoint,
   onApplyRepeatGrid,
+  onRequestOpenQrModal,
   onApplyPathfinderUnite,
   onApplyPathfinderOp,
   isolatedGroupId = null,
@@ -262,7 +740,15 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
   const [smartGuides, setSmartGuides] = useState<{
     lines: AlignmentGuideLine[];
     spacing: EqualSpacingIndicator[];
-  }>({ lines: [], spacing: [] });
+    matchedObjectIds: string[];
+  }>({ lines: [], spacing: [], matchedObjectIds: [] });
+  const [rotationTelemetry, setRotationTelemetry] = useState<{
+    center: Point2D;
+    startHandleAngleDeg: number;
+    currHandleAngleDeg: number;
+    cursorWorld: Point2D;
+    snapResult: RotationSmartSnapResult;
+  } | null>(null);
   const [shapeBuilderPreview, setShapeBuilderPreview] = useState<{
     d: string;
     mode: 'unite' | 'subtract';
@@ -296,7 +782,16 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
   const [viewportSize, setViewportSize] = useState<{ width: number; height: number }>({ width: 960, height: 640 });
   const [activeSnap, setActiveSnap] = useState<SnapCandidate | null>(null);
   const [activePolarRay, setActivePolarRay] = useState<PolarGuideRay | null>(null);
+  const [snapRefLines, setSnapRefLines] = useState<SnapReferenceLine[]>([]);
   const [lastMeasure, setLastMeasure] = useState<{ start: Point2D; end: Point2D } | null>(null);
+  const [activeMeshNodeId, setActiveMeshNodeId] = useState<string | null>(null);
+  const [addAnchorHover, setAddAnchorHover] = useState<{
+    objId: string;
+    wx: number;
+    wy: number;
+    segmentIndex: number;
+    t: number;
+  } | null>(null);
 
   // Touch pinch-to-zoom, 2-finger pan, stylus palm rejection & pressure tracking
   const activeTouchesRef = useRef<Map<number, { x: number; y: number }>>(new Map());
@@ -304,6 +799,20 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
   const longPressTimerRef = useRef<number | null>(null);
   const activePenPointerIdRef = useRef<number | null>(null);
   const strokePressuresRef = useRef<number[]>([]);
+  const rafHoverRef = useRef<number | null>(null);
+  const cachedSnapIndexRef = useRef<ReturnType<typeof buildSnapGeometryIndex> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (rafHoverRef.current !== null) cancelAnimationFrame(rafHoverRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (activeTool !== 'add-anchor' && addAnchorHover) {
+      setAddAnchorHover(null);
+    }
+  }, [activeTool, addAnchorHover]);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -335,23 +844,40 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     [activeArtboard, isTouchLayout, view.panX, view.panY, view.showRulers, view.zoom]
   );
 
-  // Geometry snap index excluding currently moving/resized objects so objects don't self-snap
+  // Geometry snap index excluding currently moving/resized objects; frozen during active 60fps geometry drags
   const excludeIdsForSnap = useMemo(() => {
-    if (drag.kind === 'move' || drag.kind === 'resize' || drag.kind === 'anchor-drag') {
+    if (drag.kind === 'move' || drag.kind === 'resize' || drag.kind === 'anchor-drag' || drag.kind === 'reflect-axis') {
       return selectedIds;
     }
     return [];
   }, [drag.kind, selectedIds]);
 
-  const snapIndex = useMemo(
-    () =>
-      buildSnapGeometryIndex(
-        doc,
-        excludeIdsForSnap,
-        (view.snapToPoint || view.snapToObject) && (view.snapIntersections ?? true)
-      ),
-    [doc, excludeIdsForSnap, view.snapIntersections, view.snapToObject, view.snapToPoint]
-  );
+  const isFrozenSnapDrag =
+    drag.kind === 'move' ||
+    drag.kind === 'resize' ||
+    drag.kind === 'shear' ||
+    drag.kind === 'rotate' ||
+    drag.kind === 'transform-tool' ||
+    drag.kind === 'anchor-drag' ||
+    drag.kind === 'mesh-node' ||
+    drag.kind === 'gradient-gizmo' ||
+    drag.kind === 'reflect-axis' ||
+    drag.kind === 'live-rect-corner' ||
+    drag.kind === 'width-profile' ||
+    drag.kind === 'text-path-offset';
+
+  const snapIndex = useMemo(() => {
+    if (isFrozenSnapDrag && cachedSnapIndexRef.current) {
+      return cachedSnapIndexRef.current;
+    }
+    const built = buildSnapGeometryIndex(
+      doc,
+      excludeIdsForSnap,
+      (view.snapToPoint || view.snapToObject) && (view.snapIntersections ?? true)
+    );
+    cachedSnapIndexRef.current = built;
+    return built;
+  }, [doc, excludeIdsForSnap, isFrozenSnapDrag, view.snapIntersections, view.snapToObject, view.snapToPoint]);
 
   const perspSettings = view.perspective ?? DEFAULT_PERSPECTIVE_SETTINGS;
 
@@ -465,23 +991,48 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     [isolatedGroup]
   );
 
+  const handleEnterIsolation = useCallback(
+    (groupId: string, groupName: string) => {
+      onSetIsolatedGroupId?.(groupId);
+      setSelectedIds([]);
+      onSetStatus(`Isolated "${groupName}" — Double-click empty canvas or press Esc to exit`);
+    },
+    [onSetIsolatedGroupId, onSetStatus, setSelectedIds]
+  );
+
+  const getParentWorldOffset = useCallback(
+    (obj: VectorObject | null | undefined): Point2D => {
+      let ox = 0;
+      let oy = 0;
+      let cur: VectorObject | undefined | null = obj;
+      const seen = new Set<string>();
+      while (cur?.parentId && !seen.has(cur.parentId)) {
+        seen.add(cur.parentId);
+        const parent = doc.objects[cur.parentId];
+        if (!parent) break;
+        ox += parent.x;
+        oy += parent.y;
+        cur = parent;
+      }
+      return { x: ox, y: oy };
+    },
+    [doc.objects]
+  );
+
   const selectedObjects = useMemo(
     () => selectedIds.map((id) => doc.objects[id]).filter(Boolean),
     [doc.objects, selectedIds]
   );
 
   const selectionBounds = useMemo(() => {
-    const raw = getSelectionBounds(selectedObjects);
-    if (!raw || !isolatedGroup) return raw;
-    const anyIsolatedChild = selectedObjects.some((o) => o.parentId === isolatedGroup.id);
-    if (!anyIsolatedChild) return raw;
-    return {
-      x: raw.x + isolatedGroup.x,
-      y: raw.y + isolatedGroup.y,
-      width: raw.width,
-      height: raw.height,
-    };
-  }, [isolatedGroup, selectedObjects]);
+    if (selectedObjects.length === 0) return null;
+    const worldAdjusted = selectedObjects.map((o) => {
+      const off = getParentWorldOffset(o);
+      if (off.x === 0 && off.y === 0) return o;
+      return { ...o, x: o.x + off.x, y: o.y + off.y };
+    });
+    return getSelectionBounds(worldAdjusted);
+  }, [getParentWorldOffset, selectedObjects]);
 
   // Spatial Quadtree index & z-order table for fast hit-testing, marquee queries, and viewport culling
   const { spatialIndex, zOrderMap } = useMemo(() => {
@@ -615,7 +1166,20 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         const wx = obj.x + (isolatedGroup && obj.parentId === isolatedGroup.id ? isolatedGroup.x : 0);
         const wy = obj.y + (isolatedGroup && obj.parentId === isolatedGroup.id ? isolatedGroup.y : 0);
 
-        if (activeTool === 'group-select' && obj.type === 'group' && obj.childrenIds) {
+        if (
+          (activeTool === 'group-select' ||
+            activeTool === 'direct-select' ||
+            activeTool === 'add-anchor' ||
+            activeTool === 'delete-anchor' ||
+            activeTool === 'convert-anchor' ||
+            activeTool === 'scissors' ||
+            activeTool === 'corner-radius' ||
+            activeTool === 'smooth' ||
+            activeTool === 'width' ||
+            activeTool === 'eyedropper') &&
+          obj.type === 'group' &&
+          obj.childrenIds
+        ) {
           const childHit = testGroupChild(obj, wx, wy);
           if (childHit) return childHit;
         }
@@ -629,26 +1193,94 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     [activeTool, doc.layers, doc.objects, isolatedGroup, spatialIndex, zOrderMap]
   );
 
+  const objectLocalToWorld = useCallback(
+    (obj: VectorObject, localPt: Point2D): Point2D => {
+      const pOff = getParentWorldOffset(obj);
+      const ox = pOff.x + obj.x;
+      const oy = pOff.y + obj.y;
+      const cx = obj.width / 2;
+      const cy = obj.height / 2;
+      const sx = obj.scaleX || 1;
+      const sy = obj.scaleY || 1;
+      const lx = cx + (localPt.x - cx) * sx;
+      const ly = cy + (localPt.y - cy) * sy;
+      let rx = lx;
+      let ry = ly;
+      if (obj.rotation) {
+        const rad = (obj.rotation * Math.PI) / 180;
+        const cos = Math.cos(rad);
+        const sin = Math.sin(rad);
+        const dx = lx - cx;
+        const dy = ly - cy;
+        rx = cx + dx * cos - dy * sin;
+        ry = cy + dx * sin + dy * cos;
+      }
+      return { x: ox + rx, y: oy + ry };
+    },
+    [getParentWorldOffset]
+  );
+
   const worldToObjectLocal = useCallback(
     (obj: VectorObject, pt: Point2D): Point2D => {
-      const ox = obj.x + (isolatedGroup && obj.parentId === isolatedGroup.id ? isolatedGroup.x : 0);
-      const oy = obj.y + (isolatedGroup && obj.parentId === isolatedGroup.id ? isolatedGroup.y : 0);
-      let tx = pt.x;
-      let ty = pt.y;
+      const pOff = getParentWorldOffset(obj);
+      const ox = pOff.x + obj.x;
+      const oy = pOff.y + obj.y;
+      let tx = pt.x - ox;
+      let ty = pt.y - oy;
+      const cx = obj.width / 2;
+      const cy = obj.height / 2;
       if (obj.rotation) {
-        const cx = ox + obj.width / 2;
-        const cy = oy + obj.height / 2;
         const rad = (-obj.rotation * Math.PI) / 180;
         const cos = Math.cos(rad);
         const sin = Math.sin(rad);
-        const dx = pt.x - cx;
-        const dy = pt.y - cy;
+        const dx = tx - cx;
+        const dy = ty - cy;
         tx = cx + dx * cos - dy * sin;
         ty = cy + dx * sin + dy * cos;
       }
-      return { x: tx - ox, y: ty - oy };
+      const sx = obj.scaleX || 1;
+      const sy = obj.scaleY || 1;
+      return {
+        x: cx + (tx - cx) / sx,
+        y: cy + (ty - cy) / sy,
+      };
     },
-    [isolatedGroup]
+    [getParentWorldOffset]
+  );
+
+  const worldDeltaToObjectLocal = useCallback((obj: VectorObject, dx: number, dy: number): Point2D => {
+    let lx = dx;
+    let ly = dy;
+    if (obj.rotation) {
+      const rad = (-obj.rotation * Math.PI) / 180;
+      const cos = Math.cos(rad);
+      const sin = Math.sin(rad);
+      lx = dx * cos - dy * sin;
+      ly = dx * sin + dy * cos;
+    }
+    return {
+      x: lx / (obj.scaleX || 1),
+      y: ly / (obj.scaleY || 1),
+    };
+  }, []);
+
+  const getObjectOverlayTransform = useCallback(
+    (obj: VectorObject): string => {
+      const pOff = getParentWorldOffset(obj);
+      const ox = pOff.x + obj.x;
+      const oy = pOff.y + obj.y;
+      const cx = obj.width / 2;
+      const cy = obj.height / 2;
+      const parts = [`translate(${ox}, ${oy})`];
+      if (obj.rotation) parts.push(`rotate(${obj.rotation}, ${cx}, ${cy})`);
+      if (obj.scaleX !== 1 || obj.scaleY !== 1) {
+        parts.push(`translate(${cx}, ${cy}) scale(${obj.scaleX}, ${obj.scaleY}) translate(${-cx}, ${-cy})`);
+      }
+      if (obj.skewX) parts.push(`skewX(${obj.skewX})`);
+      if (obj.skewY) parts.push(`skewY(${obj.skewY})`);
+      return parts.join(' ');
+    },
+    [getParentWorldOffset]
   );
 
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -741,6 +1373,10 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         setEditingTextId(hit.id);
         return;
       }
+      if (activeTool === 'area-type') {
+        setDrag({ kind: 'draw-shape', tool: 'area-type', startWorld: snapped, currWorld: snapped });
+        return;
+      }
       const hitShapeForPath =
         activeTool === 'type-on-path' && hit && hit.type !== 'group' && hit.type !== 'image' ? hit : null;
       const derivedPath = hitShapeForPath ? hitShapeForPath.pathData ?? shapeToPathData(hitShapeForPath) : null;
@@ -749,14 +1385,14 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         name: activeTool === 'vertical-text' ? 'Vertical Text' : hitShapeForPath ? `${hitShapeForPath.name} Text` : 'Text Layer',
         x: hitShapeForPath ? hitShapeForPath.x : snapped.x,
         y: hitShapeForPath ? hitShapeForPath.y : snapped.y,
-        width: hitShapeForPath ? Math.max(120, hitShapeForPath.width) : activeTool === 'area-type' ? 280 : 240,
-        height: hitShapeForPath ? Math.max(80, hitShapeForPath.height) : activeTool === 'area-type' ? 140 : 48,
+        width: hitShapeForPath ? Math.max(120, hitShapeForPath.width) : 240,
+        height: hitShapeForPath ? Math.max(80, hitShapeForPath.height) : 48,
         text: activeTool === 'type-on-path' ? 'CURVED VECTOR TYPOGRAPHY' : 'Double-click to edit text',
         fontFamily: 'Plus Jakarta Sans',
         fontSize: 28,
         fontWeight: 600,
         verticalText: activeTool === 'vertical-text',
-        textBoxMode: activeTool === 'area-type' ? 'area' : 'point',
+        textBoxMode: 'point',
         textOnPathData:
           activeTool === 'type-on-path'
             ? derivedPath ?? {
@@ -775,12 +1411,14 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       return;
     }
 
-    // Pen & Curvature tools (click places corner, click-and-drag pulls symmetric Bezier handles)
+    // Pen & Curvature tools (click places corner or auto-smooths via Catmull-Rom; drag pulls symmetric handles)
     if (activeTool === 'pen' || activeTool === 'curvature') {
       if (penPoints.length >= 3) {
         const first = penPoints[0];
         if (Math.hypot(world.x - first.x, world.y - first.y) < 12 / view.zoom) {
-          commitPenPath(true);
+          const closedPts =
+            activeTool === 'curvature' ? computeCatmullRomHandles(penPoints, true, 0.22) : penPoints;
+          commitPenPath(true, closedPts);
           return;
         }
       }
@@ -789,30 +1427,33 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         x: snapped.x,
         y: snapped.y,
         pointType: activeTool === 'curvature' ? 'smooth' : 'corner',
-        inHandle: activeTool === 'curvature' && penPoints.length > 0 ? { dx: -24, dy: -16 } : undefined,
-        outHandle: activeTool === 'curvature' ? { dx: 24, dy: 16 } : undefined,
       };
       const nextIndex = penPoints.length;
-      setPenPoints((prev) => [...prev, newPt]);
+      if (activeTool === 'curvature') {
+        setPenPoints((prev) => computeCatmullRomHandles([...prev, newPt], false, 0.22));
+      } else {
+        setPenPoints((prev) => [...prev, newPt]);
+      }
       setDrag({ kind: 'pen-handle', index: nextIndex, startWorld: snapped });
       return;
     }
 
-    // Symbol sprayer quick stamp
+    // Symbol Sprayer (click stamps preset symbol; drag sprays spaced trail)
     if (activeTool === 'symbol') {
       const layer = doc.layers.find((l) => l.id === doc.activeLayerId) ?? doc.layers[0];
-      const sym = createVectorObject('star', layer.id, {
-        name: 'Symbol Star',
-        x: snapped.x - 32,
-        y: snapped.y - 32,
-        width: 64,
-        height: 64,
-        spikes: 5,
-        innerRadiusRatio: 0.45,
-        fill: createDefaultFill({ color: toolOptions.defaultFill }),
-        stroke: createDefaultStroke({ color: toolOptions.defaultStroke, width: 1.5 }),
-      });
+      const sym = createSymbolStampObject(
+        toolOptions.symbolPreset,
+        layer.id,
+        snapped,
+        toolOptions.symbolSize,
+        toolOptions.defaultFill,
+        toolOptions.defaultStroke
+      );
+      if (toolOptions.defaultFillNone) sym.fill = createDefaultFill({ type: 'none' });
+      if (toolOptions.defaultStrokeNone) sym.stroke = createDefaultStroke({ type: 'none', width: 0 });
+      sym.opacity = toolOptions.defaultOpacity ?? 1;
       onAddObjects([sym], true, 'Stamp Symbol');
+      setDrag({ kind: 'symbol-spray', lastStampWorld: snapped, stampedCount: 1 });
       return;
     }
 
@@ -833,7 +1474,32 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       return;
     }
 
-    // Shape / Line / Callout / Preset Shape / Artboard drawing tools
+    // Artboard select/move on existing artboard OR drag to create new artboard
+    if (activeTool === 'artboard') {
+      const hitAb = [...doc.artboards]
+        .reverse()
+        .find((ab) => world.x >= ab.x && world.x <= ab.x + ab.width && world.y >= ab.y && world.y <= ab.y + ab.height);
+      if (hitAb) {
+        if (hitAb.id !== doc.activeArtboardId) {
+          onMutateSilent((draft) => {
+            draft.activeArtboardId = hitAb.id;
+          });
+        }
+        setDrag({
+          kind: 'artboard-move',
+          artboardId: hitAb.id,
+          startWorld: snapped,
+          origX: hitAb.x,
+          origY: hitAb.y,
+        });
+        onSetStatus(`Moving "${hitAb.name}" — drag corners to resize or drag empty space for new artboard`);
+      } else {
+        setDrag({ kind: 'draw-shape', tool: 'artboard', startWorld: snapped, currWorld: snapped });
+      }
+      return;
+    }
+
+    // Shape / Line / Callout / Preset Shape drawing tools
     const drawTools: ToolId[] = [
       'rect',
       'rounded-rect',
@@ -844,24 +1510,29 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       'arc',
       'spiral',
       'preset-shape',
+      'vector-grid',
       'callout',
       'graph',
-      'artboard',
+      'qr-code',
     ];
     if (drawTools.includes(activeTool)) {
       setDrag({ kind: 'draw-shape', tool: activeTool, startWorld: snapped, currWorld: snapped });
       return;
     }
 
-    // Freehand drawing tools
+    // Freehand drawing tools (always honor active OSNAP / Grid / Reference snaps on start)
     if (activeTool === 'pencil' || activeTool === 'paintbrush' || activeTool === 'blob-brush') {
-      setDrag({ kind: 'freehand', tool: activeTool, points: [world] });
+      const startPt = precision.snapped ? snapped : world;
+      setActiveSnap(precision.candidate);
+      setActivePolarRay(precision.polarRay);
+      setSnapRefLines(precision.referenceLines);
+      setDrag({ kind: 'freehand', tool: activeTool, points: [startPt] });
       return;
     }
 
     // Knife tool
     if (activeTool === 'knife') {
-      setDrag({ kind: 'knife', startWorld: world, currWorld: world });
+      setDrag({ kind: 'knife', startWorld: snapped, currWorld: snapped });
       return;
     }
 
@@ -875,7 +1546,25 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     const hit = hitTestWorld(world);
 
     if (activeTool === 'eyedropper') {
-      if (hit && selectedIds.length > 0) {
+      if (altHeld && hit) {
+        onCommitDoc((draft) => {
+          const target = draft.objects[hit.id];
+          if (!target || target.locked) return;
+          target.fill = toolOptions.defaultFillNone
+            ? createDefaultFill({ type: 'none', color: toolOptions.defaultFill })
+            : createDefaultFill({ color: toolOptions.defaultFill });
+          target.stroke = toolOptions.defaultStrokeNone
+            ? createDefaultStroke({ type: 'none', width: 0, color: toolOptions.defaultStroke })
+            : createDefaultStroke({
+                color: toolOptions.defaultStroke,
+                width: toolOptions.strokeWidth,
+                dashArray: toolOptions.defaultDashArray ?? [],
+                lineCap: toolOptions.defaultLineCap ?? 'round',
+              });
+          target.opacity = toolOptions.defaultOpacity ?? 1;
+        }, 'Apply Sampled Defaults');
+        onSetStatus(`Applied active style onto "${hit.name}"`);
+      } else if (hit && selectedIds.length > 0 && !selectedIds.includes(hit.id)) {
         onCommitDoc((draft) => {
           for (const sid of selectedIds) {
             const target = draft.objects[sid];
@@ -883,9 +1572,32 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
               target.fill = structuredClone(hit.fill);
               target.stroke = structuredClone(hit.stroke);
               target.opacity = hit.opacity;
+              target.blendMode = hit.blendMode;
+              target.effects = structuredClone(hit.effects);
+              if (target.type === 'rect' && hit.type === 'rect') {
+                target.rx = hit.rx;
+                target.ry = hit.ry;
+              }
+              if (target.type === 'text' && hit.type === 'text') {
+                target.fontFamily = hit.fontFamily;
+                target.fontSize = hit.fontSize;
+                target.fontWeight = hit.fontWeight;
+                target.textAlign = hit.textAlign;
+              }
             }
           }
         }, 'Eyedropper Sample');
+        onUpdateToolOptions?.((p) => ({
+          ...p,
+          defaultFill: hit.fill.type === 'none' ? p.defaultFill : hit.fill.color,
+          defaultFillNone: hit.fill.type === 'none',
+          defaultStroke: hit.stroke.type === 'none' ? p.defaultStroke : hit.stroke.color,
+          defaultStrokeNone: hit.stroke.type === 'none',
+          strokeWidth: hit.stroke.width,
+          defaultDashArray: hit.stroke.dashArray ?? [],
+          defaultLineCap: hit.stroke.lineCap ?? 'round',
+          defaultOpacity: hit.opacity,
+        }));
         onSetStatus(`Sampled appearance from "${hit.name}"`);
       } else if (hit) {
         setSelectedIds([hit.id]);
@@ -906,37 +1618,40 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     }
 
     if (activeTool === 'eraser') {
-      const erasedIds: string[] = [];
-      if (hit) {
-        const treeIds = collectSubtreeIds(hit, doc.objects);
-        erasedIds.push(...treeIds);
-        const removeSet = new Set(treeIds);
-        onMutateSilent((draft) => {
-          for (const id of removeSet) {
-            delete draft.objects[id];
-          }
-          for (const o of Object.values(draft.objects)) {
-            if (o.childrenIds) {
-              o.childrenIds = o.childrenIds.filter((cid) => !removeSet.has(cid));
+      const eraserR = Math.max(4, toolOptions.eraserSize ?? 16);
+      if (altHeld) {
+        const erasedIds: string[] = [];
+        if (hit) {
+          const treeIds = collectSubtreeIds(hit, doc.objects);
+          erasedIds.push(...treeIds);
+          const removeSet = new Set(treeIds);
+          onMutateSilent((draft) => {
+            for (const id of removeSet) delete draft.objects[id];
+            for (const o of Object.values(draft.objects)) {
+              if (o.childrenIds) o.childrenIds = o.childrenIds.filter((cid) => !removeSet.has(cid));
             }
-          }
-          for (const l of draft.layers) {
-            l.objectIds = l.objectIds.filter((oid) => !removeSet.has(oid));
-          }
-        });
-        setSelectedIds((prev) => prev.filter((id) => !removeSet.has(id)));
+            for (const l of draft.layers) {
+              l.objectIds = l.objectIds.filter((oid) => !removeSet.has(oid));
+            }
+          });
+          setSelectedIds((prev) => prev.filter((id) => !removeSet.has(id)));
+        }
+        setDrag({ kind: 'erase', points: [world], radius: eraserR, erasedIds, wholeObjectMode: true });
+      } else {
+        setDrag({ kind: 'erase', points: [world], radius: eraserR, erasedIds: [], wholeObjectMode: false });
       }
-      setDrag({ kind: 'erase', erasedIds });
       return;
     }
 
     if (activeTool === 'magic-wand') {
       if (hit) {
-        const matches = Object.values(doc.objects)
-          .filter((o) => o.visible && !o.locked && o.fill.color === hit.fill.color && o.fill.type === hit.fill.type)
-          .map((o) => o.id);
+        const matches = findMagicWandMatches(doc, hit, {
+          tolerance: toolOptions.magicWandTolerance,
+          matchStroke: toolOptions.magicWandMatchStroke,
+          scopeParentId: isolatedGroupId,
+        });
         setSelectedIds(matches);
-        onSetStatus(`Magic Wand selected ${matches.length} matching object(s)`);
+        onSetStatus(`Magic Wand selected ${matches.length} matching object(s) (tol ${toolOptions.magicWandTolerance})`);
       }
       return;
     }
@@ -972,39 +1687,50 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         if (activeTool === 'mesh') {
           if (targetObj && targetObj.fill.type !== 'mesh') {
             const c1 = targetObj.fill.type === 'solid' ? targetObj.fill.color : '#38BDF8';
+            const gridN = Math.max(2, Math.min(4, toolOptions.meshGridSize || 2));
             onCommitDoc((draft) => {
               const obj = draft.objects[targetId];
               if (obj && !obj.locked) {
                 obj.fill = {
                   type: 'mesh',
                   color: c1,
-                  mesh: {
-                    rows: 2,
-                    cols: 2,
-                    nodes: [
-                      { id: 'mn_tl', row: 0, col: 0, xRatio: 0, yRatio: 0, color: c1 },
-                      { id: 'mn_tr', row: 0, col: 1, xRatio: 1, yRatio: 0, color: '#6366F1' },
-                      { id: 'mn_bl', row: 1, col: 0, xRatio: 0, yRatio: 1, color: '#06B6D4' },
-                      { id: 'mn_br', row: 1, col: 1, xRatio: 1, yRatio: 1, color: '#EC4899' },
-                    ],
-                  },
+                  mesh: createMeshGridNodes(gridN, gridN, [c1, '#6366F1', '#06B6D4', '#EC4899']),
                 };
               }
-            }, 'Create 2×2 Mesh Fill');
+            }, `Create ${gridN}×${gridN} Mesh Fill`);
           }
-        } else if (targetObj && targetObj.fill.type !== 'gradient' && targetObj.fill.type !== 'mesh') {
-          onCommitDoc((draft) => {
-            if (!draft.gradients['grad_sky_ocean']) {
-              const seedGrad = GRADIENT_PRESETS.find((g) => g.id === 'grad_sky_ocean') ?? GRADIENT_PRESETS[0];
-              if (seedGrad) draft.gradients[seedGrad.id] = structuredClone(seedGrad);
-            }
-            const obj = draft.objects[targetId];
-            if (obj && !obj.locked) {
-              obj.fill = { type: 'gradient', color: '#38BDF8', gradientId: 'grad_sky_ocean' };
-            }
-          }, 'Apply Gradient');
+          setSelectedIds([targetId]);
+        } else if (targetObj && !targetObj.locked) {
+          let gradId = targetObj.fill.type === 'gradient' ? targetObj.fill.gradientId : undefined;
+          const isSharedOrMissing = !gradId || !doc.gradients[gradId] || gradId.startsWith('grad_');
+          if (isSharedOrMissing) {
+            const seedGrad =
+              (gradId && doc.gradients[gradId]) ||
+              GRADIENT_PRESETS.find((g) => g.id === 'grad_sky_ocean') ||
+              GRADIENT_PRESETS[0];
+            const newGradId = nextId('grad');
+            onMutateSilent((draft) => {
+              const obj = draft.objects[targetId];
+              if (!obj || obj.locked) return;
+              const cloned = structuredClone(seedGrad);
+              cloned.id = newGradId;
+              draft.gradients[newGradId] = cloned;
+              obj.fill = { type: 'gradient', color: cloned.stops[0]?.color ?? '#38BDF8', gradientId: newGradId };
+            });
+            gradId = newGradId;
+          }
+          setSelectedIds([targetId]);
+          if (gradId) {
+            setDrag({
+              kind: 'gradient-draw',
+              objId: targetId,
+              gradientId: gradId,
+              startWorld: world,
+              currWorld: world,
+              hasDragged: false,
+            });
+          }
         }
-        setSelectedIds([targetId]);
       }
       return;
     }
@@ -1022,7 +1748,8 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       }
 
       if (sourceA && sourceB) {
-        const created = generateBlendObjects(sourceA, sourceB, 5, sourceA.layerId || layer.id);
+        const steps = Math.max(1, Math.min(24, toolOptions.blendSteps || 5));
+        const created = generateBlendObjects(sourceA, sourceB, steps, sourceA.layerId || layer.id);
         onAddObjects(created, true, 'Blend Objects');
         onSetStatus(`Created ${created.length}-step blend between "${sourceA.name}" & "${sourceB.name}"`);
       } else if (hit) {
@@ -1095,16 +1822,71 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       return;
     }
 
-    if (activeTool === 'reflect' && (hit || selectedIds.length > 0)) {
-      const targets = selectedIds.length > 0 ? selectedIds : hit ? [hit.id] : [];
-      onCommitDoc((draft) => {
-        for (const tid of targets) {
-          const obj = draft.objects[tid];
-          if (obj && !obj.locked) {
-            obj.scaleX = (obj.scaleX || 1) * -1;
-          }
+    if ((activeTool === 'delete-anchor' || activeTool === 'convert-anchor') && hit && hit.type !== 'group' && hit.type !== 'image' && hit.type !== 'text') {
+      setSelectedIds([hit.id]);
+      const pd = hit.pathData ?? shapeToPathData(hit);
+      const local = worldToObjectLocal(hit, world);
+      let bestIdx = -1;
+      let bestDist = 18 / Math.max(0.1, view.zoom);
+      pd.points.forEach((pt, idx) => {
+        const d = Math.hypot(pt.x - local.x, pt.y - local.y);
+        if (d < bestDist) {
+          bestDist = d;
+          bestIdx = idx;
         }
-      }, 'Reflect Horizontal');
+      });
+      if (bestIdx >= 0) {
+        const clickedAnchor = { objId: hit.id, pointIndex: bestIdx };
+        setSelectedAnchor(clickedAnchor);
+        setSelectedAnchors([clickedAnchor]);
+        if (activeTool === 'delete-anchor') {
+          onModifyAnchor('delete', hit.id, bestIdx);
+          onSetStatus(`Deleted anchor #${bestIdx + 1} from "${hit.name}"`);
+        } else {
+          const pOff = getParentWorldOffset(hit);
+          const anchorWorld = objectLocalToWorld(hit, pd.points[bestIdx]);
+          setDrag({
+            kind: 'anchor-smooth',
+            objId: hit.id,
+            objX: pOff.x + hit.x,
+            objY: pOff.y + hit.y,
+            pointIndex: bestIdx,
+            basePath: structuredClone(pd),
+            anchorWorld,
+            previewPath: structuredClone(pd),
+            outDx: pd.points[bestIdx]?.outHandle?.dx ?? 0,
+            outDy: pd.points[bestIdx]?.outHandle?.dy ?? 0,
+            hasDragged: false,
+          });
+        }
+      } else {
+        onSetStatus(
+          activeTool === 'delete-anchor'
+            ? `Selected "${hit.name}" — click an anchor square to delete it`
+            : `Selected "${hit.name}" — click or drag an anchor to convert corner/smooth`
+        );
+      }
+      return;
+    }
+
+    if (activeTool === 'reflect' && (hit || selectedIds.length > 0)) {
+      const targets = selectedObjects.length > 0 ? selectedObjects : hit ? [hit] : [];
+      if (targets.length > 0) {
+        if (selectedIds.length === 0 && hit) setSelectedIds([hit.id]);
+        const origObjects: Record<string, VectorObject> = {};
+        targets.forEach((t) => {
+          origObjects[t.id] = structuredClone(t);
+        });
+        setDrag({
+          kind: 'reflect-axis',
+          axisStart: snapped,
+          axisEnd: snapped,
+          rootIds: targets.map((t) => t.id),
+          origObjects,
+          duplicate: altHeld,
+          hasDragged: false,
+        });
+      }
       return;
     }
 
@@ -1124,12 +1906,27 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
           }
         };
         targets.forEach(captureSubtree);
+        const worldTargets = targets.map((t) => {
+          const pOff = getParentWorldOffset(t);
+          return { ...t, x: t.x + pOff.x, y: t.y + pOff.y };
+        });
+        const box = getSelectionBounds(worldTargets) ?? {
+          x: worldTargets[0].x,
+          y: worldTargets[0].y,
+          width: worldTargets[0].width,
+          height: worldTargets[0].height,
+        };
+        const center = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+        const startAngle = (Math.atan2(world.y - center.y, world.x - center.x) * 180) / Math.PI;
         setDrag({
           kind: 'transform-tool',
           tool: activeTool,
           startWorld: world,
           rootIds: targets.map((t) => t.id),
           origObjects,
+          center,
+          startAngle,
+          rotatingBox: box,
         });
         return;
       }
@@ -1207,95 +2004,217 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     }
 
     const rect = containerRef.current?.getBoundingClientRect();
-    if (rect) {
-      setCursorScreen({ x: e.clientX - rect.left, y: e.clientY - rect.top });
-    }
-
     const world = clientToWorld(e.clientX, e.clientY);
-    setCursorWorld(world);
 
     if (drag.kind === 'none') {
-      if (activeTool === 'shape-builder') {
-        const candidatePool =
-          selectedObjects.length >= 2
-            ? selectedObjects.filter((o) => o.type !== 'group' && o.type !== 'image' && o.type !== 'text')
-            : (() => {
-                const hit = hitTestWorld(world);
-                const pool = [...selectedObjects];
-                if (hit && !pool.some((p) => p.id === hit.id)) pool.push(hit);
-                return pool.filter((o) => o.type !== 'group' && o.type !== 'image' && o.type !== 'text');
-              })();
+      const clientPt = {
+        x: rect ? e.clientX - rect.left : 0,
+        y: rect ? e.clientY - rect.top : 0,
+      };
+      if (rafHoverRef.current !== null) cancelAnimationFrame(rafHoverRef.current);
+      rafHoverRef.current = requestAnimationFrame(() => {
+        rafHoverRef.current = null;
+        if (rect) setCursorScreen(clientPt);
+        setCursorWorld(world);
 
-        const underCursor = candidatePool.filter((o) => {
-          const poly = objectToWorldPolygon(o);
-          return poly.length >= 3 && pointInPolygon(world, poly);
-        });
+        if (activeTool === 'add-anchor') {
+          const hovered = hitTestWorld(world) ?? selectedObjects[0] ?? null;
+          if (hovered && hovered.type !== 'group' && hovered.type !== 'image' && hovered.type !== 'text') {
+            const pd = hovered.pathData ?? shapeToPathData(hovered);
+            const local = worldToObjectLocal(hovered, world);
+            const match = findClosestSegmentOnPath(pd, local);
+            const segP0 = pd.points[match.segmentIndex];
+            const segP1 = pd.points[(match.segmentIndex + 1) % pd.points.length];
+            let localHitX = local.x;
+            let localHitY = local.y;
+            if (segP0 && segP1) {
+              const t = match.t;
+              const mt = 1 - t;
+              const c1x = segP0.x + (segP0.outHandle?.dx ?? 0);
+              const c1y = segP0.y + (segP0.outHandle?.dy ?? 0);
+              const c2x = segP1.x + (segP1.inHandle?.dx ?? 0);
+              const c2y = segP1.y + (segP1.inHandle?.dy ?? 0);
+              localHitX = mt * mt * mt * segP0.x + 3 * mt * mt * t * c1x + 3 * mt * t * t * c2x + t * t * t * segP1.x;
+              localHitY = mt * mt * mt * segP0.y + 3 * mt * mt * t * c1y + 3 * mt * t * t * c2y + t * t * t * segP1.y;
+            }
+            const worldHit = objectLocalToWorld(hovered, { x: localHitX, y: localHitY });
+            setAddAnchorHover({
+              objId: hovered.id,
+              wx: worldHit.x,
+              wy: worldHit.y,
+              segmentIndex: match.segmentIndex,
+              t: match.t,
+            });
+          } else {
+            setAddAnchorHover(null);
+          }
+        } else if (addAnchorHover) {
+          setAddAnchorHover(null);
+        }
 
-        if (underCursor.length >= 2) {
-          const res = runPathfinderOperation(underCursor.slice(0, 2), 'intersect');
-          if (res[0]) {
+        if (activeTool === 'shape-builder') {
+          const candidatePool =
+            selectedObjects.length >= 2
+              ? selectedObjects.filter((o) => o.type !== 'group' && o.type !== 'image' && o.type !== 'text')
+              : (() => {
+                  const hit = hitTestWorld(world);
+                  const pool = [...selectedObjects];
+                  if (hit && !pool.some((p) => p.id === hit.id)) pool.push(hit);
+                  return pool.filter((o) => o.type !== 'group' && o.type !== 'image' && o.type !== 'text');
+                })();
+
+          const underCursor = candidatePool.filter((o) => {
+            const poly = objectToWorldPolygon(o);
+            return poly.length >= 3 && pointInPolygon(world, poly);
+          });
+
+          if (underCursor.length >= 2) {
+            const res = runPathfinderOperation(underCursor.slice(0, 2), 'intersect');
+            if (res[0]) {
+              setShapeBuilderPreview({
+                d: pathDataToSvgD({
+                  ...res[0].pathData,
+                  points: res[0].pathData.points.map((p) => ({
+                    ...p,
+                    x: p.x + res[0].x,
+                    y: p.y + res[0].y,
+                  })),
+                }),
+                mode: altHeld ? 'subtract' : 'unite',
+                targetIds: candidatePool.map((c) => c.id),
+              });
+            } else {
+              setShapeBuilderPreview(null);
+            }
+          } else if (underCursor.length === 1 && candidatePool.length >= 2) {
+            const o = underCursor[0];
+            const pd = shapeToPathData(o);
             setShapeBuilderPreview({
               d: pathDataToSvgD({
-                ...res[0].pathData,
-                points: res[0].pathData.points.map((p) => ({
-                  ...p,
-                  x: p.x + res[0].x,
-                  y: p.y + res[0].y,
-                })),
+                ...pd,
+                points: pd.points.map((p) => ({ ...p, x: p.x + o.x, y: p.y + o.y })),
               }),
               mode: altHeld ? 'subtract' : 'unite',
               targetIds: candidatePool.map((c) => c.id),
             });
-          } else {
+          } else if (shapeBuilderPreview) {
             setShapeBuilderPreview(null);
           }
-        } else if (underCursor.length === 1 && candidatePool.length >= 2) {
-          const o = underCursor[0];
-          const pd = shapeToPathData(o);
-          setShapeBuilderPreview({
-            d: pathDataToSvgD({
-              ...pd,
-              points: pd.points.map((p) => ({ ...p, x: p.x + o.x, y: p.y + o.y })),
-            }),
-            mode: altHeld ? 'subtract' : 'unite',
-            targetIds: candidatePool.map((c) => c.id),
-          });
+          return;
         } else if (shapeBuilderPreview) {
           setShapeBuilderPreview(null);
         }
-        return;
-      } else if (shapeBuilderPreview) {
-        setShapeBuilderPreview(null);
-      }
 
-      const hoverPrecisionTools: ToolId[] = [
-        'pen',
-        'curvature',
-        'line',
-        'callout',
-        'measure',
-        'rect',
-        'rounded-rect',
-        'ellipse',
-        'polygon',
-        'star',
-        'arc',
-        'spiral',
-        'preset-shape',
-        'direct-select',
-        'corner-radius',
-        'smooth',
-        'knife',
-      ];
-      if (hoverPrecisionTools.includes(activeTool)) {
-        const origin = (activeTool === 'pen' || activeTool === 'curvature') && penPoints.length > 0 ? penPoints[penPoints.length - 1] : null;
-        const hoverRes = snapWorldPoint(world, origin, shiftHeld);
-        setActiveSnap(hoverRes.candidate);
-        setActivePolarRay(hoverRes.polarRay);
-        if (hoverRes.snapped) setCursorWorld(hoverRes.point);
-      } else {
-        if (activeSnap) setActiveSnap(null);
-        if (activePolarRay) setActivePolarRay(null);
+        const hoverPrecisionTools: ToolId[] = [
+          'pen',
+          'curvature',
+          'add-anchor',
+          'delete-anchor',
+          'convert-anchor',
+          'line',
+          'callout',
+          'measure',
+          'rect',
+          'rounded-rect',
+          'ellipse',
+          'polygon',
+          'star',
+          'arc',
+          'spiral',
+          'preset-shape',
+          'vector-grid',
+          'qr-code',
+          'graph',
+          'paintbrush',
+          'blob-brush',
+          'pencil',
+          'direct-select',
+          'group-select',
+          'corner-radius',
+          'smooth',
+          'knife',
+          'eraser',
+          'scissors',
+          'reflect',
+          'text',
+          'vertical-text',
+          'area-type',
+          'symbol',
+          'artboard',
+        ];
+        if (hoverPrecisionTools.includes(activeTool)) {
+          const origin = (activeTool === 'pen' || activeTool === 'curvature') && penPoints.length > 0 ? penPoints[penPoints.length - 1] : null;
+          const hoverRes = snapWorldPoint(world, origin, shiftHeld);
+          setActiveSnap(hoverRes.candidate);
+          setActivePolarRay(hoverRes.polarRay);
+          setSnapRefLines(hoverRes.referenceLines);
+          if (hoverRes.snapped) setCursorWorld(hoverRes.point);
+        } else {
+          setActiveSnap(null);
+          setActivePolarRay(null);
+          setSnapRefLines([]);
+        }
+      });
+      return;
+    }
+
+    if (rect) {
+      setCursorScreen({ x: e.clientX - rect.left, y: e.clientY - rect.top });
+    }
+    setCursorWorld(world);
+
+    if (drag.kind === 'symbol-spray') {
+      const spacing = Math.max(18, (toolOptions.symbolSize || 56) * 1.15);
+      if (Math.hypot(world.x - drag.lastStampWorld.x, world.y - drag.lastStampWorld.y) >= spacing) {
+        const layer = doc.layers.find((l) => l.id === doc.activeLayerId) ?? doc.layers[0];
+        const sym = createSymbolStampObject(
+          toolOptions.symbolPreset,
+          layer.id,
+          world,
+          toolOptions.symbolSize,
+          toolOptions.defaultFill,
+          toolOptions.defaultStroke
+        );
+        if (toolOptions.defaultFillNone) sym.fill = createDefaultFill({ type: 'none' });
+        if (toolOptions.defaultStrokeNone) sym.stroke = createDefaultStroke({ type: 'none', width: 0 });
+        sym.opacity = toolOptions.defaultOpacity ?? 1;
+        onAddObjects([sym], false, 'Spray Symbol');
+        setDrag({
+          kind: 'symbol-spray',
+          lastStampWorld: world,
+          stampedCount: drag.stampedCount + 1,
+        });
+      }
+      return;
+    }
+
+    if (drag.kind === 'reflect-axis') {
+      const dx = world.x - drag.axisStart.x;
+      const dy = world.y - drag.axisStart.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist > 5 / view.zoom || drag.hasDragged) {
+        let endPt = world;
+        if (shiftHeld && dist > 1) {
+          const ang = Math.atan2(dy, dx);
+          const snappedAng = Math.round(ang / (Math.PI / 4)) * (Math.PI / 4);
+          endPt = {
+            x: drag.axisStart.x + Math.cos(snappedAng) * dist,
+            y: drag.axisStart.y + Math.sin(snappedAng) * dist,
+          };
+        }
+        onMutateSilent((draft) => {
+          for (const rootId of drag.rootIds) {
+            const orig = drag.origObjects[rootId];
+            const obj = draft.objects[rootId];
+            if (!orig || !obj || obj.locked) continue;
+            const tr = computeReflectedTransform(orig, drag.axisStart, endPt);
+            obj.x = tr.x;
+            obj.y = tr.y;
+            obj.rotation = tr.rotation;
+            obj.scaleX = tr.scaleX;
+          }
+        });
+        setDrag({ ...drag, axisEnd: endPt, hasDragged: true });
       }
       return;
     }
@@ -1335,8 +2254,13 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     }
 
     if (drag.kind === 'pen-handle') {
-      const dx = world.x - drag.startWorld.x;
-      const dy = world.y - drag.startWorld.y;
+      const handleSnap = snapWorldPoint(world, drag.startWorld, shiftHeld);
+      setActiveSnap(handleSnap.candidate);
+      setActivePolarRay(handleSnap.polarRay);
+      setSnapRefLines(handleSnap.referenceLines);
+      const targetPt = shiftHeld || handleSnap.snapped ? handleSnap.point : world;
+      const dx = targetPt.x - drag.startWorld.x;
+      const dy = targetPt.y - drag.startWorld.y;
       if (Math.hypot(dx, dy) > 3 / view.zoom) {
         setPenPoints((prev) =>
           prev.map((pt, idx) =>
@@ -1354,32 +2278,108 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       return;
     }
 
+    if (drag.kind === 'gradient-draw') {
+      const obj = doc.objects[drag.objId];
+      if (!obj) return;
+      const movedDist = Math.hypot(world.x - drag.startWorld.x, world.y - drag.startWorld.y);
+      if (movedDist > 4 / view.zoom || drag.hasDragged) {
+        const localStart = worldToObjectLocal(obj, drag.startWorld);
+        const localEnd = worldToObjectLocal(obj, world);
+        onMutateSilent((draft) => {
+          const g = draft.gradients[drag.gradientId];
+          if (!g) return;
+          if (g.type === 'radial') {
+            const cx = Math.max(0.02, Math.min(0.98, Number((localStart.x / Math.max(1, obj.width)).toFixed(3))));
+            const cy = Math.max(0.02, Math.min(0.98, Number((localStart.y / Math.max(1, obj.height)).toFixed(3))));
+            const dist = Math.hypot(localEnd.x - localStart.x, localEnd.y - localStart.y);
+            const r = Math.max(0.1, Math.min(1.5, Number((dist / Math.max(1, Math.max(obj.width, obj.height))).toFixed(3))));
+            g.cx = cx;
+            g.cy = cy;
+            g.r = r;
+          } else {
+            const ang = (Math.atan2(localEnd.y - localStart.y, localEnd.x - localStart.x) * 180) / Math.PI;
+            g.angle = Math.round((ang + 360) % 360);
+          }
+        });
+        if (!drag.hasDragged || movedDist > 0) {
+          setDrag({ ...drag, currWorld: world, hasDragged: true });
+        }
+      }
+      return;
+    }
+
+    if (drag.kind === 'artboard-move') {
+      const dx = world.x - drag.startWorld.x;
+      const dy = world.y - drag.startWorld.y;
+      onMutateSilent((draft) => {
+        const ab = draft.artboards.find((a) => a.id === drag.artboardId);
+        if (ab) {
+          ab.x = Math.round(drag.origX + dx);
+          ab.y = Math.round(drag.origY + dy);
+        }
+      });
+      return;
+    }
+
+    if (drag.kind === 'artboard-resize') {
+      const snapped = snapWorldPoint(world, null, shiftHeld);
+      const dx = snapped.point.x - drag.startWorld.x;
+      const dy = snapped.point.y - drag.startWorld.y;
+      const { handle, origBox } = drag;
+      let nx = origBox.x;
+      let ny = origBox.y;
+      let nw = origBox.width;
+      let nh = origBox.height;
+      if (handle.includes('e')) nw = Math.max(100, origBox.width + dx);
+      if (handle.includes('s')) nh = Math.max(100, origBox.height + dy);
+      if (handle.includes('w')) {
+        nw = Math.max(100, origBox.width - dx);
+        nx = origBox.x + (origBox.width - nw);
+      }
+      if (handle.includes('n')) {
+        nh = Math.max(100, origBox.height - dy);
+        ny = origBox.y + (origBox.height - nh);
+      }
+      if (shiftHeld) {
+        const aspect = origBox.width / Math.max(1, origBox.height);
+        nh = Math.max(100, nw / aspect);
+      }
+      onMutateSilent((draft) => {
+        const ab = draft.artboards.find((a) => a.id === drag.artboardId);
+        if (ab) {
+          ab.x = Math.round(nx);
+          ab.y = Math.round(ny);
+          ab.width = Math.round(nw);
+          ab.height = Math.round(nh);
+        }
+      });
+      return;
+    }
+
     if (drag.kind === 'gradient-gizmo') {
       const obj = doc.objects[drag.objId];
       if (!obj) return;
-      const ox = obj.x + (isolatedGroup && obj.parentId === isolatedGroup.id ? isolatedGroup.x : 0);
-      const oy = obj.y + (isolatedGroup && obj.parentId === isolatedGroup.id ? isolatedGroup.y : 0);
+      const centerW = objectLocalToWorld(obj, { x: obj.width / 2, y: obj.height / 2 });
+      const localW = worldToObjectLocal(obj, world);
       onMutateSilent((draft) => {
         const g = draft.gradients[drag.gradientId];
         if (!g) return;
-        const cx = ox + obj.width / 2;
-        const cy = oy + obj.height / 2;
         if (g.type === 'linear') {
           if (drag.handle === 'end') {
-            const ang = (Math.atan2(world.y - cy, world.x - cx) * 180) / Math.PI;
+            const ang = (Math.atan2(world.y - centerW.y, world.x - centerW.x) * 180) / Math.PI;
             g.angle = Math.round((ang + 360) % 360);
           } else if (drag.handle === 'start') {
-            const ang = (Math.atan2(cy - world.y, cx - world.x) * 180) / Math.PI;
+            const ang = (Math.atan2(centerW.y - world.y, centerW.x - world.x) * 180) / Math.PI;
             g.angle = Math.round((ang + 360) % 360);
           }
         } else {
           if (drag.handle === 'center') {
-            g.cx = Math.max(0.05, Math.min(0.95, Number(((world.x - ox) / Math.max(1, obj.width)).toFixed(2))));
-            g.cy = Math.max(0.05, Math.min(0.95, Number(((world.y - oy) / Math.max(1, obj.height)).toFixed(2))));
+            g.cx = Math.max(0.05, Math.min(0.95, Number((localW.x / Math.max(1, obj.width)).toFixed(2))));
+            g.cy = Math.max(0.05, Math.min(0.95, Number((localW.y / Math.max(1, obj.height)).toFixed(2))));
           } else if (drag.handle === 'radius') {
-            const gcx = ox + (g.cx ?? 0.5) * obj.width;
-            const gcy = oy + (g.cy ?? 0.5) * obj.height;
-            const dist = Math.hypot(world.x - gcx, world.y - gcy);
+            const gcx = (g.cx ?? 0.5) * obj.width;
+            const gcy = (g.cy ?? 0.5) * obj.height;
+            const dist = Math.hypot(localW.x - gcx, localW.y - gcy);
             g.r = Math.max(0.1, Math.min(1.5, Number((dist / Math.max(1, Math.max(obj.width, obj.height))).toFixed(2))));
           }
         }
@@ -1390,10 +2390,9 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     if (drag.kind === 'mesh-node') {
       const obj = doc.objects[drag.objId];
       if (!obj) return;
-      const ox = obj.x + (isolatedGroup && obj.parentId === isolatedGroup.id ? isolatedGroup.x : 0);
-      const oy = obj.y + (isolatedGroup && obj.parentId === isolatedGroup.id ? isolatedGroup.y : 0);
-      const rx = Math.max(0, Math.min(1, Number(((world.x - ox) / Math.max(1, obj.width)).toFixed(3))));
-      const ry = Math.max(0, Math.min(1, Number(((world.y - oy) / Math.max(1, obj.height)).toFixed(3))));
+      const localPt = worldToObjectLocal(obj, world);
+      const rx = Math.max(0, Math.min(1, Number((localPt.x / Math.max(1, obj.width)).toFixed(3))));
+      const ry = Math.max(0, Math.min(1, Number((localPt.y / Math.max(1, obj.height)).toFixed(3))));
       onMutateSilent((draft) => {
         const target = draft.objects[drag.objId];
         const node = target?.fill.mesh?.nodes.find((n) => n.id === drag.nodeId);
@@ -1475,16 +2474,20 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       let dy = rawDy;
       let moveSnap: SnapCandidate | null = null;
       let movePolar: PolarGuideRay | null = null;
+      let moveRefLines: SnapReferenceLine[] = [];
 
-      // Priority 1: Polar tracking / high-precision OSNAP points (Endpoint, Vertex, Midpoint, Intersection)
+      // Priority 1: Polar tracking / high-precision OSNAP points (Endpoint, Vertex, Midpoint, Intersection, Center, Perpendicular)
+      const firstObj = firstId ? doc.objects[firstId] : null;
+      const firstParentOff = getParentWorldOffset(firstObj);
       if (firstOrig) {
-        const movedOrigin = { x: isoOrigin.x + firstOrig.x + rawDx, y: isoOrigin.y + firstOrig.y + rawDy };
+        const movedOrigin = { x: firstParentOff.x + firstOrig.x + rawDx, y: firstParentOff.y + firstOrig.y + rawDy };
         const polarRes = snapWorldPoint(world, drag.startWorld, shiftHeld);
-        if (polarRes.polarRay && !polarRes.candidate?.kind.match(/endpoint|vertex|midpoint|intersection|perpendicular/)) {
+        if (polarRes.polarRay && !polarRes.candidate?.kind.match(/endpoint|vertex|midpoint|center|intersection|perpendicular/)) {
           dx = polarRes.point.x - drag.startWorld.x;
           dy = polarRes.point.y - drag.startWorld.y;
           movePolar = polarRes.polarRay;
           moveSnap = polarRes.candidate;
+          moveRefLines = polarRes.referenceLines;
         } else {
           const cornerRes = snapWorldPoint(movedOrigin, null, shiftHeld);
           if (
@@ -1492,20 +2495,23 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
             cornerRes.candidate?.kind !== 'grid' &&
             cornerRes.candidate?.kind !== 'guide'
           ) {
-            dx = cornerRes.point.x - (isoOrigin.x + firstOrig.x);
-            dy = cornerRes.point.y - (isoOrigin.y + firstOrig.y);
+            dx = cornerRes.point.x - (firstParentOff.x + firstOrig.x);
+            dy = cornerRes.point.y - (firstParentOff.y + firstOrig.y);
             moveSnap = cornerRes.candidate;
+            moveRefLines = cornerRes.referenceLines;
           }
         }
       }
 
       // Priority 2: Dynamic Smart Guides (alignment across sibling objects, artboard, equal spacing & interactive guides)
+      // Always evaluate when view.showSmartGuides is on so horizontal/vertical polar tracking never suppresses object alignment.
       let sgLines: AlignmentGuideLine[] = [];
       let sgSpacing: EqualSpacingIndicator[] = [];
+      let sgMatchedIds: string[] = [];
       let sgSnappedX = false;
       let sgSnappedY = false;
 
-      if (view.showSmartGuides && !movePolar) {
+      if (view.showSmartGuides) {
         let minX = Infinity;
         let minY = Infinity;
         let maxX = -Infinity;
@@ -1515,8 +2521,9 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
           const orig = drag.origPositions[id];
           const obj = doc.objects[id];
           if (!orig || !obj) continue;
-          const ox = isoOrigin.x + orig.x + dx;
-          const oy = isoOrigin.y + orig.y + dy;
+          const pOff = getParentWorldOffset(obj);
+          const ox = pOff.x + orig.x + dx;
+          const oy = pOff.y + orig.y + dy;
           minX = Math.min(minX, ox);
           minY = Math.min(minY, oy);
           maxX = Math.max(maxX, ox + obj.width);
@@ -1534,32 +2541,59 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
             isolatedGroup?.id ?? null,
             includeGuides
           );
-          if (Math.abs(sg.snappedX - movingBox.x) > 0.001) {
+          const polarMod = movePolar ? Math.round(((movePolar.angleDeg % 180) + 180) % 180) : -1;
+          const allowSnapX = !shiftHeld || polarMod === 0;
+          const allowSnapY = !shiftHeld || polarMod === 90;
+
+          if (allowSnapX && Math.abs(sg.snappedX - movingBox.x) > 0.001) {
             dx += sg.snappedX - movingBox.x;
             sgSnappedX = true;
+            if (movePolar && polarMod === 90) movePolar = null;
           }
-          if (Math.abs(sg.snappedY - movingBox.y) > 0.001) {
+          if (allowSnapY && Math.abs(sg.snappedY - movingBox.y) > 0.001) {
             dy += sg.snappedY - movingBox.y;
             sgSnappedY = true;
+            if (movePolar && polarMod === 0) movePolar = null;
           }
-          sgLines = sg.guides;
-          sgSpacing = sg.spacing;
+
+          if (shiftHeld) {
+            const finalLeft = minX + (sgSnappedX ? sg.snappedX - movingBox.x : 0);
+            const finalCx = finalLeft + movingBox.width / 2;
+            const finalRight = finalLeft + movingBox.width;
+            const finalTop = minY + (sgSnappedY ? sg.snappedY - movingBox.y : 0);
+            const finalCy = finalTop + movingBox.height / 2;
+            const finalBottom = finalTop + movingBox.height;
+            sgLines = sg.guides.filter((g) =>
+              g.axis === 'x'
+                ? Math.min(Math.abs(g.position - finalLeft), Math.abs(g.position - finalCx), Math.abs(g.position - finalRight)) <= 0.75
+                : Math.min(Math.abs(g.position - finalTop), Math.abs(g.position - finalCy), Math.abs(g.position - finalBottom)) <= 0.75
+            );
+            const allowedIds = new Set<string>();
+            for (const g of sgLines) g.matchedIds?.forEach((mid) => allowedIds.add(mid));
+            sgMatchedIds = Array.from(allowedIds);
+          } else {
+            sgLines = sg.guides;
+            sgSpacing = sg.spacing;
+            sgMatchedIds = sg.matchedObjectIds ?? [];
+          }
         }
       }
 
       // Priority 3: Fallback to interactive Guide / Magnetic Grid snap on axes not snapped by Smart Guides / OSNAP
       if (firstOrig && !moveSnap && !movePolar && (!sgSnappedX || !sgSnappedY)) {
-        const movedOrigin = { x: isoOrigin.x + firstOrig.x + dx, y: isoOrigin.y + firstOrig.y + dy };
+        const movedOrigin = { x: firstParentOff.x + firstOrig.x + dx, y: firstParentOff.y + firstOrig.y + dy };
         const fallbackRes = snapWorldPoint(movedOrigin, null, shiftHeld);
         if (fallbackRes.snapped) {
-          if (!sgSnappedX) dx = fallbackRes.point.x - (isoOrigin.x + firstOrig.x);
-          if (!sgSnappedY) dy = fallbackRes.point.y - (isoOrigin.y + firstOrig.y);
+          if (!sgSnappedX) dx = fallbackRes.point.x - (firstParentOff.x + firstOrig.x);
+          if (!sgSnappedY) dy = fallbackRes.point.y - (firstParentOff.y + firstOrig.y);
           moveSnap = fallbackRes.candidate;
+          moveRefLines = fallbackRes.referenceLines;
         }
       }
 
       setActiveSnap(moveSnap);
       setActivePolarRay(movePolar);
+      setSnapRefLines(moveRefLines);
 
       onMutateSilent((draft) => {
         for (const [id, orig] of Object.entries(drag.origPositions)) {
@@ -1569,7 +2603,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
           obj.y = Math.round((orig.y + dy) * 100) / 100;
         }
       });
-      setSmartGuides({ lines: sgLines, spacing: sgSpacing });
+      setSmartGuides({ lines: sgLines, spacing: sgSpacing, matchedObjectIds: sgMatchedIds });
       return;
     }
 
@@ -1578,6 +2612,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       const snappedCursor = snapWorldPoint(world, null, shiftHeld);
       setActiveSnap(snappedCursor.candidate);
       setActivePolarRay(null);
+      setSnapRefLines(snappedCursor.referenceLines);
       const dx = snappedCursor.point.x - startWorld.x;
       const dy = snappedCursor.point.y - startWorld.y;
 
@@ -1586,21 +2621,28 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       let nw = origBox.width;
       let nh = origBox.height;
 
-      if (handle.includes('e')) nw = Math.max(8, origBox.width + dx);
-      if (handle.includes('s')) nh = Math.max(8, origBox.height + dy);
+      const altHeld = e.altKey || virtualAlt;
+      if (handle.includes('e')) nw = Math.max(8, origBox.width + dx * (altHeld ? 2 : 1));
+      if (handle.includes('s')) nh = Math.max(8, origBox.height + dy * (altHeld ? 2 : 1));
       if (handle.includes('w')) {
-        nw = Math.max(8, origBox.width - dx);
+        nw = Math.max(8, origBox.width - dx * (altHeld ? 2 : 1));
         nx = origBox.x + (origBox.width - nw);
       }
       if (handle.includes('n')) {
-        nh = Math.max(8, origBox.height - dy);
+        nh = Math.max(8, origBox.height - dy * (altHeld ? 2 : 1));
         ny = origBox.y + (origBox.height - nh);
       }
 
       if (shiftHeld) {
         const aspect = origBox.width / Math.max(1, origBox.height);
         nh = nw / aspect;
-      } else if (view.showSmartGuides) {
+      }
+      if (altHeld) {
+        nx = origBox.x + (origBox.width - nw) / 2;
+        ny = origBox.y + (origBox.height - nh) / 2;
+      }
+
+      if (view.showSmartGuides) {
         const sgResize = computeResizeSmartGuides(
           { x: nx, y: ny, width: nw, height: nh },
           {
@@ -1612,17 +2654,23 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
           doc,
           activeArtboard,
           rootIds,
-          7 / Math.max(0.1, view.zoom),
+          (altHeld || shiftHeld ? 2.5 : 7) / Math.max(0.1, view.zoom),
           isolatedGroup?.id ?? null,
           view.showGuides && (view.snapToGuides ?? true)
         );
-        nx = sgResize.snappedBox.x;
-        ny = sgResize.snappedBox.y;
-        nw = sgResize.snappedBox.width;
-        nh = sgResize.snappedBox.height;
-        setSmartGuides({ lines: sgResize.guides, spacing: sgResize.spacing });
+        if (!altHeld && !shiftHeld) {
+          nx = sgResize.snappedBox.x;
+          ny = sgResize.snappedBox.y;
+          nw = sgResize.snappedBox.width;
+          nh = sgResize.snappedBox.height;
+        }
+        setSmartGuides({
+          lines: sgResize.guides,
+          spacing: sgResize.spacing,
+          matchedObjectIds: sgResize.matchedObjectIds ?? [],
+        });
       } else {
-        setSmartGuides({ lines: [], spacing: [] });
+        setSmartGuides({ lines: [], spacing: [], matchedObjectIds: [] });
       }
 
       const sx = nw / Math.max(1, origBox.width);
@@ -1649,14 +2697,11 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         if (!orig || !obj || obj.locked) return;
 
         if (isRoot) {
-          const nxRel = obj.x + (isolatedGroup && obj.parentId === isolatedGroup.id ? isolatedGroup.x : 0);
-          const relX = (isRoot && isolatedGroup && obj.parentId === isolatedGroup.id ? isolatedGroup.x + orig.x : orig.x) - origBox.x;
-          const relY = (isRoot && isolatedGroup && obj.parentId === isolatedGroup.id ? isolatedGroup.y + orig.y : orig.y) - origBox.y;
-          const oxOff = isRoot && isolatedGroup && obj.parentId === isolatedGroup.id ? isolatedGroup.x : 0;
-          const oyOff = isRoot && isolatedGroup && obj.parentId === isolatedGroup.id ? isolatedGroup.y : 0;
-          void nxRel;
-          obj.x = Math.round(nx + relX * sx - oxOff);
-          obj.y = Math.round(ny + relY * sy - oyOff);
+          const pOff = getParentWorldOffset(orig);
+          const relX = pOff.x + orig.x - origBox.x;
+          const relY = pOff.y + orig.y - origBox.y;
+          obj.x = Math.round(nx + relX * sx - pOff.x);
+          obj.y = Math.round(ny + relY * sy - pOff.y);
         } else {
           obj.x = Math.round(orig.x * sx);
           obj.y = Math.round(orig.y * sy);
@@ -1692,16 +2737,66 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       return;
     }
 
+    if (drag.kind === 'shear') {
+      const dx = world.x - drag.startWorld.x;
+      const dy = world.y - drag.startWorld.y;
+      const isHoriz = drag.edge === 'n' || drag.edge === 's';
+      const denom = isHoriz ? Math.max(24, drag.origBox.height) : Math.max(24, drag.origBox.width);
+      const rawSigned = drag.edge === 'n' ? -dx : drag.edge === 's' ? dx : drag.edge === 'w' ? -dy : dy;
+      let deltaDeg = (rawSigned / denom) * 45;
+      if (shiftHeld) {
+        deltaDeg = Math.round(deltaDeg / 5) * 5;
+      }
+      onMutateSilent((draft) => {
+        for (const rootId of drag.rootIds) {
+          const obj = draft.objects[rootId];
+          const orig = drag.origObjects[rootId];
+          if (!obj || !orig || obj.locked) continue;
+          if (isHoriz) {
+            obj.skewX = Math.max(-60, Math.min(60, Math.round(orig.skewX + deltaDeg)));
+          } else {
+            obj.skewY = Math.max(-60, Math.min(60, Math.round(orig.skewY + deltaDeg)));
+          }
+        }
+      });
+      return;
+    }
+
     if (drag.kind === 'rotate') {
-      const angle = (Math.atan2(world.y - drag.center.y, world.x - drag.center.x) * 180) / Math.PI;
-      let delta = angle - drag.startAngle;
+      const handleAngle = (Math.atan2(world.y - drag.center.y, world.x - drag.center.x) * 180) / Math.PI;
+      const rawDelta = handleAngle - drag.startAngle;
+      const ids = Object.keys(drag.origRotations);
+      const primaryOrigRot = ids.length > 0 ? drag.origRotations[ids[0]] : 0;
+      const rawRotation = primaryOrigRot + rawDelta;
+      const snapResult = computeRotationSmartSnap({
+        rawRotation,
+        origRotation: primaryOrigRot,
+        pivot: drag.center,
+        cursorWorld: world,
+        rotatingBox: drag.rotatingBox,
+        doc,
+        activeArtboard,
+        excludeIds: ids,
+        units: doc.units,
+        shiftHeld,
+        enableSmartSnap: view.showSmartGuides,
+        polarEnabled: view.polarEnabled ?? true,
+        polarPreset: view.polarPreset,
+        scopeParentId: isolatedGroupId,
+      });
+      setRotationTelemetry({
+        center: drag.center,
+        startHandleAngleDeg: drag.startAngle,
+        currHandleAngleDeg: drag.startAngle + snapResult.deltaRotation,
+        cursorWorld: world,
+        snapResult,
+      });
       onMutateSilent((draft) => {
         for (const [id, origRot] of Object.entries(drag.origRotations)) {
           const obj = draft.objects[id];
           if (!obj || obj.locked) continue;
-          let rot = origRot + delta;
-          if (shiftHeld) rot = Math.round(rot / 15) * 15;
-          obj.rotation = Math.round(rot);
+          const nextRot = origRot + snapResult.deltaRotation;
+          obj.rotation = Math.abs(nextRot - Math.round(nextRot)) < 0.05 ? Math.round(nextRot) : Number(nextRot.toFixed(1));
         }
       });
       return;
@@ -1716,24 +2811,53 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         const basePd = baseObj?.pathData ? baseObj.pathData : baseObj ? shapeToPathData(baseObj) : null;
         const basePt = basePd?.points[drag.pointIndex];
         if (baseObj && basePd && basePt) {
-          const oxOff = isolatedGroup && baseObj.parentId === isolatedGroup.id ? isolatedGroup.x : 0;
-          const oyOff = isolatedGroup && baseObj.parentId === isolatedGroup.id ? isolatedGroup.y : 0;
-          const origAnchorWorld = { x: baseObj.x + oxOff + basePt.x, y: baseObj.y + oyOff + basePt.y };
+          const origAnchorWorld = objectLocalToWorld(baseObj, basePt);
           const prevIdx = (drag.pointIndex - 1 + basePd.points.length) % basePd.points.length;
           const prevPt = basePd.points.length > 1 ? basePd.points[prevIdx] : null;
-          const polarOrigin = prevPt ? { x: baseObj.x + oxOff + prevPt.x, y: baseObj.y + oyOff + prevPt.y } : origAnchorWorld;
+          const polarOrigin = prevPt ? objectLocalToWorld(baseObj, prevPt) : origAnchorWorld;
           const targetCursorWorld = { x: origAnchorWorld.x + dx, y: origAnchorWorld.y + dy };
           const snappedRes = snapWorldPoint(targetCursorWorld, polarOrigin, shiftHeld);
           setActiveSnap(snappedRes.candidate);
           setActivePolarRay(snappedRes.polarRay);
+          setSnapRefLines(snappedRes.referenceLines);
           if (snappedRes.snapped) {
             dx = snappedRes.point.x - origAnchorWorld.x;
             dy = snappedRes.point.y - origAnchorWorld.y;
+          }
+
+          if (view.showSmartGuides) {
+            const samePathAnchors = basePd.points
+              .filter((_, idx) => idx !== drag.pointIndex)
+              .map((p) => objectLocalToWorld(baseObj, p));
+            const anchorGuides = computeAnchorAlignmentGuides({
+              point: { x: origAnchorWorld.x + dx, y: origAnchorWorld.y + dy },
+              doc,
+              activeArtboard,
+              excludeIds: Object.keys(drag.origObjects),
+              toleranceWorld: 7 / Math.max(0.1, view.zoom),
+              scopeParentId: isolatedGroup?.id ?? null,
+              includeDocGuides: view.showGuides && (view.snapToGuides ?? true),
+              samePathAnchors,
+            });
+            const hardOsnap = Boolean(snappedRes.candidate?.kind.match(/endpoint|vertex|midpoint|center|intersection|perpendicular/));
+            if (!hardOsnap && !shiftHeld) {
+              if (anchorGuides.snappedX) dx = anchorGuides.snappedPoint.x - origAnchorWorld.x;
+              if (anchorGuides.snappedY) dy = anchorGuides.snappedPoint.y - origAnchorWorld.y;
+            }
+            setSmartGuides({
+              lines: anchorGuides.guides,
+              spacing: [],
+              matchedObjectIds: anchorGuides.matchedObjectIds,
+            });
+          } else {
+            setSmartGuides({ lines: [], spacing: [], matchedObjectIds: [] });
           }
         }
       } else {
         setActiveSnap(null);
         setActivePolarRay(null);
+        setSnapRefLines([]);
+        setSmartGuides({ lines: [], spacing: [], matchedObjectIds: [] });
       }
 
       onMutateSilent((draft) => {
@@ -1744,17 +2868,17 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
               ? selectedAnchors
               : [{ objId: drag.objId, pointIndex: drag.pointIndex }];
 
-          // Reset affected objects from origObjects before applying collective delta
           const touchedObjIds = new Set(targets.map((t) => t.objId));
           for (const oid of touchedObjIds) {
             const orig = drag.origObjects[oid];
             const obj = draft.objects[oid];
             if (!orig || !obj) continue;
+            const localDelta = worldDeltaToObjectLocal(orig, dx, dy);
             const pd = orig.pathData ? structuredClone(orig.pathData) : shapeToPathData(orig);
             for (const target of targets) {
               if (target.objId === oid && pd.points[target.pointIndex]) {
-                pd.points[target.pointIndex].x += dx;
-                pd.points[target.pointIndex].y += dy;
+                pd.points[target.pointIndex].x += localDelta.x;
+                pd.points[target.pointIndex].y += localDelta.y;
               }
             }
             obj.type = 'path';
@@ -1769,19 +2893,16 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         const pd = orig.pathData ? structuredClone(orig.pathData) : shapeToPathData(orig);
         const pt = pd.points[drag.pointIndex];
         if (!pt) return;
-        const oxOff = isolatedGroup && orig.parentId === isolatedGroup.id ? isolatedGroup.x : 0;
-        const oyOff = isolatedGroup && orig.parentId === isolatedGroup.id ? isolatedGroup.y : 0;
-        const localX = world.x - (orig.x + oxOff);
-        const localY = world.y - (orig.y + oyOff);
+        const localPt = worldToObjectLocal(orig, world);
         if (drag.part === 'in') {
-          pt.inHandle = { dx: localX - pt.x, dy: localY - pt.y };
+          pt.inHandle = { dx: localPt.x - pt.x, dy: localPt.y - pt.y };
           if (pt.pointType === 'symmetric') {
-            pt.outHandle = { dx: -(localX - pt.x), dy: -(localY - pt.y) };
+            pt.outHandle = { dx: -(localPt.x - pt.x), dy: -(localPt.y - pt.y) };
           }
         } else if (drag.part === 'out') {
-          pt.outHandle = { dx: localX - pt.x, dy: localY - pt.y };
+          pt.outHandle = { dx: localPt.x - pt.x, dy: localPt.y - pt.y };
           if (pt.pointType === 'symmetric') {
-            pt.inHandle = { dx: -(localX - pt.x), dy: -(localY - pt.y) };
+            pt.inHandle = { dx: -(localPt.x - pt.x), dy: -(localPt.y - pt.y) };
           }
         }
         obj.type = 'path';
@@ -1793,8 +2914,26 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     if (drag.kind === 'transform-tool') {
       const dx = world.x - drag.startWorld.x;
       const dy = world.y - drag.startWorld.y;
-      const factor = Math.max(0.15, 1 + dx / 180);
-      const scalePathUniform = (pd: PathData, sx: number, sy: number): PathData => ({
+      const pivot = drag.center ?? {
+        x: (drag.origObjects[drag.rootIds[0]]?.x ?? 0) + (drag.origObjects[drag.rootIds[0]]?.width ?? 0) / 2,
+        y: (drag.origObjects[drag.rootIds[0]]?.y ?? 0) + (drag.origObjects[drag.rootIds[0]]?.height ?? 0) / 2,
+      };
+      const startDist = Math.hypot(drag.startWorld.x - pivot.x, drag.startWorld.y - pivot.y);
+      const currDist = Math.hypot(world.x - pivot.x, world.y - pivot.y);
+      const clampScale = (val: number) => Math.max(0.1, Math.min(8, val));
+      const uniformFactor = clampScale(startDist > 16 / Math.max(0.1, view.zoom) ? currDist / startDist : 1 + (dx - dy) / 180);
+      const sxAxis =
+        !shiftHeld && Math.abs(drag.startWorld.x - pivot.x) > 18 / Math.max(0.1, view.zoom)
+          ? clampScale(Math.abs(world.x - pivot.x) / Math.abs(drag.startWorld.x - pivot.x))
+          : uniformFactor;
+      const syAxis =
+        !shiftHeld && Math.abs(drag.startWorld.y - pivot.y) > 18 / Math.max(0.1, view.zoom)
+          ? clampScale(Math.abs(world.y - pivot.y) / Math.abs(drag.startWorld.y - pivot.y))
+          : uniformFactor;
+      const factorX = shiftHeld ? uniformFactor : sxAxis;
+      const factorY = shiftHeld ? uniformFactor : syAxis;
+
+      const scalePath = (pd: PathData, sx: number, sy: number): PathData => ({
         ...pd,
         points: pd.points.map((p) => ({
           ...p,
@@ -1808,14 +2947,19 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         const orig = drag.origObjects[id];
         const obj = draft.objects[id];
         if (!orig || !obj || obj.locked) return;
-        const nextW = Math.max(8, Math.round(orig.width * factor));
-        const nextH = Math.max(8, Math.round(orig.height * factor));
+        const nextW = Math.max(8, Math.round(orig.width * factorX));
+        const nextH = Math.max(8, Math.round(orig.height * factorY));
         if (isRoot) {
-          obj.x = Math.round(orig.x + (orig.width - nextW) / 2);
-          obj.y = Math.round(orig.y + (orig.height - nextH) / 2);
+          const pOff = getParentWorldOffset(orig);
+          const origCx = pOff.x + orig.x + orig.width / 2;
+          const origCy = pOff.y + orig.y + orig.height / 2;
+          const nextCx = pivot.x + (origCx - pivot.x) * factorX;
+          const nextCy = pivot.y + (origCy - pivot.y) * factorY;
+          obj.x = Math.round(nextCx - nextW / 2 - pOff.x);
+          obj.y = Math.round(nextCy - nextH / 2 - pOff.y);
         } else {
-          obj.x = Math.round(orig.x * factor);
-          obj.y = Math.round(orig.y * factor);
+          obj.x = Math.round(orig.x * factorX);
+          obj.y = Math.round(orig.y * factorY);
         }
         obj.width = nextW;
         obj.height = nextH;
@@ -1825,28 +2969,82 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
           obj.fontSize = Math.max(8, Math.round(orig.fontSize * ((sx + sy) / 2)));
         }
         if (orig.pathData) {
-          obj.pathData = scalePathUniform(orig.pathData, sx, sy);
+          obj.pathData = scalePath(orig.pathData, sx, sy);
         }
         if (orig.compoundPaths?.length) {
-          obj.compoundPaths = orig.compoundPaths.map((cp) => scalePathUniform(cp, sx, sy));
+          obj.compoundPaths = orig.compoundPaths.map((cp) => scalePath(cp, sx, sy));
         }
         if (obj.type === 'group' && obj.childrenIds) {
           obj.childrenIds.forEach((cid) => scaleRecursive(draft, cid, false));
         }
       };
 
+      if (drag.tool === 'rotate') {
+        const rBox = drag.rotatingBox ?? {
+          x: pivot.x - 40,
+          y: pivot.y - 40,
+          width: 80,
+          height: 80,
+        };
+        const currAngle =
+          Math.hypot(world.x - pivot.x, world.y - pivot.y) > 8 && drag.startAngle !== undefined
+            ? (Math.atan2(world.y - pivot.y, world.x - pivot.x) * 180) / Math.PI
+            : (drag.startAngle ?? 0) + dx * 0.5;
+        const baseStartAngle = drag.startAngle ?? 0;
+        const primaryOrig = drag.origObjects[drag.rootIds[0]];
+        const primaryOrigRot = primaryOrig?.rotation || 0;
+        const rawRot = primaryOrigRot + (currAngle - baseStartAngle);
+        const snapResult = computeRotationSmartSnap({
+          rawRotation: rawRot,
+          origRotation: primaryOrigRot,
+          pivot,
+          cursorWorld: world,
+          rotatingBox: rBox,
+          doc,
+          activeArtboard,
+          excludeIds: drag.rootIds,
+          units: doc.units,
+          shiftHeld,
+          enableSmartSnap: view.showSmartGuides,
+          polarEnabled: view.polarEnabled ?? true,
+          polarPreset: view.polarPreset,
+          scopeParentId: isolatedGroupId,
+        });
+        setRotationTelemetry({
+          center: pivot,
+          startHandleAngleDeg: baseStartAngle,
+          currHandleAngleDeg: baseStartAngle + snapResult.deltaRotation,
+          cursorWorld: world,
+          snapResult,
+        });
+        onMutateSilent((draft) => {
+          for (const rootId of drag.rootIds) {
+            const orig = drag.origObjects[rootId];
+            const obj = draft.objects[rootId];
+            if (!orig || !obj || obj.locked) continue;
+            const nextRot = (orig.rotation || 0) + snapResult.deltaRotation;
+            obj.rotation = Math.abs(nextRot - Math.round(nextRot)) < 0.05 ? Math.round(nextRot) : Number(nextRot.toFixed(1));
+          }
+        });
+        return;
+      }
+
       onMutateSilent((draft) => {
         for (const rootId of drag.rootIds) {
           const orig = drag.origObjects[rootId];
           const obj = draft.objects[rootId];
           if (!orig || !obj || obj.locked) continue;
-          if (drag.tool === 'rotate') {
-            obj.rotation = Math.round((orig.rotation || 0) + dx * 0.5);
-          } else if (drag.tool === 'scale') {
+          if (drag.tool === 'scale') {
             scaleRecursive(draft, rootId, true);
           } else if (drag.tool === 'shear') {
-            obj.skewX = Math.max(-45, Math.min(45, Math.round(dx * 0.25)));
-            obj.skewY = Math.max(-45, Math.min(45, Math.round(dy * 0.25)));
+            let dSkewX = dx * 0.25;
+            let dSkewY = dy * 0.25;
+            if (shiftHeld) {
+              dSkewX = Math.round(dSkewX / 5) * 5;
+              dSkewY = Math.round(dSkewY / 5) * 5;
+            }
+            obj.skewX = Math.max(-60, Math.min(60, Math.round((orig.skewX || 0) + dSkewX)));
+            obj.skewY = Math.max(-60, Math.min(60, Math.round((orig.skewY || 0) + dSkewY)));
           }
         }
       });
@@ -1854,26 +3052,29 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     }
 
     if (drag.kind === 'erase') {
-      const hit = hitTestWorld(world);
-      if (hit && !drag.erasedIds.includes(hit.id)) {
-        const treeIds = collectSubtreeIds(hit, doc.objects);
-        const removeSet = new Set(treeIds);
-        const nextErased = [...drag.erasedIds, ...treeIds];
-        onMutateSilent((draft) => {
-          for (const id of removeSet) {
-            delete draft.objects[id];
-          }
-          for (const o of Object.values(draft.objects)) {
-            if (o.childrenIds) {
-              o.childrenIds = o.childrenIds.filter((cid) => !removeSet.has(cid));
+      if (drag.wholeObjectMode) {
+        const hit = hitTestWorld(world);
+        if (hit && !drag.erasedIds.includes(hit.id)) {
+          const treeIds = collectSubtreeIds(hit, doc.objects);
+          const removeSet = new Set(treeIds);
+          const nextErased = [...drag.erasedIds, ...treeIds];
+          onMutateSilent((draft) => {
+            for (const id of removeSet) delete draft.objects[id];
+            for (const o of Object.values(draft.objects)) {
+              if (o.childrenIds) o.childrenIds = o.childrenIds.filter((cid) => !removeSet.has(cid));
             }
-          }
-          for (const l of draft.layers) {
-            l.objectIds = l.objectIds.filter((oid) => !removeSet.has(oid));
-          }
-        });
-        setSelectedIds((prev) => prev.filter((id) => !removeSet.has(id)));
-        setDrag({ kind: 'erase', erasedIds: nextErased });
+            for (const l of draft.layers) {
+              l.objectIds = l.objectIds.filter((oid) => !removeSet.has(oid));
+            }
+          });
+          setSelectedIds((prev) => prev.filter((id) => !removeSet.has(id)));
+          setDrag({ ...drag, erasedIds: nextErased });
+        }
+      } else {
+        const last = drag.points[drag.points.length - 1];
+        if (!last || Math.hypot(world.x - last.x, world.y - last.y) >= Math.max(2, 3 / view.zoom)) {
+          setDrag({ ...drag, points: [...drag.points, world] });
+        }
       }
       return;
     }
@@ -1910,6 +3111,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       const res = snapWorldPoint(world, drag.startWorld, shiftHeld);
       setActiveSnap(res.candidate);
       setActivePolarRay(res.polarRay);
+      setSnapRefLines(res.referenceLines);
       setDrag({ ...drag, currWorld: res.point });
       return;
     }
@@ -1947,8 +3149,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         drag.kind === 'draw-shape' &&
         view.showSmartGuides &&
         drag.tool !== 'line' &&
-        drag.tool !== 'callout' &&
-        !shiftHeld
+        drag.tool !== 'callout'
       ) {
         const boxX = Math.min(drag.startWorld.x, res.point.x);
         const boxY = Math.min(drag.startWorld.y, res.point.y);
@@ -1967,20 +3168,27 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
           doc,
           activeArtboard,
           [],
-          7 / Math.max(0.1, view.zoom),
+          (shiftHeld ? 2.5 : 7) / Math.max(0.1, view.zoom),
           isolatedGroup?.id ?? null,
           view.showGuides && (view.snapToGuides ?? true)
         );
-        if (sgDraw.snapped) {
+        if (!shiftHeld && sgDraw.snapped) {
           nextCurr = {
             x: draggingRight ? sgDraw.snappedBox.x + sgDraw.snappedBox.width : sgDraw.snappedBox.x,
             y: draggingBottom ? sgDraw.snappedBox.y + sgDraw.snappedBox.height : sgDraw.snappedBox.y,
           };
         }
-        setSmartGuides({ lines: sgDraw.guides, spacing: sgDraw.spacing });
+        setSmartGuides({
+          lines: sgDraw.guides,
+          spacing: sgDraw.spacing,
+          matchedObjectIds: sgDraw.matchedObjectIds ?? [],
+        });
+      } else {
+        setSmartGuides({ lines: [], spacing: [], matchedObjectIds: [] });
       }
       setActiveSnap(res.candidate);
       setActivePolarRay(res.polarRay);
+      setSnapRefLines(res.referenceLines);
       setDrag({ ...drag, currWorld: nextCurr });
       return;
     }
@@ -1991,11 +3199,35 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     }
 
     if (drag.kind === 'lasso' || drag.kind === 'freehand') {
+      if (drag.kind === 'freehand') {
+        const freeOrigin = drag.points[0] ?? null;
+        const freeSnap = snapWorldPoint(world, freeOrigin, shiftHeld);
+        setActiveSnap(freeSnap.candidate);
+        setActivePolarRay(freeSnap.polarRay);
+        setSnapRefLines(freeSnap.referenceLines);
+        const isHardPointSnap =
+          freeSnap.snapped &&
+          freeSnap.candidate &&
+          (freeSnap.candidate.kind === 'endpoint' ||
+            freeSnap.candidate.kind === 'vertex' ||
+            freeSnap.candidate.kind === 'midpoint' ||
+            freeSnap.candidate.kind === 'center' ||
+            freeSnap.candidate.kind === 'intersection' ||
+            freeSnap.candidate.kind === 'perpendicular' ||
+            freeSnap.candidate.kind === 'guide' ||
+            freeSnap.candidate.kind === 'nearest' ||
+            (view.snapToGrid && freeSnap.candidate.kind === 'grid' && Math.hypot(freeSnap.point.x - world.x, freeSnap.point.y - world.y) <= 9 / Math.max(0.1, view.zoom)));
+        const nextPt = shiftHeld || isHardPointSnap ? freeSnap.point : world;
+        if (freeSnap.snapped) setCursorWorld(nextPt);
+        const last = drag.points[drag.points.length - 1];
+        if (!last || Math.hypot(nextPt.x - last.x, nextPt.y - last.y) > 4 / view.zoom) {
+          if (e.pressure > 0) strokePressuresRef.current.push(e.pressure);
+          setDrag({ ...drag, points: [...drag.points, nextPt] });
+        }
+        return;
+      }
       const last = drag.points[drag.points.length - 1];
       if (!last || Math.hypot(world.x - last.x, world.y - last.y) > 4 / view.zoom) {
-        if (drag.kind === 'freehand' && e.pressure > 0) {
-          strokePressuresRef.current.push(e.pressure);
-        }
         setDrag({ ...drag, points: [...drag.points, world] });
       }
     }
@@ -2015,9 +3247,11 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       pinchStartRef.current = null;
     }
 
-    setSmartGuides({ lines: [], spacing: [] });
+    setSmartGuides({ lines: [], spacing: [], matchedObjectIds: [] });
+    setRotationTelemetry(null);
     setActiveSnap(null);
     setActivePolarRay(null);
+    setSnapRefLines([]);
 
     if (drag.kind === 'guide-drag') {
       const origin = drag.orientation === 'horizontal' ? activeArtboard.y : activeArtboard.x;
@@ -2071,6 +3305,56 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       return;
     }
 
+    if (drag.kind === 'symbol-spray') {
+      onSetStatus(`Stamped ${drag.stampedCount} symbol(s)`);
+      setDrag({ kind: 'none' });
+      return;
+    }
+
+    if (drag.kind === 'reflect-axis') {
+      const altHeld = e.altKey || virtualAlt;
+      if (!drag.hasDragged) {
+        onCommitDoc((draft) => {
+          for (const tid of drag.rootIds) {
+            const obj = draft.objects[tid];
+            if (obj && !obj.locked) {
+              if (altHeld) obj.scaleY = (obj.scaleY || 1) * -1;
+              else obj.scaleX = (obj.scaleX || 1) * -1;
+            }
+          }
+        }, altHeld ? 'Reflect Vertical' : 'Reflect Horizontal');
+        onSetStatus(altHeld ? 'Reflected vertically' : 'Reflected horizontally');
+      } else if (drag.duplicate) {
+        onCommitDoc((draft) => {
+          const newIds: string[] = [];
+          for (const rootId of drag.rootIds) {
+            const orig = drag.origObjects[rootId];
+            const current = draft.objects[rootId];
+            if (!orig || !current) continue;
+            const copy = structuredClone(current);
+            copy.id = nextId('obj');
+            copy.name = `${orig.name} Mirror`;
+            draft.objects[copy.id] = copy;
+            const layer = draft.layers.find((l) => l.id === copy.layerId) ?? draft.layers[0];
+            layer.objectIds.push(copy.id);
+            if (copy.parentId && draft.objects[copy.parentId]?.childrenIds) {
+              draft.objects[copy.parentId].childrenIds!.push(copy.id);
+            }
+            newIds.push(copy.id);
+            // Restore original object back to pre-drag transform
+            draft.objects[rootId] = structuredClone(orig);
+          }
+          setSelectedIds(newIds);
+        }, 'Reflect & Duplicate');
+        onSetStatus('Created mirrored duplicate');
+      } else {
+        onPushSnapshot('Reflect Across Axis');
+        onSetStatus('Reflected selection across custom axis');
+      }
+      setDrag({ kind: 'none' });
+      return;
+    }
+
     if (drag.kind === 'anchor-smooth') {
       if (drag.hasDragged) {
         onCommitDoc((draft) => {
@@ -2085,6 +3369,9 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
           obj.pathData = norm.normalized;
         }, 'Smooth Anchor Handles');
         onSetStatus('Updated smooth Bezier handle');
+      } else if (activeTool === 'convert-anchor') {
+        onModifyAnchor('convert', drag.objId, drag.pointIndex);
+        onSetStatus('Toggled anchor corner / smooth type');
       } else if (onSmoothAnchorPoint) {
         onSmoothAnchorPoint(drag.objId, [drag.pointIndex], toolOptions.smoothTension);
       } else {
@@ -2128,10 +3415,24 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       onPushSnapshot('Move Objects');
     } else if (drag.kind === 'resize') {
       onPushSnapshot('Resize Objects');
+    } else if (drag.kind === 'shear') {
+      onPushSnapshot('Shear Objects');
     } else if (drag.kind === 'rotate') {
       onPushSnapshot('Rotate Objects');
     } else if (drag.kind === 'transform-tool') {
       onPushSnapshot(`Transform (${drag.tool})`);
+    } else if (drag.kind === 'gradient-draw') {
+      onPushSnapshot('Apply / Edit Gradient');
+      setDrag({ kind: 'none' });
+      return;
+    } else if (drag.kind === 'artboard-move') {
+      onPushSnapshot('Move Artboard');
+      setDrag({ kind: 'none' });
+      return;
+    } else if (drag.kind === 'artboard-resize') {
+      onPushSnapshot('Resize Artboard');
+      setDrag({ kind: 'none' });
+      return;
     } else if (drag.kind === 'gradient-gizmo') {
       onPushSnapshot('Adjust Gradient Gizmo');
     } else if (drag.kind === 'mesh-node') {
@@ -2168,12 +3469,9 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         const picked: Array<{ objId: string; pointIndex: number }> = [];
         for (const obj of selectedObjects) {
           const pd = obj.pathData ?? shapeToPathData(obj);
-          const ox = obj.x + (isolatedGroup && obj.parentId === isolatedGroup.id ? isolatedGroup.x : 0);
-          const oy = obj.y + (isolatedGroup && obj.parentId === isolatedGroup.id ? isolatedGroup.y : 0);
           pd.points.forEach((pt, idx) => {
-            const wx = ox + pt.x;
-            const wy = oy + pt.y;
-            if (wx >= minX && wx <= maxX && wy >= minY && wy <= maxY) {
+            const wPt = objectLocalToWorld(obj, pt);
+            if (wPt.x >= minX && wPt.x <= maxX && wPt.y >= minY && wPt.y <= maxY) {
               picked.push({ objId: obj.id, pointIndex: idx });
             }
           });
@@ -2195,40 +3493,33 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
           .map((entry) => doc.objects[entry.id])
           .filter((o): o is VectorObject => {
             if (!o || !o.visible || o.locked) return false;
-            const wx = o.x + (isolatedGroup && o.parentId === isolatedGroup.id ? isolatedGroup.x : 0);
-            const wy = o.y + (isolatedGroup && o.parentId === isolatedGroup.id ? isolatedGroup.y : 0);
+            const pOff = getParentWorldOffset(o);
+            const wx = pOff.x + o.x;
+            const wy = pOff.y + o.y;
             return wx + o.width >= minX && wx <= maxX && wy + o.height >= minY && wy <= maxY;
           })
           .map((o) => o.id);
         setSelectedIds(hits);
       }
     } else if (drag.kind === 'lasso' && drag.points.length >= 3) {
-      const minX = Math.min(...drag.points.map((p) => p.x));
-      const maxX = Math.max(...drag.points.map((p) => p.x));
-      const minY = Math.min(...drag.points.map((p) => p.y));
-      const maxY = Math.max(...drag.points.map((p) => p.y));
-      const hits = Object.values(doc.objects)
-        .filter(
-          (o) =>
-            o.visible &&
-            !o.locked &&
-            !o.parentId &&
-            o.x + o.width / 2 >= minX &&
-            o.x + o.width / 2 <= maxX &&
-            o.y + o.height / 2 >= minY &&
-            o.y + o.height / 2 <= maxY
-        )
-        .map((o) => o.id);
+      const hits = findObjectsInsideLasso(doc, drag.points, isolatedGroup);
       setSelectedIds(hits);
+      onSetStatus(`Lasso selected ${hits.length} object(s)`);
     } else if (drag.kind === 'draw-shape') {
       let x = Math.min(drag.startWorld.x, drag.currWorld.x);
       let y = Math.min(drag.startWorld.y, drag.currWorld.y);
       let w = Math.abs(drag.currWorld.x - drag.startWorld.x);
       let h = Math.abs(drag.currWorld.y - drag.startWorld.y);
 
+      if (drag.tool === 'qr-code' && w < 18 && h < 18) {
+        onRequestOpenQrModal?.(Math.round(drag.startWorld.x), Math.round(drag.startWorld.y));
+        setDrag({ kind: 'none' });
+        return;
+      }
+
       if (w < 6 && h < 6) {
-        w = 140;
-        h = drag.tool === 'line' ? 2 : 140;
+        w = drag.tool === 'artboard' ? 1080 : drag.tool === 'area-type' ? 280 : drag.tool === 'vector-grid' ? 320 : 140;
+        h = drag.tool === 'line' ? 2 : drag.tool === 'artboard' ? 1080 : drag.tool === 'area-type' ? 140 : drag.tool === 'vector-grid' ? 320 : 140;
       }
       if (shiftHeld && drag.tool !== 'line') {
         const side = Math.max(w, h);
@@ -2254,45 +3545,87 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         return;
       }
 
+      if (drag.tool === 'area-type') {
+        const layer = doc.layers.find((l) => l.id === doc.activeLayerId) ?? doc.layers[0];
+        const areaTextObj = createVectorObject('text', layer.id, {
+          name: 'Area Text Frame',
+          x: Math.round(x),
+          y: Math.round(y),
+          width: Math.max(120, Math.round(w)),
+          height: Math.max(60, Math.round(h)),
+          text: 'Area typography wraps automatically inside this vector frame.',
+          fontFamily: 'Plus Jakarta Sans',
+          fontSize: 22,
+          fontWeight: 500,
+          textBoxMode: 'area',
+          fill: createDefaultFill({ color: '#0F172A' }),
+        });
+        onAddObjects([areaTextObj], true, 'Create Area Text');
+        setEditingTextId(areaTextObj.id);
+        setActiveTool('select');
+        setDrag({ kind: 'none' });
+        return;
+      }
+
       const layer = doc.layers.find((l) => l.id === doc.activeLayerId) ?? doc.layers[0];
       const defaultOpacity = toolOptions.defaultOpacity ?? 1;
       const defaultDashArray = toolOptions.defaultDashArray ?? [];
       const defaultLineCap = toolOptions.defaultLineCap ?? 'round';
 
-      if (drag.tool === 'graph') {
-        const grpId = nextId('grp');
-        const gx = Math.round(x);
-        const gy = Math.round(y);
-        const gw = Math.max(60, Math.round(w));
-        const gh = Math.max(40, Math.round(h));
-        const bars: VectorObject[] = [0.42, 0.72, 0.56, 0.94].map((ratio, idx) =>
-          createVectorObject('rect', layer.id, {
-            name: `Chart Bar ${idx + 1}`,
-            parentId: grpId,
-            x: Math.round(idx * (gw / 4) + 6),
-            y: Math.round(gh * (1 - ratio)),
-            width: Math.max(12, Math.round(gw / 4 - 12)),
-            height: Math.max(12, Math.round(gh * ratio)),
-            rx: 4,
-            ry: 4,
-            opacity: defaultOpacity,
-            fill: createDefaultFill({ color: ['#94A3B8', '#38BDF8', '#2563EB', '#4F46E5'][idx] }),
-            stroke: createDefaultStroke({ type: 'none', width: 0 }),
-          })
-        );
-        const chartGroup = createVectorObject('group', layer.id, {
-          id: grpId,
-          name: 'Bar Chart',
-          x: gx,
-          y: gy,
-          width: gw,
-          height: gh,
+      if (drag.tool === 'qr-code') {
+        try {
+          const qrSide = Math.max(80, Math.round(Math.max(w, h)));
+          const res = generateVectorQrObjects({
+            text: toolOptions.qrText,
+            errorCorrectionLevel: toolOptions.qrEcc,
+            moduleStyle: toolOptions.qrStyle,
+            marginModules: toolOptions.qrMargin,
+            fgColor: toolOptions.qrFgColor,
+            bgColor: toolOptions.qrBgColor,
+            transparentBg: toolOptions.qrTransparentBg,
+            x: Math.round(x),
+            y: Math.round(y),
+            size: qrSide,
+            layerId: layer.id,
+          });
+          onAddObjects(res.objects, true, `Insert Vector QR (${res.moduleCount}×${res.moduleCount})`);
+          onSetStatus(`Placed ${res.moduleCount}×${res.moduleCount} vector QR code (${qrSide}×${qrSide}px)`);
+        } catch (err) {
+          onSetStatus(err instanceof Error ? err.message : 'Unable to generate QR code');
+        }
+      } else if (drag.tool === 'vector-grid') {
+        const gridRes = generateVectorGridObjects({
+          x: Math.round(x),
+          y: Math.round(y),
+          width: Math.max(32, Math.round(w)),
+          height: Math.max(32, Math.round(h)),
+          pattern: toolOptions.vectorGridPattern,
+          cols: toolOptions.vectorGridCols,
+          rows: toolOptions.vectorGridRows,
+          strokeColor: toolOptions.defaultStroke,
+          strokeWidth: Math.max(1, toolOptions.strokeWidth || 1.5),
+          dotRadius: toolOptions.vectorGridDotRadius,
+          fillColor: toolOptions.defaultFillNone ? toolOptions.defaultStroke : toolOptions.defaultFill,
+          includeBorder: toolOptions.vectorGridIncludeBorder,
           opacity: defaultOpacity,
-          fill: createDefaultFill({ type: 'none' }),
-          stroke: createDefaultStroke({ type: 'none', width: 0 }),
-          childrenIds: bars.map((b) => b.id),
+          layerId: layer.id,
         });
-        onAddObjects([chartGroup, ...bars], true, 'Insert Bar Chart');
+        onAddObjects(gridRes.objects, true, `Create ${gridRes.rootGroup.name}`);
+        onSetStatus(`Created ${gridRes.rootGroup.name} (${gridRes.elementCount} vector elements)`);
+      } else if (drag.tool === 'graph') {
+        const parsedValues = (toolOptions.graphValues || '42, 72, 56, 94')
+          .split(/[\s,;]+/)
+          .map((s) => Number(s))
+          .filter((n) => Number.isFinite(n) && n > 0);
+        const chartObjects = createGraphChartObjects(
+          toolOptions.graphType,
+          parsedValues.length >= 2 ? parsedValues : [42, 72, 56, 94],
+          layer.id,
+          { x: Math.round(x), y: Math.round(y), width: Math.max(80, Math.round(w)), height: Math.max(60, Math.round(h)) },
+          defaultOpacity
+        );
+        onAddObjects(chartObjects, true, `Insert ${toolOptions.graphType.toUpperCase()} Chart`);
+        onSetStatus(`Inserted ${toolOptions.graphType} chart`);
       } else if (drag.tool === 'line' || drag.tool === 'callout') {
         const norm = normalizePathToOrigin({
           closed: false,
@@ -2451,57 +3784,168 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         }
       }
     } else if (drag.kind === 'freehand' && drag.points.length >= 2) {
-      const rawPts: AnchorPoint[] = drag.points.map((p) => ({
+      const upWorld = clientToWorld(e.clientX, e.clientY);
+      const endSnap = snapWorldPoint(upWorld, drag.points[0] ?? null, shiftHeld);
+      const finalPoints =
+        endSnap.snapped && endSnap.candidate && endSnap.candidate.kind !== 'grid'
+          ? [...drag.points.slice(0, -1), endSnap.point]
+          : drag.points;
+      const rawPts: AnchorPoint[] = finalPoints.map((p) => ({
         id: nextId(),
         x: p.x,
         y: p.y,
         pointType: 'smooth',
       }));
       const smoothed = smoothPathPoints(rawPts, 2);
-      const norm = normalizePathToOrigin({ closed: drag.tool === 'blob-brush', points: smoothed });
       const layer = doc.layers.find((l) => l.id === doc.activeLayerId) ?? doc.layers[0];
       const baseW =
-        drag.tool === 'paintbrush'
-          ? Math.max(2, toolOptions.brushSize || 8)
+        drag.tool === 'paintbrush' || drag.tool === 'blob-brush'
+          ? Math.max(2, toolOptions.brushSize || 10)
           : Math.max(1, toolOptions.strokeWidth || 2);
       const pressures = strokePressuresRef.current;
       const hasPressure = e.pointerType === 'pen' && pressures.length >= 3;
+      const fallbackTaper =
+        !hasPressure && drag.tool === 'paintbrush' && toolOptions.brushTaper === 'taper-both'
+          ? [
+              { t: 0, scale: 0.25 },
+              { t: 0.25, scale: 0.9 },
+              { t: 0.5, scale: 1.15 },
+              { t: 0.75, scale: 0.9 },
+              { t: 1, scale: 0.25 },
+            ]
+          : !hasPressure && drag.tool === 'paintbrush' && toolOptions.brushTaper === 'calligraphic'
+            ? [
+                { t: 0, scale: 0.45 },
+                { t: 0.25, scale: 1.25 },
+                { t: 0.5, scale: 0.65 },
+                { t: 0.75, scale: 1.25 },
+                { t: 1, scale: 0.45 },
+              ]
+            : undefined;
       const widthProfile =
         hasPressure
           ? [0, 0.25, 0.5, 0.75, 1].map((t) => {
               const idx = Math.min(pressures.length - 1, Math.round(t * (pressures.length - 1)));
               return { t, scale: Number((0.45 + pressures[idx] * 1.15).toFixed(2)) };
             })
-          : undefined;
-      const pathObj = createVectorObject('path', layer.id, {
-        name: drag.tool === 'pencil' ? 'Pencil Sketch' : drag.tool === 'blob-brush' ? 'Blob Brush' : 'Brush Stroke',
-        x: norm.offsetX,
-        y: norm.offsetY,
-        width: norm.width,
-        height: norm.height,
-        pathData: norm.normalized,
-        opacity: toolOptions.defaultOpacity ?? 1,
-        fill:
-          drag.tool === 'blob-brush'
-            ? createDefaultFill({ color: toolOptions.defaultFillNone ? toolOptions.defaultStroke : toolOptions.defaultFill })
-            : createDefaultFill({ type: 'none' }),
-        stroke:
-          drag.tool === 'blob-brush'
-            ? createDefaultStroke({ type: 'none', width: 0 })
-            : createDefaultStroke({
-                color: toolOptions.defaultStroke,
-                width: baseW,
-                dashArray: toolOptions.defaultDashArray ?? [],
-                lineCap: toolOptions.defaultLineCap ?? 'round',
-                lineJoin: 'round',
-                widthProfile,
-              }),
-      });
-      onAddObjects([pathObj], true, `Draw ${pathObj.name}`);
+          : fallbackTaper;
+
+      if (drag.tool === 'blob-brush') {
+        const blobFillColor = toolOptions.defaultFillNone ? toolOptions.defaultStroke : toolOptions.defaultFill;
+        const expanded = buildVariableWidthOutlinePathData(
+          { closed: false, points: smoothed },
+          Math.max(4, baseW),
+          widthProfile ?? [{ t: 0, scale: 1 }, { t: 1, scale: 1 }]
+        );
+        if (!expanded || expanded.points.length < 3) return;
+        const expandedNorm = normalizePathToOrigin(expanded);
+        const blobObj = createVectorObject('path', layer.id, {
+          name: 'Blob Brush',
+          x: expandedNorm.offsetX,
+          y: expandedNorm.offsetY,
+          width: expandedNorm.width,
+          height: expandedNorm.height,
+          pathData: expandedNorm.normalized,
+          opacity: toolOptions.defaultOpacity ?? 1,
+          fill: createDefaultFill({ color: blobFillColor }),
+          stroke: createDefaultStroke({ type: 'none', width: 0 }),
+        });
+
+        // Auto-unite with overlapping sibling paths sharing matching fill color
+        const overlapping = Object.values(doc.objects).filter(
+          (o) =>
+            o.visible &&
+            !o.locked &&
+            !o.parentId &&
+            (o.type === 'path' || o.type === 'rect' || o.type === 'ellipse' || o.type === 'polygon' || o.type === 'star') &&
+            o.fill.type === 'solid' &&
+            o.fill.color.toLowerCase() === blobFillColor.toLowerCase() &&
+            o.x < blobObj.x + blobObj.width &&
+            o.x + o.width > blobObj.x &&
+            o.y < blobObj.y + blobObj.height &&
+            o.y + o.height > blobObj.y
+        );
+
+        if (overlapping.length > 0) {
+          const united = runPathfinderOperation([...overlapping, blobObj], 'unite');
+          if (united.length > 0) {
+            const merged = createVectorObject('path', layer.id, {
+              name: 'Blob Brush',
+              x: united[0].x,
+              y: united[0].y,
+              width: united[0].width,
+              height: united[0].height,
+              pathData: united[0].pathData,
+              opacity: toolOptions.defaultOpacity ?? 1,
+              fill: createDefaultFill({ color: blobFillColor }),
+              stroke: createDefaultStroke({ type: 'none', width: 0 }),
+            });
+            const removeSet = new Set(overlapping.map((o) => o.id));
+            onCommitDoc((draft) => {
+              for (const rid of removeSet) delete draft.objects[rid];
+              for (const l of draft.layers) {
+                l.objectIds = l.objectIds.filter((oid) => !removeSet.has(oid));
+              }
+              draft.objects[merged.id] = merged;
+              const targetLayer = draft.layers.find((l) => l.id === layer.id) ?? draft.layers[0];
+              targetLayer.objectIds.push(merged.id);
+            }, 'Blob Brush Unite');
+            setSelectedIds([merged.id]);
+            onSetStatus('Blob Brush auto-united matching fill paths');
+            setDrag({ kind: 'none' });
+            return;
+          }
+        }
+
+        onAddObjects([blobObj], true, 'Draw Blob Brush');
+      } else {
+        const norm = normalizePathToOrigin({ closed: false, points: smoothed });
+        const pathObj = createVectorObject('path', layer.id, {
+          name: drag.tool === 'pencil' ? 'Pencil Sketch' : 'Brush Stroke',
+          x: norm.offsetX,
+          y: norm.offsetY,
+          width: norm.width,
+          height: norm.height,
+          pathData: norm.normalized,
+          opacity: toolOptions.defaultOpacity ?? 1,
+          fill: createDefaultFill({ type: 'none' }),
+          stroke: createDefaultStroke({
+            color: toolOptions.defaultStroke,
+            width: baseW,
+            dashArray: toolOptions.defaultDashArray ?? [],
+            lineCap: toolOptions.defaultLineCap ?? 'round',
+            lineJoin: 'round',
+            widthProfile,
+          }),
+        });
+        onAddObjects([pathObj], true, `Draw ${pathObj.name}`);
+      }
     } else if (drag.kind === 'erase') {
-      if (drag.erasedIds.length > 0) {
-        onPushSnapshot(`Erase ${drag.erasedIds.length} Object(s)`);
-        onSetStatus(`Erased ${drag.erasedIds.length} object(s)`);
+      if (drag.wholeObjectMode) {
+        if (drag.erasedIds.length > 0) {
+          onPushSnapshot(`Erase ${drag.erasedIds.length} Object(s)`);
+          onSetStatus(`Erased ${drag.erasedIds.length} object(s)`);
+        }
+      } else if (drag.points.length > 0) {
+        let resultSummary: { changedCount: number; deletedIds: string[]; addedIds: string[] } = {
+          changedCount: 0,
+          deletedIds: [],
+          addedIds: [],
+        };
+        onCommitDoc((draft) => {
+          resultSummary = applyEraserStrokeToDoc(draft, drag.points, drag.radius, isolatedGroupId);
+        }, 'Vector Brush Erase');
+        if (resultSummary.changedCount > 0) {
+          if (resultSummary.deletedIds.length > 0) {
+            const delSet = new Set(resultSummary.deletedIds);
+            setSelectedIds((prev) => prev.filter((id) => !delSet.has(id)));
+          }
+          onSetStatus(
+            `Erased geometry across ${resultSummary.changedCount} object(s)${
+              resultSummary.addedIds.length > 0 ? ` (split into +${resultSummary.addedIds.length} piece(s))` : ''
+            }`
+          );
+        }
       }
     } else if (drag.kind === 'knife') {
       const mid: Point2D = {
@@ -2510,222 +3954,36 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       };
       const target = selectedObjects[0] ?? hitTestWorld(mid) ?? hitTestWorld(drag.startWorld) ?? hitTestWorld(drag.currWorld);
       if (target && target.type !== 'group' && target.type !== 'image' && target.type !== 'text') {
-        const pd = target.pathData ?? shapeToPathData(target);
-        const local = worldToObjectLocal(target, mid);
-        const match = findClosestSegmentOnPath(pd, local);
-        onModifyAnchor('split', target.id, match.segmentIndex, match.t);
-        onSetStatus(`Knife cut "${target.name}"`);
+        const sliced = sliceObjectAlongWorldLine(target, drag.startWorld, drag.currWorld);
+        if (sliced) {
+          const [pieceA, pieceB] = sliced;
+          onCommitDoc((draft) => {
+            delete draft.objects[target.id];
+            draft.objects[pieceA.id] = pieceA;
+            draft.objects[pieceB.id] = pieceB;
+            for (const l of draft.layers) {
+              const idx = l.objectIds.indexOf(target.id);
+              if (idx >= 0) l.objectIds.splice(idx, 1, pieceA.id, pieceB.id);
+            }
+            if (target.parentId && draft.objects[target.parentId]?.childrenIds) {
+              const ch = draft.objects[target.parentId].childrenIds!;
+              const cIdx = ch.indexOf(target.id);
+              if (cIdx >= 0) ch.splice(cIdx, 1, pieceA.id, pieceB.id);
+            }
+          }, `Knife Slice "${target.name}"`);
+          setSelectedIds([pieceA.id, pieceB.id]);
+          onSetStatus(`Sliced "${target.name}" into 2 closed pieces`);
+        } else {
+          const pd = target.pathData ?? shapeToPathData(target);
+          const local = worldToObjectLocal(target, mid);
+          const match = findClosestSegmentOnPath(pd, local);
+          onModifyAnchor('split', target.id, match.segmentIndex, match.t);
+          onSetStatus(`Knife cut "${target.name}"`);
+        }
       }
     }
 
     setDrag({ kind: 'none' });
-  };
-
-  // Render individual vector object inside SVG artboard stage
-  const renderVectorObject = (obj: VectorObject, insideIsolatedTree = false) => {
-    if (!obj.visible) return null;
-    if (!insideIsolatedTree && !obj.parentId && visibleCulledSet && !visibleCulledSet.has(obj.id)) {
-      return null;
-    }
-
-    const cx = obj.width / 2;
-    const cy = obj.height / 2;
-    const transformParts = [`translate(${obj.x}, ${obj.y})`];
-    if (obj.rotation) transformParts.push(`rotate(${obj.rotation}, ${cx}, ${cy})`);
-    if (obj.scaleX !== 1 || obj.scaleY !== 1) {
-      transformParts.push(`translate(${cx}, ${cy}) scale(${obj.scaleX}, ${obj.scaleY}) translate(${-cx}, ${-cy})`);
-    }
-    if (obj.skewX) transformParts.push(`skewX(${obj.skewX})`);
-    if (obj.skewY) transformParts.push(`skewY(${obj.skewY})`);
-
-    const fillVal =
-      obj.fill.type === 'none'
-        ? 'none'
-        : obj.fill.type === 'mesh' && obj.fill.mesh?.nodes.length
-          ? `url(#mesh_pat_${obj.id})`
-          : obj.fill.type === 'gradient' && obj.fill.gradientId && doc.gradients[obj.fill.gradientId]
-            ? `url(#${obj.fill.gradientId})`
-            : obj.fill.color;
-
-    const strokeVal =
-      obj.stroke.type === 'none' || obj.stroke.width <= 0
-        ? 'none'
-        : obj.stroke.type === 'gradient' && obj.stroke.gradientId && doc.gradients[obj.stroke.gradientId]
-          ? `url(#${obj.stroke.gradientId})`
-          : obj.stroke.color;
-
-    const hasVariableWidth =
-      strokeVal !== 'none' &&
-      obj.stroke.width > 0 &&
-      Boolean(obj.stroke.widthProfile && obj.stroke.widthProfile.length >= 2) &&
-      (obj.type === 'path' || obj.type === 'polygon' || obj.type === 'star' || obj.type === 'line' || obj.type === 'rect' || obj.type === 'ellipse');
-
-    const variableWidthOutline = hasVariableWidth
-      ? buildVariableWidthOutlinePathData(shapeToPathData(obj), obj.stroke.width, obj.stroke.widthProfile ?? [])
-      : null;
-    const variableWidthRibbonD = variableWidthOutline ? pathDataToSvgD(variableWidthOutline) : null;
-
-    const filterAttr = hasActiveObjectEffects(obj.effects) ? `url(#fx_${obj.id})` : undefined;
-
-    const commonProps = {
-      fill: fillVal,
-      stroke: hasVariableWidth ? 'none' : strokeVal,
-      strokeWidth: strokeVal === 'none' || hasVariableWidth ? 0 : obj.stroke.width,
-      strokeDasharray: obj.stroke.dashArray.length ? obj.stroke.dashArray.join(' ') : undefined,
-      strokeLinecap: obj.stroke.lineCap,
-      strokeLinejoin: obj.stroke.lineJoin,
-      strokeMiterlimit: obj.stroke.miterLimit,
-      markerStart: obj.stroke.startArrow !== 'none' ? `url(#mk_${obj.stroke.startArrow})` : undefined,
-      markerEnd: obj.stroke.endArrow !== 'none' ? `url(#mk_${obj.stroke.endArrow})` : undefined,
-    };
-
-    const isDimmedByIsolation =
-      Boolean(isolatedGroupId) && !insideIsolatedTree && obj.id !== isolatedGroupId;
-    const isNowInIsolatedSubtree = insideIsolatedTree || obj.id === isolatedGroupId;
-
-    return (
-      <g
-        key={obj.id}
-        transform={transformParts.join(' ')}
-        opacity={isDimmedByIsolation ? (obj.opacity ?? 1) * 0.18 : obj.opacity}
-        style={{
-          mixBlendMode: obj.blendMode,
-          pointerEvents: isDimmedByIsolation ? 'none' : undefined,
-        }}
-        filter={filterAttr}
-        onDoubleClick={(e) => {
-          e.stopPropagation();
-          if (obj.type === 'text') setEditingTextId(obj.id);
-          else if (obj.type === 'group') {
-            onSetIsolatedGroupId?.(obj.id);
-            setSelectedIds([]);
-            onSetStatus(`Isolation Mode: ${obj.name} (Esc to exit)`);
-          }
-        }}
-      >
-        {obj.type === 'group' && obj.childrenIds && (
-          obj.isClippingMask && obj.childrenIds.length >= 2 ? (
-            <>
-              <g clipPath={`url(#clip_${obj.id})`}>
-                {obj.childrenIds
-                  .slice(0, -1)
-                  .map((cid) => doc.objects[cid])
-                  .filter(Boolean)
-                  .map((child) => renderVectorObject(child, isNowInIsolatedSubtree))}
-              </g>
-              {(() => {
-                const maskObj = doc.objects[obj.childrenIds[obj.childrenIds.length - 1]];
-                if (!maskObj || !maskObj.visible || maskObj.stroke.type === 'none' || maskObj.stroke.width <= 0) return null;
-                return renderVectorObject({ ...maskObj, fill: { type: 'none', color: '#000000' } }, isNowInIsolatedSubtree);
-              })()}
-            </>
-          ) : (
-            <g>
-              {obj.childrenIds
-                .map((cid) => doc.objects[cid])
-                .filter(Boolean)
-                .map((child) => renderVectorObject(child, isNowInIsolatedSubtree))}
-            </g>
-          )
-        )}
-
-        {obj.type === 'rect' && (
-          <rect x={0} y={0} width={obj.width} height={obj.height} rx={obj.rx ?? 0} ry={obj.ry ?? 0} {...commonProps} />
-        )}
-
-        {obj.type === 'ellipse' && <ellipse cx={cx} cy={cy} rx={cx} ry={cy} {...commonProps} />}
-
-        {(obj.type === 'polygon' || obj.type === 'star' || obj.type === 'path' || obj.type === 'line') && (
-          <path
-            d={
-              obj.isCompoundPath && obj.compoundPaths?.length
-                ? obj.compoundPaths.map(pathDataToSvgD).join(' ')
-                : pathDataToSvgD(shapeToPathData(obj))
-            }
-            fillRule={obj.isCompoundPath ? 'evenodd' : 'nonzero'}
-            {...commonProps}
-          />
-        )}
-
-        {variableWidthRibbonD && (
-          <path d={variableWidthRibbonD} fill={strokeVal} stroke="none" pointerEvents="none" />
-        )}
-
-        {obj.type === 'image' && obj.src && (
-          <image href={obj.src} x={0} y={0} width={obj.width} height={obj.height} preserveAspectRatio="none" />
-        )}
-
-        {obj.type === 'text' && !obj.textOnPathData && (
-          <text
-            y={0}
-            fill={fillVal}
-            stroke={strokeVal}
-            strokeWidth={strokeVal === 'none' ? 0 : obj.stroke.width}
-            fontFamily={obj.fontFamily ?? 'Plus Jakarta Sans'}
-            fontSize={obj.fontSize ?? 24}
-            fontWeight={obj.fontWeight ?? 400}
-            fontStyle={obj.fontStyle ?? 'normal'}
-            textDecoration={obj.textDecoration ?? 'none'}
-            letterSpacing={obj.letterSpacing ?? 0}
-            textAnchor={obj.textAlign === 'center' ? 'middle' : obj.textAlign === 'right' ? 'end' : 'start'}
-            style={{
-              writingMode: obj.verticalText ? 'vertical-rl' : 'horizontal-tb',
-              userSelect: 'none',
-            }}
-          >
-            {(() => {
-              const fs = obj.fontSize ?? 24;
-              const lh = fs * (obj.lineHeight ?? 1.3);
-              const tx = obj.textAlign === 'center' ? obj.width / 2 : obj.textAlign === 'right' ? obj.width : 0;
-              const isArea = obj.textBoxMode === 'area' && obj.width > 12;
-              const renderedLines = isArea
-                ? wrapTextLines(obj.text ?? '', obj.width, fs, obj.letterSpacing ?? 0)
-                : (obj.text ?? '').split('\n');
-              return renderedLines.map((line, idx) => (
-                <tspan key={idx} x={tx} dy={idx === 0 ? fs : lh}>
-                  {line || ' '}
-                </tspan>
-              ));
-            })()}
-          </text>
-        )}
-
-        {obj.type === 'text' && obj.textOnPathData && (
-          <>
-            <path id={`tpath_${obj.id}`} d={pathDataToSvgD(obj.textOnPathData)} fill="none" stroke="rgba(56,189,248,0.35)" strokeDasharray="4 4" />
-            <text
-              fill={fillVal}
-              fontFamily={obj.fontFamily ?? 'Plus Jakarta Sans'}
-              fontSize={obj.fontSize ?? 24}
-              fontWeight={obj.fontWeight ?? 600}
-            >
-              <textPath href={`#tpath_${obj.id}`} startOffset={`${Math.max(0, Math.min(95, obj.textPathStartOffset ?? 5))}%`}>
-                {obj.text}
-              </textPath>
-            </text>
-          </>
-        )}
-
-        {/* Extra appearances (Appearance panel) */}
-        {obj.extraStrokes?.map((es) => (
-          <path
-            key={es.id}
-            d={
-              obj.isCompoundPath && obj.compoundPaths?.length
-                ? obj.compoundPaths.map(pathDataToSvgD).join(' ')
-                : pathDataToSvgD(shapeToPathData(obj))
-            }
-            fill="none"
-            stroke={es.stroke.color}
-            strokeWidth={es.stroke.width}
-            strokeLinecap={es.stroke.lineCap}
-            strokeLinejoin={es.stroke.lineJoin}
-            strokeDasharray={es.stroke.dashArray.length ? es.stroke.dashArray.join(' ') : undefined}
-            opacity={es.opacity}
-          />
-        ))}
-      </g>
-    );
   };
 
   // Keep latest pointer handlers reachable from window-level listeners while dragging outside canvas bounds
@@ -2757,6 +4015,11 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       className="relative flex-1 h-full overflow-hidden bg-[var(--vm-bg-canvas-void)] select-none touch-none"
       onWheel={handleWheel}
       onDoubleClick={() => {
+        if (activeTool === 'group-select' && selectedObjects.length === 1 && selectedObjects[0].parentId) {
+          setSelectedIds([selectedObjects[0].parentId]);
+          onSetStatus('Selected parent group');
+          return;
+        }
         if ((activeTool === 'pen' || activeTool === 'curvature') && penPoints.length >= 2) {
           let trimmed = penPoints;
           if (trimmed.length >= 3) {
@@ -2775,6 +4038,13 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       }}
       onPointerUp={(e) => {
         if (drag.kind === 'none') handlePointerUp(e);
+      }}
+      onPointerLeave={() => {
+        if (drag.kind === 'none') {
+          setActiveSnap(null);
+          setActivePolarRay(null);
+          setSnapRefLines([]);
+        }
       }}
       onPointerCancel={() => {
         activePenPointerIdRef.current = null;
@@ -2951,9 +4221,10 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                 );
               })}
 
-              {/* 2x2 Mesh Gradient Patterns */}
+              {/* Mesh Gradient Patterns (Viewport-culled on large scenes) */}
               {Object.values(doc.objects).map((obj) => {
                 if (obj.fill.type !== 'mesh' || !obj.fill.mesh?.nodes.length) return null;
+                if (visibleCulledSet && !obj.parentId && !visibleCulledSet.has(obj.id)) return null;
                 return (
                   <pattern
                     key={`mesh_pat_${obj.id}`}
@@ -3025,15 +4296,17 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                 <path d="M 5 0 L 10 5 L 5 10 L 0 5 z" fill="context-stroke" />
               </marker>
 
-              {/* Object Effects Filters */}
+              {/* Object Effects Filters (Viewport-culled + Inner Shadow support) */}
               {Object.values(doc.objects).map((obj) => {
                 if (!hasActiveObjectEffects(obj.effects)) return null;
+                if (visibleCulledSet && !obj.parentId && !visibleCulledSet.has(obj.id)) return null;
                 const hasBlur = Boolean(obj.effects.blur?.enabled);
                 const hasShadow = Boolean(obj.effects.dropShadow?.enabled);
                 const hasGlow = Boolean(obj.effects.glow?.enabled);
+                const hasInnerShadow = Boolean(obj.effects.innerShadow?.enabled);
                 const baseInput = hasBlur ? 'fxBlurBase' : 'SourceGraphic';
 
-                if (hasBlur && !hasShadow && !hasGlow) {
+                if (hasBlur && !hasShadow && !hasGlow && !hasInnerShadow) {
                   return (
                     <filter key={`fx_${obj.id}`} id={`fx_${obj.id}`} x="-60%" y="-60%" width="220%" height="220%">
                       <feGaussianBlur stdDeviation={obj.effects.blur!.radius} />
@@ -3092,10 +4365,43 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                         />
                       </>
                     )}
+                    {hasInnerShadow && obj.effects.innerShadow && (
+                      <>
+                        <feFlood
+                          floodColor={obj.effects.innerShadow.color}
+                          floodOpacity={obj.effects.innerShadow.opacity}
+                          result="fxInnerFlood"
+                        />
+                        <feComposite
+                          in="fxInnerFlood"
+                          in2="SourceAlpha"
+                          operator="out"
+                          result="fxInnerInverse"
+                        />
+                        <feGaussianBlur
+                          in="fxInnerInverse"
+                          stdDeviation={obj.effects.innerShadow.blur}
+                          result="fxInnerBlur"
+                        />
+                        <feOffset
+                          in="fxInnerBlur"
+                          dx={obj.effects.innerShadow.dx}
+                          dy={obj.effects.innerShadow.dy}
+                          result="fxInnerOffset"
+                        />
+                        <feComposite
+                          in="fxInnerOffset"
+                          in2="SourceAlpha"
+                          operator="in"
+                          result="fxInnerShadowOut"
+                        />
+                      </>
+                    )}
                     <feMerge>
                       {hasShadow && <feMergeNode in="fxShadowOut" />}
                       {hasGlow && <feMergeNode in="fxGlowOut" />}
                       <feMergeNode in={baseInput} />
+                      {hasInnerShadow && <feMergeNode in="fxInnerShadowOut" />}
                     </feMerge>
                   </filter>
                 );
@@ -3104,6 +4410,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
               {/* Clipping Mask Definitions */}
               {Object.values(doc.objects).map((grp) => {
                 if (grp.type !== 'group' || !grp.isClippingMask || !grp.childrenIds || grp.childrenIds.length < 2) return null;
+                if (visibleCulledSet && !grp.parentId && !visibleCulledSet.has(grp.id)) return null;
                 const maskObj = doc.objects[grp.childrenIds[grp.childrenIds.length - 1]];
                 if (!maskObj) return null;
                 const mcx = maskObj.width / 2;
@@ -3172,11 +4479,64 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                       pointerEvents="none"
                     />
                   )}
+                  {activeTool === 'artboard' && !view.presentationMode && (
+                    <g>
+                      <rect
+                        x={ab.x}
+                        y={ab.y}
+                        width={ab.width}
+                        height={ab.height}
+                        fill="none"
+                        stroke={isActive ? '#38BDF8' : '#94A3B8'}
+                        strokeWidth={(isActive ? 2.2 : 1.3) / view.zoom}
+                        strokeDasharray={`${6 / view.zoom} ${4 / view.zoom}`}
+                        pointerEvents="none"
+                      />
+                      {isActive &&
+                        [
+                          { id: 'nw', x: ab.x, y: ab.y, cursor: 'nwse-resize' },
+                          { id: 'n', x: ab.x + ab.width / 2, y: ab.y, cursor: 'ns-resize' },
+                          { id: 'ne', x: ab.x + ab.width, y: ab.y, cursor: 'nesw-resize' },
+                          { id: 'e', x: ab.x + ab.width, y: ab.y + ab.height / 2, cursor: 'ew-resize' },
+                          { id: 'se', x: ab.x + ab.width, y: ab.y + ab.height, cursor: 'nwse-resize' },
+                          { id: 's', x: ab.x + ab.width / 2, y: ab.y + ab.height, cursor: 'ns-resize' },
+                          { id: 'sw', x: ab.x, y: ab.y + ab.height, cursor: 'nesw-resize' },
+                          { id: 'w', x: ab.x, y: ab.y + ab.height / 2, cursor: 'ew-resize' },
+                        ].map((h) => {
+                          const hs = (isTouchLayout ? 14 : 9) / view.zoom;
+                          return (
+                            <rect
+                              key={`ab_h_${ab.id}_${h.id}`}
+                              x={h.x - hs / 2}
+                              y={h.y - hs / 2}
+                              width={hs}
+                              height={hs}
+                              rx={1.5 / view.zoom}
+                              fill="#0F172A"
+                              stroke="#38BDF8"
+                              strokeWidth={1.6 / view.zoom}
+                              style={{ cursor: h.cursor }}
+                              onPointerDown={(e) => {
+                                if (e.pointerType === 'mouse' && e.button !== 0) return;
+                                e.stopPropagation();
+                                setDrag({
+                                  kind: 'artboard-resize',
+                                  artboardId: ab.id,
+                                  handle: h.id,
+                                  startWorld: clientToWorld(e.clientX, e.clientY),
+                                  origBox: { x: ab.x, y: ab.y, width: ab.width, height: ab.height },
+                                });
+                              }}
+                            />
+                          );
+                        })}
+                    </g>
+                  )}
                 </g>
               );
             })}
 
-            {/* Render All Vector Layers & Objects */}
+            {/* Render All Vector Layers & Objects (Memoized + Viewport-Culled) */}
             {doc.layers.map((layer) => {
               if (!layer.visible) return null;
               return (
@@ -3184,7 +4544,18 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                   {layer.objectIds.map((oid) => {
                     const obj = doc.objects[oid];
                     if (!obj || obj.parentId) return null;
-                    return renderVectorObject(obj);
+                    return (
+                      <MemoVectorObject
+                        key={obj.id}
+                        obj={obj}
+                        objectsMap={doc.objects}
+                        gradients={doc.gradients}
+                        isolatedGroupId={isolatedGroupId}
+                        visibleCulledSet={visibleCulledSet}
+                        onEditText={setEditingTextId}
+                        onEnterIsolation={handleEnterIsolation}
+                      />
+                    );
                   })}
                 </g>
               );
@@ -3283,11 +4654,42 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
               />
             )}
 
-            {/* Dynamic Smart Guides & Equal Spacing Indicators */}
+            {/* Dynamic Smart Guides, Sibling Alignment Highlights & Equal Spacing Indicators */}
+            {smartGuides.matchedObjectIds.map((mid) => {
+              const mObj = doc.objects[mid];
+              if (!mObj || !mObj.visible) return null;
+              const pOff = getParentWorldOffset(mObj);
+              return (
+                <rect
+                  key={`sg_match_${mid}`}
+                  x={mObj.x + pOff.x}
+                  y={mObj.y + pOff.y}
+                  width={mObj.width}
+                  height={mObj.height}
+                  fill="none"
+                  stroke="#EC4899"
+                  strokeOpacity={0.48}
+                  strokeWidth={1.15 / view.zoom}
+                  strokeDasharray={`${4 / view.zoom} ${3 / view.zoom}`}
+                  pointerEvents="none"
+                />
+              );
+            })}
             {smartGuides.lines.map((line, idx) => {
               const strokeCol = line.isGuide ? '#22D3EE' : '#EC4899';
+              const tickR = 3.2 / view.zoom;
+              const labelW = Math.max(28, (line.label?.length ?? 4) * 5.8 + 8) / view.zoom;
+              const labelH = 14 / view.zoom;
               return line.axis === 'x' ? (
                 <g key={`sgx_${idx}`} pointerEvents="none">
+                  <line
+                    x1={line.position}
+                    y1={line.spanStart}
+                    x2={line.position}
+                    y2={line.spanEnd}
+                    stroke="rgba(255,255,255,0.42)"
+                    strokeWidth={2.5 / view.zoom}
+                  />
                   <line
                     x1={line.position}
                     y1={line.spanStart}
@@ -3296,17 +4698,50 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                     stroke={strokeCol}
                     strokeWidth={1.35 / view.zoom}
                   />
+                  {line.matchPoints?.map((pt, pIdx) => (
+                    <g key={`sgx_pt_${idx}_${pIdx}`}>
+                      <line
+                        x1={pt.x - tickR}
+                        y1={pt.y - tickR}
+                        x2={pt.x + tickR}
+                        y2={pt.y + tickR}
+                        stroke={strokeCol}
+                        strokeWidth={1.35 / view.zoom}
+                      />
+                      <line
+                        x1={pt.x - tickR}
+                        y1={pt.y + tickR}
+                        x2={pt.x + tickR}
+                        y2={pt.y - tickR}
+                        stroke={strokeCol}
+                        strokeWidth={1.35 / view.zoom}
+                      />
+                    </g>
+                  ))}
                   {line.label && (
-                    <text
-                      x={line.position + 4 / view.zoom}
-                      y={line.spanStart + 10 / view.zoom}
-                      fill={strokeCol}
-                      fontSize={9 / view.zoom}
-                      fontFamily="JetBrains Mono, monospace"
-                      fontWeight={600}
-                    >
-                      {line.label}
-                    </text>
+                    <g>
+                      <rect
+                        x={line.position + 5 / view.zoom}
+                        y={line.spanStart + 2 / view.zoom}
+                        width={labelW}
+                        height={labelH}
+                        rx={3 / view.zoom}
+                        fill="rgba(15, 23, 42, 0.88)"
+                        stroke={strokeCol}
+                        strokeWidth={0.85 / view.zoom}
+                      />
+                      <text
+                        x={line.position + 5 / view.zoom + labelW / 2}
+                        y={line.spanStart + 12 / view.zoom}
+                        textAnchor="middle"
+                        fill={strokeCol}
+                        fontSize={8.5 / view.zoom}
+                        fontFamily="JetBrains Mono, monospace"
+                        fontWeight={600}
+                      >
+                        {line.label}
+                      </text>
+                    </g>
                   )}
                 </g>
               ) : (
@@ -3316,20 +4751,61 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                     y1={line.position}
                     x2={line.spanEnd}
                     y2={line.position}
+                    stroke="rgba(255,255,255,0.42)"
+                    strokeWidth={2.5 / view.zoom}
+                  />
+                  <line
+                    x1={line.spanStart}
+                    y1={line.position}
+                    x2={line.spanEnd}
+                    y2={line.position}
                     stroke={strokeCol}
                     strokeWidth={1.35 / view.zoom}
                   />
+                  {line.matchPoints?.map((pt, pIdx) => (
+                    <g key={`sgy_pt_${idx}_${pIdx}`}>
+                      <line
+                        x1={pt.x - tickR}
+                        y1={pt.y - tickR}
+                        x2={pt.x + tickR}
+                        y2={pt.y + tickR}
+                        stroke={strokeCol}
+                        strokeWidth={1.35 / view.zoom}
+                      />
+                      <line
+                        x1={pt.x - tickR}
+                        y1={pt.y + tickR}
+                        x2={pt.x + tickR}
+                        y2={pt.y - tickR}
+                        stroke={strokeCol}
+                        strokeWidth={1.35 / view.zoom}
+                      />
+                    </g>
+                  ))}
                   {line.label && (
-                    <text
-                      x={line.spanStart + 4 / view.zoom}
-                      y={line.position - 4 / view.zoom}
-                      fill={strokeCol}
-                      fontSize={9 / view.zoom}
-                      fontFamily="JetBrains Mono, monospace"
-                      fontWeight={600}
-                    >
-                      {line.label}
-                    </text>
+                    <g>
+                      <rect
+                        x={line.spanStart + 4 / view.zoom}
+                        y={line.position - labelH - 4 / view.zoom}
+                        width={labelW}
+                        height={labelH}
+                        rx={3 / view.zoom}
+                        fill="rgba(15, 23, 42, 0.88)"
+                        stroke={strokeCol}
+                        strokeWidth={0.85 / view.zoom}
+                      />
+                      <text
+                        x={line.spanStart + 4 / view.zoom + labelW / 2}
+                        y={line.position - 8 / view.zoom}
+                        textAnchor="middle"
+                        fill={strokeCol}
+                        fontSize={8.5 / view.zoom}
+                        fontFamily="JetBrains Mono, monospace"
+                        fontWeight={600}
+                      >
+                        {line.label}
+                      </text>
+                    </g>
                   )}
                 </g>
               );
@@ -3384,6 +4860,49 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
               />
             )}
 
+            {/* Dynamic OSNAP Reference Lines (Alignment Projection, Perpendicular Normal & Intersection Highlights) */}
+            {snapRefLines.length > 0 && (
+              <g pointerEvents="none" data-snap-reference-lines="true">
+                {snapRefLines.map((rl) => {
+                  const strokeCol =
+                    rl.kind === 'perpendicular'
+                      ? '#06B6D4'
+                      : rl.kind === 'intersection'
+                        ? '#F43F5E'
+                        : rl.kind === 'polar'
+                          ? '#10B981'
+                          : rl.kind === 'extension'
+                            ? 'rgba(6, 182, 212, 0.65)'
+                            : '#22D3EE';
+                  const isSolidish = rl.kind === 'extension' || rl.kind === 'intersection';
+                  return (
+                    <g key={rl.id}>
+                      <line
+                        x1={rl.x1}
+                        y1={rl.y1}
+                        x2={rl.x2}
+                        y2={rl.y2}
+                        stroke={strokeCol}
+                        strokeWidth={(isSolidish ? 1.5 : 1.25) / view.zoom}
+                        strokeDasharray={isSolidish ? `${3 / view.zoom} ${2 / view.zoom}` : `${6 / view.zoom} ${3.5 / view.zoom}`}
+                        strokeOpacity={0.9}
+                      />
+                      {rl.origin && (
+                        <circle
+                          cx={rl.origin.x}
+                          cy={rl.origin.y}
+                          r={3 / view.zoom}
+                          fill={strokeCol}
+                          stroke="#0F172A"
+                          strokeWidth={0.9 / view.zoom}
+                        />
+                      )}
+                    </g>
+                  );
+                })}
+              </g>
+            )}
+
             {/* Polar Tracking Ray (30°, 45°, 60°, 75°, 90°, etc.) */}
             {activePolarRay && (() => {
               const rad = (-activePolarRay.angleDeg * Math.PI) / 180;
@@ -3411,23 +4930,226 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
               );
             })()}
 
-            {/* Active CAD Snap Marker (End Point / Mid Point / Intersection / Perpendicular / Vertex / Grid) */}
+            {/* Real-Time Rotation Protractor, Angle Snap Guides & Distance Indicators */}
+            {rotationTelemetry && (() => {
+              const { center, startHandleAngleDeg, currHandleAngleDeg, cursorWorld: rotCursor, snapResult } = rotationTelemetry;
+              const ringR = Math.max(42 / view.zoom, Math.min(260 / view.zoom, snapResult.radialDistancePx || 90 / view.zoom));
+              const startRad = (startHandleAngleDeg * Math.PI) / 180;
+              const currRad = (currHandleAngleDeg * Math.PI) / 180;
+              const startPt = { x: center.x + Math.cos(startRad) * ringR, y: center.y + Math.sin(startRad) * ringR };
+              const currPt = { x: center.x + Math.cos(currRad) * ringR, y: center.y + Math.sin(currRad) * ringR };
+              const arcDiff = currHandleAngleDeg - startHandleAngleDeg;
+              const normDiff = ((arcDiff % 360) + 540) % 360 - 180;
+              const largeArc = Math.abs(normDiff) > 180 ? 1 : 0;
+              const sweepFlag = normDiff >= 0 ? 1 : 0;
+              const accentColor = snapResult.snapped
+                ? snapResult.snapKind === 'sibling-angle'
+                  ? '#10B981'
+                  : '#EC4899'
+                : '#38BDF8';
+              const { rotatedBounds } = snapResult;
+              return (
+                <g pointerEvents="none" data-rotation-smart-guides="true">
+                  {/* Live rotated AABB outline */}
+                  <rect
+                    x={rotatedBounds.left}
+                    y={rotatedBounds.top}
+                    width={Math.max(1, rotatedBounds.right - rotatedBounds.left)}
+                    height={Math.max(1, rotatedBounds.bottom - rotatedBounds.top)}
+                    fill="none"
+                    stroke="rgba(236, 72, 153, 0.35)"
+                    strokeWidth={1 / view.zoom}
+                    strokeDasharray={`${3 / view.zoom} ${3 / view.zoom}`}
+                  />
+                  {/* Protractor Dial */}
+                  <circle
+                    cx={center.x}
+                    cy={center.y}
+                    r={ringR}
+                    fill="none"
+                    stroke={accentColor}
+                    strokeOpacity={0.4}
+                    strokeWidth={1.15 / view.zoom}
+                    strokeDasharray={`${4 / view.zoom} ${4 / view.zoom}`}
+                  />
+                  {/* 30° Protractor Tick Marks */}
+                  {Array.from({ length: 12 }, (_, idx) => {
+                    const deg = idx * 30;
+                    const rad = (deg * Math.PI) / 180;
+                    const isCardinal = deg % 90 === 0;
+                    const rIn = ringR - (isCardinal ? 8 : 4.5) / view.zoom;
+                    const rOut = ringR + (isCardinal ? 5 : 2.5) / view.zoom;
+                    return (
+                      <line
+                        key={deg}
+                        x1={center.x + Math.cos(rad) * rIn}
+                        y1={center.y + Math.sin(rad) * rIn}
+                        x2={center.x + Math.cos(rad) * rOut}
+                        y2={center.y + Math.sin(rad) * rOut}
+                        stroke={isCardinal ? accentColor : 'rgba(148,163,184,0.55)'}
+                        strokeWidth={(isCardinal ? 1.4 : 0.9) / view.zoom}
+                      />
+                    );
+                  })}
+                  {/* Swept Angle Sector Arc */}
+                  {Math.abs(normDiff) >= 0.5 && (
+                    <path
+                      d={`M ${center.x} ${center.y} L ${startPt.x} ${startPt.y} A ${ringR} ${ringR} 0 ${largeArc} ${sweepFlag} ${currPt.x} ${currPt.y} Z`}
+                      fill={accentColor}
+                      fillOpacity={0.14}
+                      stroke={accentColor}
+                      strokeOpacity={0.75}
+                      strokeWidth={1.25 / view.zoom}
+                    />
+                  )}
+                  {/* Start & Live Angle Rays */}
+                  <line
+                    x1={center.x}
+                    y1={center.y}
+                    x2={startPt.x}
+                    y2={startPt.y}
+                    stroke="#94A3B8"
+                    strokeWidth={1.1 / view.zoom}
+                    strokeDasharray={`${3 / view.zoom} ${3 / view.zoom}`}
+                  />
+                  <line
+                    x1={center.x}
+                    y1={center.y}
+                    x2={rotCursor.x}
+                    y2={rotCursor.y}
+                    stroke={accentColor}
+                    strokeWidth={1.6 / view.zoom}
+                  />
+                  <circle cx={center.x} cy={center.y} r={3.8 / view.zoom} fill={accentColor} />
+
+                  {/* Distance Indicators (Radial Radius + Live Clearance ΔX / ΔY) */}
+                  {snapResult.distanceIndicators.map((ind) => {
+                    const mx = (ind.x1 + ind.x2) / 2;
+                    const my = (ind.y1 + ind.y2) / 2;
+                    const isRadial = ind.kind === 'radial';
+                    const col = isRadial ? '#38BDF8' : '#F59E0B';
+                    const badgeText = `${ind.label}: ${ind.distanceLabel}`;
+                    const bw = Math.max(46, badgeText.length * 6.2 + 12) / view.zoom;
+                    const bh = 15 / view.zoom;
+                    if (ind.distancePx < 8 / view.zoom) return null;
+                    return (
+                      <g key={ind.id}>
+                        {!isRadial && (
+                          <line
+                            x1={ind.x1}
+                            y1={ind.y1}
+                            x2={ind.x2}
+                            y2={ind.y2}
+                            stroke={col}
+                            strokeWidth={1.3 / view.zoom}
+                            strokeDasharray={`${3 / view.zoom} ${2 / view.zoom}`}
+                          />
+                        )}
+                        <circle cx={ind.x1} cy={ind.y1} r={2.3 / view.zoom} fill={col} />
+                        <circle cx={ind.x2} cy={ind.y2} r={2.3 / view.zoom} fill={col} />
+                        <rect
+                          x={mx - bw / 2}
+                          y={my - bh / 2 - (isRadial ? 10 / view.zoom : 0)}
+                          width={bw}
+                          height={bh}
+                          rx={3 / view.zoom}
+                          fill="#0F172A"
+                          fillOpacity={0.92}
+                          stroke={col}
+                          strokeWidth={0.9 / view.zoom}
+                        />
+                        <text
+                          x={mx}
+                          y={my + 3 / view.zoom - (isRadial ? 10 / view.zoom : 0)}
+                          textAnchor="middle"
+                          fill={col}
+                          fontSize={9 / view.zoom}
+                          fontFamily="JetBrains Mono, monospace"
+                          fontWeight={600}
+                        >
+                          {badgeText}
+                        </text>
+                      </g>
+                    );
+                  })}
+
+                  {/* Active Angle Snap Pill near Pivot */}
+                  {snapResult.snapped && snapResult.snapLabel && (() => {
+                    const text = `SNAP ${snapResult.snapLabel}`;
+                    const bw = Math.max(64, text.length * 6.3 + 14) / view.zoom;
+                    const bh = 16 / view.zoom;
+                    return (
+                      <g>
+                        <rect
+                          x={center.x - bw / 2}
+                          y={center.y + 14 / view.zoom}
+                          width={bw}
+                          height={bh}
+                          rx={4 / view.zoom}
+                          fill={accentColor}
+                        />
+                        <text
+                          x={center.x}
+                          y={center.y + 25 / view.zoom}
+                          textAnchor="middle"
+                          fill="#FFFFFF"
+                          fontSize={9 / view.zoom}
+                          fontFamily="JetBrains Mono, monospace"
+                          fontWeight={700}
+                        >
+                          {text}
+                        </text>
+                      </g>
+                    );
+                  })()}
+                </g>
+              );
+            })()}
+
+            {/* Active CAD Snap Marker (End Point / Mid Point / Center / Intersection / Perpendicular / Vertex / On Edge / Grid) */}
             {activeSnap && (() => {
               const sz = 5.5 / view.zoom;
               const sw = 1.8 / view.zoom;
-              const { kind, x, y } = activeSnap;
+              const { kind, x, y, label } = activeSnap;
+              const tagColor =
+                kind === 'endpoint'
+                  ? '#10B981'
+                  : kind === 'midpoint'
+                    ? '#F59E0B'
+                    : kind === 'center'
+                      ? '#14B8A6'
+                      : kind === 'intersection'
+                        ? '#F43F5E'
+                        : kind === 'perpendicular'
+                          ? '#06B6D4'
+                          : kind === 'vertex'
+                            ? '#A855F7'
+                            : kind === 'polar'
+                              ? '#10B981'
+                              : kind === 'perspective'
+                                ? '#C084FC'
+                                : '#38BDF8';
+              const tagW = Math.max(42, label.length * 6.2 + 12) / view.zoom;
+              const tagH = 15 / view.zoom;
               return (
-                <g pointerEvents="none">
+                <g pointerEvents="none" data-osnap-marker={kind}>
                   {kind === 'endpoint' && (
-                    <rect x={x - sz} y={y - sz} width={sz * 2} height={sz * 2} fill="none" stroke="#10B981" strokeWidth={sw} />
+                    <rect x={x - sz} y={y - sz} width={sz * 2} height={sz * 2} fill="rgba(16,185,129,0.18)" stroke="#10B981" strokeWidth={sw} />
                   )}
                   {kind === 'midpoint' && (
                     <polygon
                       points={`${x},${y - sz * 1.15} ${x - sz * 1.1},${y + sz} ${x + sz * 1.1},${y + sz}`}
-                      fill="none"
+                      fill="rgba(245,158,11,0.18)"
                       stroke="#F59E0B"
                       strokeWidth={sw}
                     />
+                  )}
+                  {kind === 'center' && (
+                    <g stroke="#14B8A6" strokeWidth={sw} fill="none">
+                      <circle cx={x} cy={y} r={sz * 1.05} fill="rgba(20,184,166,0.16)" />
+                      <line x1={x - sz * 1.35} y1={y} x2={x + sz * 1.35} y2={y} />
+                      <line x1={x} y1={y - sz * 1.35} x2={x} y2={y + sz * 1.35} />
+                    </g>
                   )}
                   {kind === 'intersection' && (
                     <g stroke="#F43F5E" strokeWidth={sw}>
@@ -3438,14 +5160,22 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                   {kind === 'perpendicular' && (
                     <g stroke="#06B6D4" strokeWidth={sw} fill="none">
                       <path d={`M ${x - sz} ${y + sz} L ${x - sz} ${y - sz * 0.4} L ${x + sz * 0.4} ${y - sz * 0.4}`} />
-                      <rect x={x - sz} y={y - sz * 0.4} width={sz * 0.9} height={sz * 0.9} fill="none" />
+                      <rect x={x - sz} y={y - sz * 0.4} width={sz * 0.9} height={sz * 0.9} fill="rgba(6,182,212,0.18)" />
                     </g>
                   )}
                   {kind === 'vertex' && (
                     <polygon
                       points={`${x},${y - sz * 1.2} ${x + sz * 1.2},${y} ${x},${y + sz * 1.2} ${x - sz * 1.2},${y}`}
-                      fill="none"
+                      fill="rgba(168,85,247,0.18)"
                       stroke="#A855F7"
+                      strokeWidth={sw}
+                    />
+                  )}
+                  {kind === 'nearest' && (
+                    <polygon
+                      points={`${x - sz},${y - sz} ${x + sz},${y - sz} ${x - sz},${y + sz} ${x + sz},${y + sz}`}
+                      fill="rgba(56,189,248,0.18)"
+                      stroke="#38BDF8"
                       strokeWidth={sw}
                     />
                   )}
@@ -3456,7 +5186,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                     </g>
                   )}
                   {kind === 'polar' && (
-                    <circle cx={x} cy={y} r={sz} fill="none" stroke="#10B981" strokeWidth={sw} />
+                    <circle cx={x} cy={y} r={sz} fill="rgba(16,185,129,0.16)" stroke="#10B981" strokeWidth={sw} />
                   )}
                   {kind === 'perspective' && (
                     <polygon
@@ -3466,17 +5196,53 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                       strokeWidth={sw}
                     />
                   )}
+                  {/* Inline CAD OSNAP point label right beside marker */}
+                  <g transform={`translate(${x + 10 / view.zoom}, ${y - 20 / view.zoom})`}>
+                    <rect
+                      x={0}
+                      y={0}
+                      width={tagW}
+                      height={tagH}
+                      rx={3 / view.zoom}
+                      fill="#020617"
+                      fillOpacity={0.92}
+                      stroke={tagColor}
+                      strokeWidth={0.9 / view.zoom}
+                    />
+                    <text
+                      x={tagW / 2}
+                      y={10.5 / view.zoom}
+                      textAnchor="middle"
+                      fill={tagColor}
+                      fontSize={9 / view.zoom}
+                      fontFamily="JetBrains Mono, monospace"
+                      fontWeight={700}
+                    >
+                      {label}
+                    </text>
+                  </g>
                 </g>
               );
             })()}
 
-            {/* Pen Tool Live Preview (with Bezier handle lines) */}
+            {/* Pen & Curvature Tool Live Preview (Catmull-Rom curve for Curvature, Bezier for Pen) */}
             {penPoints.length > 0 && (
               <g pointerEvents="none">
                 <path
-                  d={`${pathDataToSvgD({ closed: false, points: penPoints })} L ${cursorWorld.x} ${cursorWorld.y}`}
+                  d={
+                    activeTool === 'curvature'
+                      ? pathDataToSvgD({
+                          closed: false,
+                          points: computeCatmullRomHandles(
+                            [...penPoints, { id: 'hover', x: cursorWorld.x, y: cursorWorld.y, pointType: 'smooth' }],
+                            false,
+                            0.22
+                          ),
+                        })
+                      : `${pathDataToSvgD({ closed: false, points: penPoints })} L ${cursorWorld.x} ${cursorWorld.y}`
+                  }
                   fill="none"
-                  stroke="#38BDF8"
+                  stroke={activeTool === 'curvature' ? '#A855F7' : '#38BDF8'}
                   strokeWidth={2 / view.zoom}
                   strokeDasharray={`${5 / view.zoom} ${3 / view.zoom}`}
                 />
@@ -3554,6 +5320,75 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                 const rw = Math.max(2, Math.abs(drag.currWorld.x - drag.startWorld.x));
                 const rh = Math.max(2, Math.abs(drag.currWorld.y - drag.startWorld.y));
 
+                if (drag.tool === 'qr-code') {
+                  const qrSide = Math.max(rw, rh);
+                  const finderSz = qrSide * 0.24;
+                  return (
+                    <g pointerEvents="none">
+                      <rect
+                        x={rx}
+                        y={ry}
+                        width={qrSide}
+                        height={qrSide}
+                        fill="rgba(56, 189, 248, 0.12)"
+                        stroke="#38BDF8"
+                        strokeWidth={1.6 / view.zoom}
+                        strokeDasharray={`${4 / view.zoom} ${3 / view.zoom}`}
+                      />
+                      <rect x={rx + qrSide * 0.08} y={ry + qrSide * 0.08} width={finderSz} height={finderSz} fill="none" stroke="#38BDF8" strokeWidth={1.4 / view.zoom} />
+                      <rect x={rx + qrSide * 0.68} y={ry + qrSide * 0.08} width={finderSz} height={finderSz} fill="none" stroke="#38BDF8" strokeWidth={1.4 / view.zoom} />
+                      <rect x={rx + qrSide * 0.08} y={ry + qrSide * 0.68} width={finderSz} height={finderSz} fill="none" stroke="#38BDF8" strokeWidth={1.4 / view.zoom} />
+                    </g>
+                  );
+                }
+
+                if (drag.tool === 'vector-grid') {
+                  const preview = buildVectorGridPreviewPrimitives(rw, rh, {
+                    pattern: toolOptions.vectorGridPattern,
+                    cols: toolOptions.vectorGridCols,
+                    rows: toolOptions.vectorGridRows,
+                    dotRadius: toolOptions.vectorGridDotRadius,
+                    includeBorder: toolOptions.vectorGridIncludeBorder,
+                  });
+                  return (
+                    <g pointerEvents="none" transform={`translate(${rx}, ${ry})`}>
+                      <rect
+                        x={0}
+                        y={0}
+                        width={rw}
+                        height={rh}
+                        fill="rgba(56, 189, 248, 0.08)"
+                        stroke="#38BDF8"
+                        strokeWidth={(preview.border ? 1.6 : 1.1) / view.zoom}
+                        strokeDasharray={preview.border ? undefined : `${4 / view.zoom} ${3 / view.zoom}`}
+                      />
+                      {preview.lines.map((ln, idx) => (
+                        <line
+                          key={`vg-l-${idx}`}
+                          x1={ln.x1}
+                          y1={ln.y1}
+                          x2={ln.x2}
+                          y2={ln.y2}
+                          stroke="#38BDF8"
+                          strokeWidth={1.1 / view.zoom}
+                          strokeOpacity={0.8}
+                        />
+                      ))}
+                      {preview.dots.map((dt, idx) => (
+                        <circle
+                          key={`vg-d-${idx}`}
+                          cx={dt.cx}
+                          cy={dt.cy}
+                          r={dt.r}
+                          fill="rgba(56, 189, 248, 0.65)"
+                          stroke="#0EA5E9"
+                          strokeWidth={0.8 / view.zoom}
+                        />
+                      ))}
+                    </g>
+                  );
+                }
+
                 if (drag.tool === 'preset-shape') {
                   const preset =
                     SHAPE_LIBRARY.find((s) => s.id === toolOptions.selectedShapePresetId) ?? SHAPE_LIBRARY[0];
@@ -3602,6 +5437,30 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                   );
                 }
 
+                if (drag.tool === 'area-type' || drag.tool === 'artboard') {
+                  const isAb = drag.tool === 'artboard';
+                  return (
+                    <g pointerEvents="none">
+                      <rect
+                        x={rx}
+                        y={ry}
+                        width={rw}
+                        height={rh}
+                        fill={isAb ? 'rgba(245, 158, 11, 0.1)' : 'rgba(56, 189, 248, 0.08)'}
+                        stroke={isAb ? '#F59E0B' : '#38BDF8'}
+                        strokeWidth={1.6 / view.zoom}
+                        strokeDasharray={`${5 / view.zoom} ${3 / view.zoom}`}
+                      />
+                      {!isAb && (
+                        <>
+                          <line x1={rx + 8 / view.zoom} y1={ry + 14 / view.zoom} x2={rx + Math.max(8, rw - 8) / view.zoom} y2={ry + 14 / view.zoom} stroke="rgba(56,189,248,0.45)" strokeWidth={1 / view.zoom} />
+                          <line x1={rx + 8 / view.zoom} y1={ry + 24 / view.zoom} x2={rx + Math.max(8, rw * 0.72)} y2={ry + 24 / view.zoom} stroke="rgba(56,189,248,0.35)" strokeWidth={1 / view.zoom} />
+                        </>
+                      )}
+                    </g>
+                  );
+                }
+
                 return (
                   <rect
                     x={rx}
@@ -3618,57 +5477,70 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
               })()}
 
             {/* Interactive Corner Radius Live Preview */}
-            {drag.kind === 'corner-radius' && (
-              <g pointerEvents="none">
-                <path
-                  d={pathDataToSvgD(drag.previewPath)}
-                  transform={`translate(${drag.objX}, ${drag.objY})`}
-                  fill="rgba(245, 158, 11, 0.16)"
-                  stroke="#F59E0B"
-                  strokeWidth={2.2 / view.zoom}
-                />
-                <line
-                  x1={drag.anchorWorld.x}
-                  y1={drag.anchorWorld.y}
-                  x2={drag.anchorWorld.x + drag.bisector.x * drag.radius}
-                  y2={drag.anchorWorld.y + drag.bisector.y * drag.radius}
-                  stroke="#F59E0B"
-                  strokeWidth={1.4 / view.zoom}
-                  strokeDasharray={`${3 / view.zoom} ${2 / view.zoom}`}
-                />
-              </g>
-            )}
+            {drag.kind === 'corner-radius' && (() => {
+              const crObj = doc.objects[drag.objId];
+              return (
+                <g pointerEvents="none">
+                  <path
+                    d={pathDataToSvgD(drag.previewPath)}
+                    transform={crObj ? getObjectOverlayTransform(crObj) : `translate(${drag.objX}, ${drag.objY})`}
+                    fill="rgba(245, 158, 11, 0.16)"
+                    stroke="#F59E0B"
+                    strokeWidth={2.2 / view.zoom}
+                  />
+                  <line
+                    x1={drag.anchorWorld.x}
+                    y1={drag.anchorWorld.y}
+                    x2={drag.anchorWorld.x + drag.bisector.x * drag.radius}
+                    y2={drag.anchorWorld.y + drag.bisector.y * drag.radius}
+                    stroke="#F59E0B"
+                    strokeWidth={1.4 / view.zoom}
+                    strokeDasharray={`${3 / view.zoom} ${2 / view.zoom}`}
+                  />
+                </g>
+              );
+            })()}
 
             {/* Interactive Anchor Smoothing Live Handle & Curve Preview */}
             {drag.kind === 'anchor-smooth' &&
               (() => {
                 const pt = drag.previewPath.points[drag.pointIndex];
                 if (!pt) return null;
-                const wx = drag.objX + pt.x;
-                const wy = drag.objY + pt.y;
+                const smoothObj = doc.objects[drag.objId];
+                const wPt = smoothObj ? objectLocalToWorld(smoothObj, pt) : { x: drag.objX + pt.x, y: drag.objY + pt.y };
+                const inWorld = pt.inHandle
+                  ? smoothObj
+                    ? objectLocalToWorld(smoothObj, { x: pt.x + pt.inHandle.dx, y: pt.y + pt.inHandle.dy })
+                    : { x: wPt.x + pt.inHandle.dx, y: wPt.y + pt.inHandle.dy }
+                  : null;
+                const outWorld = pt.outHandle
+                  ? smoothObj
+                    ? objectLocalToWorld(smoothObj, { x: pt.x + pt.outHandle.dx, y: pt.y + pt.outHandle.dy })
+                    : { x: wPt.x + pt.outHandle.dx, y: wPt.y + pt.outHandle.dy }
+                  : null;
                 const hr = 4.5 / view.zoom;
                 return (
                   <g pointerEvents="none">
                     <path
                       d={pathDataToSvgD(drag.previewPath)}
-                      transform={`translate(${drag.objX}, ${drag.objY})`}
+                      transform={smoothObj ? getObjectOverlayTransform(smoothObj) : `translate(${drag.objX}, ${drag.objY})`}
                       fill="none"
                       stroke="#10B981"
                       strokeWidth={2.4 / view.zoom}
                     />
-                    {pt.inHandle && (
+                    {inWorld && (
                       <>
                         <line
-                          x1={wx}
-                          y1={wy}
-                          x2={wx + pt.inHandle.dx}
-                          y2={wy + pt.inHandle.dy}
+                          x1={wPt.x}
+                          y1={wPt.y}
+                          x2={inWorld.x}
+                          y2={inWorld.y}
                           stroke="#10B981"
                           strokeWidth={1.4 / view.zoom}
                         />
                         <circle
-                          cx={wx + pt.inHandle.dx}
-                          cy={wy + pt.inHandle.dy}
+                          cx={inWorld.x}
+                          cy={inWorld.y}
                           r={hr}
                           fill="#10B981"
                           stroke="#FFFFFF"
@@ -3676,19 +5548,19 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                         />
                       </>
                     )}
-                    {pt.outHandle && (
+                    {outWorld && (
                       <>
                         <line
-                          x1={wx}
-                          y1={wy}
-                          x2={wx + pt.outHandle.dx}
-                          y2={wy + pt.outHandle.dy}
+                          x1={wPt.x}
+                          y1={wPt.y}
+                          x2={outWorld.x}
+                          y2={outWorld.y}
                           stroke="#10B981"
                           strokeWidth={1.4 / view.zoom}
                         />
                         <circle
-                          cx={wx + pt.outHandle.dx}
-                          cy={wy + pt.outHandle.dy}
+                          cx={outWorld.x}
+                          cy={outWorld.y}
                           r={hr}
                           fill="#10B981"
                           stroke="#FFFFFF"
@@ -3696,7 +5568,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                         />
                       </>
                     )}
-                    <circle cx={wx} cy={wy} r={5 / view.zoom} fill="#FFFFFF" stroke="#10B981" strokeWidth={2 / view.zoom} />
+                    <circle cx={wPt.x} cy={wPt.y} r={5 / view.zoom} fill="#FFFFFF" stroke="#10B981" strokeWidth={2 / view.zoom} />
                   </g>
                 );
               })()}
@@ -3809,6 +5681,170 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
               />
             )}
 
+            {/* Live Vector Brush Eraser Trail & Radius Cursor Ring */}
+            {drag.kind === 'erase' && !drag.wholeObjectMode && drag.points.length > 0 && (
+              <g pointerEvents="none">
+                {drag.points.length > 1 && (
+                  <polyline
+                    points={drag.points.map((p) => `${p.x},${p.y}`).join(' ')}
+                    fill="none"
+                    stroke="rgba(244, 63, 94, 0.28)"
+                    strokeWidth={drag.radius * 2}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                )}
+                <circle
+                  cx={drag.points[drag.points.length - 1].x}
+                  cy={drag.points[drag.points.length - 1].y}
+                  r={drag.radius}
+                  fill="rgba(244, 63, 94, 0.14)"
+                  stroke="#F43F5E"
+                  strokeWidth={1.4 / view.zoom}
+                  strokeDasharray={`${4 / view.zoom} ${3 / view.zoom}`}
+                />
+              </g>
+            )}
+            {drag.kind === 'none' && activeTool === 'eraser' && !view.presentationMode && (
+              <circle
+                cx={cursorWorld.x}
+                cy={cursorWorld.y}
+                r={Math.max(4, toolOptions.eraserSize ?? 16)}
+                fill="rgba(244, 63, 94, 0.08)"
+                stroke="#F43F5E"
+                strokeWidth={1.3 / view.zoom}
+                strokeDasharray={`${4 / view.zoom} ${3 / view.zoom}`}
+                pointerEvents="none"
+              />
+            )}
+
+            {/* Add-Anchor Segment Snap Hover Preview */}
+            {drag.kind === 'none' && activeTool === 'add-anchor' && addAnchorHover && (
+              <g pointerEvents="none">
+                <circle
+                  cx={addAnchorHover.wx}
+                  cy={addAnchorHover.wy}
+                  r={6.5 / view.zoom}
+                  fill="rgba(56, 189, 248, 0.25)"
+                  stroke="#38BDF8"
+                  strokeWidth={1.6 / view.zoom}
+                />
+                <line
+                  x1={addAnchorHover.wx - 3.5 / view.zoom}
+                  y1={addAnchorHover.wy}
+                  x2={addAnchorHover.wx + 3.5 / view.zoom}
+                  y2={addAnchorHover.wy}
+                  stroke="#FFFFFF"
+                  strokeWidth={1.3 / view.zoom}
+                />
+                <line
+                  x1={addAnchorHover.wx}
+                  y1={addAnchorHover.wy - 3.5 / view.zoom}
+                  x2={addAnchorHover.wx}
+                  y2={addAnchorHover.wy + 3.5 / view.zoom}
+                  stroke="#FFFFFF"
+                  strokeWidth={1.3 / view.zoom}
+                />
+              </g>
+            )}
+
+            {/* Interactive Reflect Axis Preview */}
+            {drag.kind === 'reflect-axis' && (() => {
+              const ang = ((-Math.atan2(drag.axisEnd.y - drag.axisStart.y, drag.axisEnd.x - drag.axisStart.x) * 180) / Math.PI + 360) % 360;
+              return (
+                <g pointerEvents="none">
+                  <line
+                    x1={drag.axisStart.x}
+                    y1={drag.axisStart.y}
+                    x2={drag.axisEnd.x}
+                    y2={drag.axisEnd.y}
+                    stroke="#EC4899"
+                    strokeWidth={2 / view.zoom}
+                    strokeDasharray={`${5 / view.zoom} ${3 / view.zoom}`}
+                  />
+                  <circle cx={drag.axisStart.x} cy={drag.axisStart.y} r={4.5 / view.zoom} fill="#EC4899" stroke="#FFFFFF" strokeWidth={1.4 / view.zoom} />
+                  <circle cx={drag.axisEnd.x} cy={drag.axisEnd.y} r={4.5 / view.zoom} fill="#FFFFFF" stroke="#EC4899" strokeWidth={1.8 / view.zoom} />
+                  <text
+                    x={drag.axisEnd.x + 8 / view.zoom}
+                    y={drag.axisEnd.y - 8 / view.zoom}
+                    fill="#F472B6"
+                    fontSize={10 / view.zoom}
+                    fontFamily="JetBrains Mono, monospace"
+                    fontWeight={600}
+                  >
+                    Mirror {ang.toFixed(0)}°
+                  </text>
+                </g>
+              );
+            })()}
+
+            {/* Interactive Gradient Draw Vector Preview */}
+            {drag.kind === 'gradient-draw' && drag.hasDragged && (
+              <g pointerEvents="none">
+                <line
+                  x1={drag.startWorld.x}
+                  y1={drag.startWorld.y}
+                  x2={drag.currWorld.x}
+                  y2={drag.currWorld.y}
+                  stroke="#F59E0B"
+                  strokeWidth={2.2 / view.zoom}
+                  strokeDasharray={`${5 / view.zoom} ${3 / view.zoom}`}
+                />
+                <circle cx={drag.startWorld.x} cy={drag.startWorld.y} r={5 / view.zoom} fill="#FFFFFF" stroke="#F59E0B" strokeWidth={1.8 / view.zoom} />
+                <circle cx={drag.currWorld.x} cy={drag.currWorld.y} r={5 / view.zoom} fill="#F59E0B" stroke="#FFFFFF" strokeWidth={1.8 / view.zoom} />
+              </g>
+            )}
+
+            {/* Variable Width Profile Node Indicators */}
+            {activeTool === 'width' &&
+              !view.presentationMode &&
+              selectedObjects
+                .filter((o) => o.type !== 'group' && o.type !== 'image' && o.type !== 'text')
+                .map((obj) => {
+                  const pd = obj.pathData ?? shapeToPathData(obj);
+                  const pts = pd.points;
+                  if (pts.length < 2) return null;
+                  const profile = obj.stroke.widthProfile?.length
+                    ? obj.stroke.widthProfile
+                    : [{ t: 0, scale: 1 }, { t: 0.5, scale: 1 }, { t: 1, scale: 1 }];
+                  return (
+                    <g key={`wp_${obj.id}`} pointerEvents="none">
+                      <path
+                        d={pathDataToSvgD(pd)}
+                        transform={getObjectOverlayTransform(obj)}
+                        fill="none"
+                        stroke="#F59E0B"
+                        strokeWidth={1.4 / view.zoom}
+                        strokeDasharray={`${4 / view.zoom} ${3 / view.zoom}`}
+                      />
+                      {profile.map((wp, idx) => {
+                        const segTotal = Math.max(1, pd.closed ? pts.length : pts.length - 1);
+                        const scaled = Math.max(0, Math.min(0.9999, wp.t)) * segTotal;
+                        const sIdx = Math.min(segTotal - 1, Math.floor(scaled));
+                        const frac = scaled - sIdx;
+                        const p0 = pts[sIdx];
+                        const p1 = pts[(sIdx + 1) % pts.length] ?? p0;
+                        const local = {
+                          x: p0.x + (p1.x - p0.x) * frac,
+                          y: p0.y + (p1.y - p0.y) * frac,
+                        };
+                        const wPt = objectLocalToWorld(obj, local);
+                        return (
+                          <circle
+                            key={`wp_n_${idx}`}
+                            cx={wPt.x}
+                            cy={wPt.y}
+                            r={Math.max(3.5, Math.min(7, 3.5 + wp.scale)) / view.zoom}
+                            fill="#F59E0B"
+                            stroke="#FFFFFF"
+                            strokeWidth={1.5 / view.zoom}
+                          />
+                        );
+                      })}
+                    </g>
+                  );
+                })}
+
             {/* Selection Bounding Box & Transform Handles */}
             {view.showEdges && !view.presentationMode && selectionBounds && activeTool !== 'direct-select' && (
               <g>
@@ -3852,7 +5888,13 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                     selectedObjects.forEach((o) => {
                       origRotations[o.id] = o.rotation || 0;
                     });
-                    setDrag({ kind: 'rotate', center, startAngle, origRotations });
+                    setDrag({
+                      kind: 'rotate',
+                      center,
+                      startAngle,
+                      origRotations,
+                      rotatingBox: { ...selectionBounds },
+                    });
                   }}
                 />
                 {/* 8 Resize Handles */}
@@ -3906,6 +5948,67 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                     />
                   );
                 })}
+                {/* Free-Transform Edge Shear Diamonds (N / E / S / W) */}
+                {activeTool === 'free-transform' &&
+                  (
+                    [
+                      {
+                        edge: 'n' as const,
+                        x: selectionBounds.x + selectionBounds.width / 2,
+                        y: selectionBounds.y - 12 / view.zoom,
+                        cursor: 'ew-resize',
+                      },
+                      {
+                        edge: 's' as const,
+                        x: selectionBounds.x + selectionBounds.width / 2,
+                        y: selectionBounds.y + selectionBounds.height + 12 / view.zoom,
+                        cursor: 'ew-resize',
+                      },
+                      {
+                        edge: 'w' as const,
+                        x: selectionBounds.x - 12 / view.zoom,
+                        y: selectionBounds.y + selectionBounds.height / 2,
+                        cursor: 'ns-resize',
+                      },
+                      {
+                        edge: 'e' as const,
+                        x: selectionBounds.x + selectionBounds.width + 12 / view.zoom,
+                        y: selectionBounds.y + selectionBounds.height / 2,
+                        cursor: 'ns-resize',
+                      },
+                    ]
+                  ).map((sh) => {
+                    const ds = (isTouchLayout ? 10 : 6) / view.zoom;
+                    return (
+                      <polygon
+                        key={`shear_${sh.edge}`}
+                        points={`${sh.x},${sh.y - ds} ${sh.x + ds},${sh.y} ${sh.x},${sh.y + ds} ${sh.x - ds},${sh.y}`}
+                        fill="#0EA5E9"
+                        stroke="#FFFFFF"
+                        strokeWidth={1.3 / view.zoom}
+                        style={{ cursor: sh.cursor }}
+                        onPointerDown={(e) => {
+                          if (e.pointerType === 'mouse' && e.button !== 0) return;
+                          e.stopPropagation();
+                          const w = clientToWorld(e.clientX, e.clientY);
+                          const origObjects: Record<string, { skewX: number; skewY: number }> = {};
+                          selectedObjects.forEach((o) => {
+                            origObjects[o.id] = { skewX: o.skewX || 0, skewY: o.skewY || 0 };
+                          });
+                          setDrag({
+                            kind: 'shear',
+                            edge: sh.edge,
+                            startWorld: w,
+                            origBox: { ...selectionBounds },
+                            rootIds: selectedObjects.map((o) => o.id),
+                            origObjects,
+                          });
+                        }}
+                      >
+                        <title>Drag to Shear Skew (Hold Shift for 5° snap)</title>
+                      </polygon>
+                    );
+                  })}
               </g>
             )}
 
@@ -3921,22 +6024,30 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                 .map((obj) => {
                 const pd = obj.pathData ?? shapeToPathData(obj);
                 const r = (isTouchLayout ? 8 : 4.5) / view.zoom;
-                const ox = obj.x + (isolatedGroup && obj.parentId === isolatedGroup.id ? isolatedGroup.x : 0);
-                const oy = obj.y + (isolatedGroup && obj.parentId === isolatedGroup.id ? isolatedGroup.y : 0);
+                const pOff = getParentWorldOffset(obj);
+                const ox = pOff.x + obj.x;
+                const oy = pOff.y + obj.y;
                 const cornerOffsetPx = Math.min(20 / view.zoom, Math.max(10 / view.zoom, Math.min(obj.width, obj.height) * 0.14));
                 return (
                   <g key={`anchors_${obj.id}`}>
                     <path
                       d={pathDataToSvgD(pd)}
-                      transform={`translate(${ox}, ${oy})`}
+                      transform={getObjectOverlayTransform(obj)}
                       fill="none"
                       stroke={activeTool === 'smooth' ? '#10B981' : activeTool === 'corner-radius' ? '#F59E0B' : '#38BDF8'}
                       strokeWidth={1.5 / view.zoom}
                       pointerEvents="none"
                     />
                     {pd.points.map((pt, idx) => {
-                      const wx = ox + pt.x;
-                      const wy = oy + pt.y;
+                      const wPt = objectLocalToWorld(obj, pt);
+                      const wx = wPt.x;
+                      const wy = wPt.y;
+                      const inW = pt.inHandle
+                        ? objectLocalToWorld(obj, { x: pt.x + pt.inHandle.dx, y: pt.y + pt.inHandle.dy })
+                        : null;
+                      const outW = pt.outHandle
+                        ? objectLocalToWorld(obj, { x: pt.x + pt.outHandle.dx, y: pt.y + pt.outHandle.dy })
+                        : null;
                       const isSel =
                         (selectedAnchor?.objId === obj.id && selectedAnchor?.pointIndex === idx) ||
                         selectedAnchors.some((a) => a.objId === obj.id && a.pointIndex === idx);
@@ -3945,6 +6056,16 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                         obj.type !== 'ellipse'
                           ? computeAnchorCornerInfo(pd, idx)
                           : null;
+                      const cornerDirWorld = cornerInfo
+                        ? (() => {
+                            const bEnd = objectLocalToWorld(obj, {
+                              x: pt.x + cornerInfo.bisector.x,
+                              y: pt.y + cornerInfo.bisector.y,
+                            });
+                            const len = Math.hypot(bEnd.x - wx, bEnd.y - wy) || 1;
+                            return { x: (bEnd.x - wx) / len, y: (bEnd.y - wy) / len };
+                          })()
+                        : null;
 
                       const buildOrigMap = () => {
                         const origMap: Record<string, VectorObject> = {};
@@ -3956,19 +6077,19 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                       };
                       return (
                         <g key={pt.id}>
-                          {pt.inHandle && (
+                          {inW && (
                             <>
                               <line
                                 x1={wx}
                                 y1={wy}
-                                x2={wx + pt.inHandle.dx}
-                                y2={wy + pt.inHandle.dy}
+                                x2={inW.x}
+                                y2={inW.y}
                                 stroke="#38BDF8"
                                 strokeWidth={1 / view.zoom}
                               />
                               <circle
-                                cx={wx + pt.inHandle.dx}
-                                cy={wy + pt.inHandle.dy}
+                                cx={inW.x}
+                                cy={inW.y}
                                 r={r * 0.85}
                                 fill="#38BDF8"
                                 stroke="#FFFFFF"
@@ -3989,19 +6110,19 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                               />
                             </>
                           )}
-                          {pt.outHandle && (
+                          {outW && (
                             <>
                               <line
                                 x1={wx}
                                 y1={wy}
-                                x2={wx + pt.outHandle.dx}
-                                y2={wy + pt.outHandle.dy}
+                                x2={outW.x}
+                                y2={outW.y}
                                 stroke="#38BDF8"
                                 strokeWidth={1 / view.zoom}
                               />
                               <circle
-                                cx={wx + pt.outHandle.dx}
-                                cy={wy + pt.outHandle.dy}
+                                cx={outW.x}
+                                cy={outW.y}
                                 r={r * 0.85}
                                 fill="#38BDF8"
                                 stroke="#FFFFFF"
@@ -4024,7 +6145,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                           )}
 
                           {/* Live Corner Radius Circular Widget */}
-                          {cornerInfo && cornerInfo.eligible && cornerInfo.maxRadius >= 2 && (
+                          {cornerInfo && cornerDirWorld && cornerInfo.eligible && cornerInfo.maxRadius >= 2 && (
                             <g
                               style={{ cursor: 'pointer' }}
                               onPointerDown={(e) => {
@@ -4042,7 +6163,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                                   objY: oy,
                                   pointIndices: targetIndices,
                                   basePath: structuredClone(pd),
-                                  bisector: cornerInfo.bisector,
+                                  bisector: cornerDirWorld,
                                   anchorWorld: { x: wx, y: wy },
                                   radius: 0,
                                   maxRadius: cornerInfo.maxRadius,
@@ -4051,16 +6172,16 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                               }}
                             >
                               <circle
-                                cx={wx + cornerInfo.bisector.x * cornerOffsetPx}
-                                cy={wy + cornerInfo.bisector.y * cornerOffsetPx}
+                                cx={wx + cornerDirWorld.x * cornerOffsetPx}
+                                cy={wy + cornerDirWorld.y * cornerOffsetPx}
                                 r={(isTouchLayout ? 7.5 : 4.5) / view.zoom}
                                 fill="#FFFFFF"
                                 stroke="#F59E0B"
                                 strokeWidth={1.6 / view.zoom}
                               />
                               <circle
-                                cx={wx + cornerInfo.bisector.x * cornerOffsetPx}
-                                cy={wy + cornerInfo.bisector.y * cornerOffsetPx}
+                                cx={wx + cornerDirWorld.x * cornerOffsetPx}
+                                cy={wy + cornerDirWorld.y * cornerOffsetPx}
                                 r={1.6 / view.zoom}
                                 fill="#F59E0B"
                                 pointerEvents="none"
@@ -4106,12 +6227,11 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                                 onModifyAnchor('delete', obj.id, idx);
                                 return;
                               }
-                              if (activeTool === 'convert-anchor') {
-                                onModifyAnchor('convert', obj.id, idx);
-                                return;
-                              }
-                              if (activeTool === 'smooth' || activeTool === 'corner-radius') {
-                                const previewInit = applySmoothToAnchor(pd, idx, toolOptions.smoothTension);
+                              if (activeTool === 'smooth' || activeTool === 'corner-radius' || activeTool === 'convert-anchor') {
+                                const previewInit =
+                                  activeTool === 'convert-anchor'
+                                    ? structuredClone(pd)
+                                    : applySmoothToAnchor(pd, idx, toolOptions.smoothTension);
                                 setDrag({
                                   kind: 'anchor-smooth',
                                   objId: obj.id,
@@ -4151,24 +6271,27 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
               selectedObjects[0].type === 'rect' &&
               (() => {
                 const obj = selectedObjects[0];
-                const ox = obj.x + (isolatedGroup && obj.parentId === isolatedGroup.id ? isolatedGroup.x : 0);
-                const oy = obj.y + (isolatedGroup && obj.parentId === isolatedGroup.id ? isolatedGroup.y : 0);
                 const maxR = Math.floor(Math.min(obj.width, obj.height) / 2);
                 if (maxR < 4) return null;
                 const curR = Math.max(0, Math.min(maxR, obj.rx ?? 0));
                 const inset = Math.min(maxR, Math.max(curR, 14 / view.zoom));
-                const corners = [
-                  { id: 'tl', cx: ox, cy: oy, dx: 1, dy: 1 },
-                  { id: 'tr', cx: ox + obj.width, cy: oy, dx: -1, dy: 1 },
-                  { id: 'br', cx: ox + obj.width, cy: oy + obj.height, dx: -1, dy: -1 },
-                  { id: 'bl', cx: ox, cy: oy + obj.height, dx: 1, dy: -1 },
+                const cornerDefs = [
+                  { id: 'tl', lx: 0, ly: 0, dx: 1, dy: 1 },
+                  { id: 'tr', lx: obj.width, ly: 0, dx: -1, dy: 1 },
+                  { id: 'br', lx: obj.width, ly: obj.height, dx: -1, dy: -1 },
+                  { id: 'bl', lx: 0, ly: obj.height, dx: 1, dy: -1 },
                 ];
                 const widgetR = (isTouchLayout ? 6.5 : 4.2) / view.zoom;
                 return (
                   <g>
-                    {corners.map((c) => {
-                      const wx = c.cx + c.dx * inset;
-                      const wy = c.cy + c.dy * inset;
+                    {cornerDefs.map((c) => {
+                      const cornerW = objectLocalToWorld(obj, { x: c.lx, y: c.ly });
+                      const widgetW = objectLocalToWorld(obj, { x: c.lx + c.dx * inset, y: c.ly + c.dy * inset });
+                      const dirLen = Math.hypot(widgetW.x - cornerW.x, widgetW.y - cornerW.y) || 1;
+                      const dirW = {
+                        x: ((widgetW.x - cornerW.x) / dirLen) * Math.SQRT2,
+                        y: ((widgetW.y - cornerW.y) / dirLen) * Math.SQRT2,
+                      };
                       return (
                         <g
                           key={`rect_cr_${c.id}`}
@@ -4179,24 +6302,24 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                             setDrag({
                               kind: 'live-rect-corner',
                               objId: obj.id,
-                              cornerX: c.cx,
-                              cornerY: c.cy,
-                              dirX: c.dx,
-                              dirY: c.dy,
+                              cornerX: cornerW.x,
+                              cornerY: cornerW.y,
+                              dirX: dirW.x,
+                              dirY: dirW.y,
                               maxRadius: maxR,
                               radius: curR,
                             });
                           }}
                         >
                           <circle
-                            cx={wx}
-                            cy={wy}
+                            cx={widgetW.x}
+                            cy={widgetW.y}
                             r={widgetR}
                             fill="#FFFFFF"
                             stroke="#0284C7"
                             strokeWidth={1.5 / view.zoom}
                           />
-                          <circle cx={wx} cy={wy} r={widgetR * 0.38} fill="#0284C7" pointerEvents="none" />
+                          <circle cx={widgetW.x} cy={widgetW.y} r={widgetR * 0.38} fill="#0284C7" pointerEvents="none" />
                         </g>
                       );
                     })}
@@ -4212,11 +6335,9 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
               selectedObjects[0].textOnPathData.points.length >= 2 &&
               (() => {
                 const obj = selectedObjects[0];
-                const ox = obj.x + (isolatedGroup && obj.parentId === isolatedGroup.id ? isolatedGroup.x : 0);
-                const oy = obj.y + (isolatedGroup && obj.parentId === isolatedGroup.id ? isolatedGroup.y : 0);
                 const pts = obj.textOnPathData!.points;
-                const startPt = { x: ox + pts[0].x, y: oy + pts[0].y };
-                const endPt = { x: ox + pts[pts.length - 1].x, y: oy + pts[pts.length - 1].y };
+                const startPt = objectLocalToWorld(obj, pts[0]);
+                const endPt = objectLocalToWorld(obj, pts[pts.length - 1]);
                 const pct = Math.max(0, Math.min(85, obj.textPathStartOffset ?? 5));
                 const t = pct / 100;
                 const hx = startPt.x + (endPt.x - startPt.x) * t;
@@ -4266,46 +6387,84 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
               selectedObjects[0] &&
               (() => {
                 const obj = selectedObjects[0];
-                const ox = obj.x + (isolatedGroup && obj.parentId === isolatedGroup.id ? isolatedGroup.x : 0);
-                const oy = obj.y + (isolatedGroup && obj.parentId === isolatedGroup.id ? isolatedGroup.y : 0);
                 const handleR = (isTouchLayout ? 9 : 6) / view.zoom;
 
                 if (obj.fill.type === 'mesh' && obj.fill.mesh?.nodes.length) {
                   const nodes = obj.fill.mesh.nodes;
-                  const pts = nodes.map((n) => ({
-                    ...n,
-                    wx: ox + n.xRatio * obj.width,
-                    wy: oy + n.yRatio * obj.height,
-                  }));
+                  const rows = Math.max(2, obj.fill.mesh.rows || Math.round(Math.sqrt(nodes.length)));
+                  const cols = Math.max(2, obj.fill.mesh.cols || Math.ceil(nodes.length / rows));
+                  const pts = nodes.map((n) => {
+                    const wPt = objectLocalToWorld(obj, { x: n.xRatio * obj.width, y: n.yRatio * obj.height });
+                    return {
+                      ...n,
+                      wx: wPt.x,
+                      wy: wPt.y,
+                    };
+                  });
+                  const wireSegments: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
+                  for (let r = 0; r < rows; r++) {
+                    for (let c = 0; c < cols; c++) {
+                      const idx = r * cols + c;
+                      const p = pts[idx];
+                      if (!p) continue;
+                      if (c + 1 < cols && pts[idx + 1]) {
+                        wireSegments.push({ x1: p.wx, y1: p.wy, x2: pts[idx + 1].wx, y2: pts[idx + 1].wy });
+                      }
+                      if (r + 1 < rows && pts[(r + 1) * cols + c]) {
+                        const pDown = pts[(r + 1) * cols + c];
+                        wireSegments.push({ x1: p.wx, y1: p.wy, x2: pDown.wx, y2: pDown.wy });
+                      }
+                    }
+                  }
                   return (
                     <g>
-                      {pts.length === 4 && (
-                        <path
-                          d={`M ${pts[0].wx} ${pts[0].wy} L ${pts[1].wx} ${pts[1].wy} L ${pts[3].wx} ${pts[3].wy} L ${pts[2].wx} ${pts[2].wy} Z`}
-                          fill="none"
+                      {wireSegments.map((seg, sIdx) => (
+                        <line
+                          key={`mw_${sIdx}`}
+                          x1={seg.x1}
+                          y1={seg.y1}
+                          x2={seg.x2}
+                          y2={seg.y2}
                           stroke="#38BDF8"
-                          strokeWidth={1.4 / view.zoom}
+                          strokeWidth={1.3 / view.zoom}
                           strokeDasharray={`${4 / view.zoom} ${3 / view.zoom}`}
                           pointerEvents="none"
                         />
-                      )}
-                      {pts.map((n) => (
-                        <circle
-                          key={n.id}
-                          cx={n.wx}
-                          cy={n.wy}
-                          r={handleR * 1.1}
-                          fill={n.color}
-                          stroke="#FFFFFF"
-                          strokeWidth={2 / view.zoom}
-                          style={{ cursor: 'move' }}
-                          onPointerDown={(e) => {
-                            if (e.pointerType === 'mouse' && e.button !== 0) return;
-                            e.stopPropagation();
-                            setDrag({ kind: 'mesh-node', objId: obj.id, nodeId: n.id });
-                          }}
-                        />
                       ))}
+                      {pts.map((n) => {
+                        const isMeshActive = activeMeshNodeId === n.id;
+                        return (
+                          <g key={n.id}>
+                            {isMeshActive && (
+                              <circle
+                                cx={n.wx}
+                                cy={n.wy}
+                                r={handleR * 1.65}
+                                fill="none"
+                                stroke="#38BDF8"
+                                strokeWidth={1.8 / view.zoom}
+                                pointerEvents="none"
+                              />
+                            )}
+                            <circle
+                              cx={n.wx}
+                              cy={n.wy}
+                              r={handleR * 1.1}
+                              fill={n.color}
+                              fillOpacity={n.opacity ?? 0.9}
+                              stroke={isMeshActive ? '#38BDF8' : '#FFFFFF'}
+                              strokeWidth={2 / view.zoom}
+                              style={{ cursor: 'move' }}
+                              onPointerDown={(e) => {
+                                if (e.pointerType === 'mouse' && e.button !== 0) return;
+                                e.stopPropagation();
+                                setActiveMeshNodeId(n.id);
+                                setDrag({ kind: 'mesh-node', objId: obj.id, nodeId: n.id });
+                              }}
+                            />
+                          </g>
+                        );
+                      })}
                     </g>
                   );
                 }
@@ -4315,25 +6474,27 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                 }
                 const grad = doc.gradients[obj.fill.gradientId];
                 if (grad.type === 'radial') {
-                  const gcx = ox + (grad.cx ?? 0.5) * obj.width;
-                  const gcy = oy + (grad.cy ?? 0.5) * obj.height;
+                  const gCenterLocal = { x: (grad.cx ?? 0.5) * obj.width, y: (grad.cy ?? 0.5) * obj.height };
+                  const gCenterW = objectLocalToWorld(obj, gCenterLocal);
                   const radPx = (grad.r ?? 0.65) * Math.max(obj.width, obj.height);
+                  const radEdgeW = objectLocalToWorld(obj, { x: gCenterLocal.x + radPx, y: gCenterLocal.y });
+                  const radWorld = Math.hypot(radEdgeW.x - gCenterW.x, radEdgeW.y - gCenterW.y);
                   return (
                     <g>
                       <circle
-                        cx={gcx}
-                        cy={gcy}
-                        r={radPx}
+                        cx={gCenterW.x}
+                        cy={gCenterW.y}
+                        r={radWorld}
                         fill="none"
                         stroke="#F59E0B"
                         strokeWidth={1.2 / view.zoom}
                         strokeDasharray={`${5 / view.zoom} ${3 / view.zoom}`}
                         pointerEvents="none"
                       />
-                      <line x1={gcx} y1={gcy} x2={gcx + radPx} y2={gcy} stroke="#F59E0B" strokeWidth={1.5 / view.zoom} pointerEvents="none" />
+                      <line x1={gCenterW.x} y1={gCenterW.y} x2={radEdgeW.x} y2={radEdgeW.y} stroke="#F59E0B" strokeWidth={1.5 / view.zoom} pointerEvents="none" />
                       <circle
-                        cx={gcx}
-                        cy={gcy}
+                        cx={gCenterW.x}
+                        cy={gCenterW.y}
                         r={handleR}
                         fill="#FFFFFF"
                         stroke="#F59E0B"
@@ -4352,8 +6513,8 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                         }}
                       />
                       <circle
-                        cx={gcx + radPx}
-                        cy={gcy}
+                        cx={radEdgeW.x}
+                        cy={radEdgeW.y}
                         r={handleR}
                         fill="#F59E0B"
                         stroke="#FFFFFF"
@@ -4376,13 +6537,12 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                 }
 
                 const rad = ((grad.angle ?? 0) * Math.PI) / 180;
-                const cx = ox + obj.width / 2;
-                const cy = oy + obj.height / 2;
-                const halfSpan = Math.max(obj.width, obj.height) * 0.45;
-                const x1 = cx - Math.cos(rad) * halfSpan;
-                const y1 = cy - Math.sin(rad) * halfSpan;
-                const x2 = cx + Math.cos(rad) * halfSpan;
-                const y2 = cy + Math.sin(rad) * halfSpan;
+                const centerW = objectLocalToWorld(obj, { x: obj.width / 2, y: obj.height / 2 });
+                const halfSpan = Math.max(obj.width * Math.abs(obj.scaleX || 1), obj.height * Math.abs(obj.scaleY || 1)) * 0.45;
+                const x1 = centerW.x - Math.cos(rad) * halfSpan;
+                const y1 = centerW.y - Math.sin(rad) * halfSpan;
+                const x2 = centerW.x + Math.cos(rad) * halfSpan;
+                const y2 = centerW.y + Math.sin(rad) * halfSpan;
                 return (
                   <g>
                     <line x1={x1} y1={y1} x2={x2} y2={y2} stroke="#F59E0B" strokeWidth={2 / view.zoom} pointerEvents="none" />
@@ -4648,8 +6808,9 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         </div>
       )}
 
-      {/* Live Transform, Corner Radius, Anchor Smooth, CAD OSNAP & Polar Telemetry HUD near Cursor */}
+      {/* Live Transform, Corner Radius, Anchor Smooth, Reflect, CAD OSNAP & Polar Telemetry HUD near Cursor */}
       {(drag.kind === 'resize' ||
+        drag.kind === 'shear' ||
         drag.kind === 'rotate' ||
         drag.kind === 'transform-tool' ||
         drag.kind === 'draw-shape' ||
@@ -4658,7 +6819,11 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         drag.kind === 'live-rect-corner' ||
         drag.kind === 'text-path-offset' ||
         drag.kind === 'anchor-smooth' ||
+        drag.kind === 'reflect-axis' ||
         drag.kind === 'measure' ||
+        drag.kind === 'gradient-draw' ||
+        drag.kind === 'artboard-move' ||
+        drag.kind === 'artboard-resize' ||
         activeSnap ||
         activePolarRay) && (
         <div
@@ -4668,6 +6833,32 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
             top: Math.max(28, cursorScreen.y + 18),
           }}
         >
+          {drag.kind === 'gradient-draw' && (() => {
+            const g = doc.gradients[drag.gradientId];
+            return (
+              <span className="text-amber-300">
+                {g?.type === 'radial'
+                  ? `Radial R: ${Math.round((g.r ?? 0.5) * 100)}%`
+                  : `Gradient Angle: ${g?.angle ?? 0}°`}
+              </span>
+            );
+          })()}
+          {(drag.kind === 'artboard-move' || drag.kind === 'artboard-resize') && (() => {
+            const ab = doc.artboards.find((a) => a.id === drag.artboardId);
+            return ab ? (
+              <span className="text-amber-300">
+                {ab.name}: {ab.width}×{ab.height} ({ab.x}, {ab.y})
+              </span>
+            ) : null;
+          })()}
+          {drag.kind === 'reflect-axis' && (() => {
+            const ang = ((-Math.atan2(drag.axisEnd.y - drag.axisStart.y, drag.axisEnd.x - drag.axisStart.x) * 180) / Math.PI + 360) % 360;
+            return (
+              <span className="text-pink-300">
+                Axis {ang.toFixed(0)}° · Hold Alt for mirror copy
+              </span>
+            );
+          })()}
           {drag.kind === 'live-rect-corner' && (
             <span className="text-sky-300">
               Corner Radius: {drag.radius} px (max {drag.maxRadius} px)
@@ -4717,11 +6908,45 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
           {drag.kind === 'resize' &&
             selectionBounds &&
             `W: ${pxToUnit(selectionBounds.width, doc.units)}  H: ${pxToUnit(selectionBounds.height, doc.units)} ${doc.units}`}
-          {drag.kind === 'rotate' && selectedObjects[0] && `Angle: ${selectedObjects[0].rotation || 0}°`}
+          {drag.kind === 'shear' && selectedObjects[0] && (
+            <span className="text-sky-300">
+              Shear X: {selectedObjects[0].skewX || 0}° · Y: {selectedObjects[0].skewY || 0}°
+            </span>
+          )}
+          {drag.kind === 'rotate' && selectedObjects[0] && (
+            <span className="flex items-center gap-2">
+              <span>
+                Angle: {selectedObjects[0].rotation || 0}°
+                {rotationTelemetry ? ` (Δ ${rotationTelemetry.snapResult.deltaRotation >= 0 ? '+' : ''}${rotationTelemetry.snapResult.deltaRotation}°)` : ''}
+              </span>
+              {rotationTelemetry?.snapResult.snapped && rotationTelemetry.snapResult.snapLabel && (
+                <span className="px-1 py-0.5 rounded bg-pink-500/20 text-pink-300 border border-pink-500/40">
+                  {rotationTelemetry.snapResult.snapLabel}
+                </span>
+              )}
+              {rotationTelemetry && (
+                <span className="text-amber-300">
+                  R: {pxToUnit(rotationTelemetry.snapResult.radialDistancePx, doc.units)} {doc.units}
+                </span>
+              )}
+            </span>
+          )}
           {drag.kind === 'transform-tool' &&
             selectedObjects[0] &&
             (drag.tool === 'rotate'
-              ? `Angle: ${selectedObjects[0].rotation || 0}°`
+              ? (
+                <span className="flex items-center gap-2">
+                  <span>
+                    Angle: {selectedObjects[0].rotation || 0}°
+                    {rotationTelemetry ? ` (Δ ${rotationTelemetry.snapResult.deltaRotation >= 0 ? '+' : ''}${rotationTelemetry.snapResult.deltaRotation}°)` : ''}
+                  </span>
+                  {rotationTelemetry?.snapResult.snapped && rotationTelemetry.snapResult.snapLabel && (
+                    <span className="px-1 py-0.5 rounded bg-pink-500/20 text-pink-300 border border-pink-500/40">
+                      {rotationTelemetry.snapResult.snapLabel}
+                    </span>
+                  )}
+                </span>
+              )
               : drag.tool === 'scale'
                 ? `W: ${pxToUnit(selectedObjects[0].width, doc.units)}  H: ${pxToUnit(selectedObjects[0].height, doc.units)} ${doc.units}`
                 : `Skew: ${selectedObjects[0].skewX || 0}° / ${selectedObjects[0].skewY || 0}°`)}

@@ -13,6 +13,8 @@ import { DrawMode, useVectorEditor } from './app/useVectorEditor';
 import { VectorCanvas } from './canvas/VectorCanvas';
 import { MobileWorkspace } from './components/MobileWorkspace';
 import { PresetTemplateModal } from './components/PresetTemplateModal';
+import { PrintStudioModal } from './components/PrintStudioModal';
+import { QrGeneratorModal } from './components/QrGeneratorModal';
 import { StartWorkspace } from './components/StartWorkspace';
 import { StudioModalType, StudioModals } from './components/StudioModals';
 import { TitleMenuBar } from './components/TitleMenuBar';
@@ -21,6 +23,8 @@ import { createDefaultFill, createNewDocument, createVectorObject } from './engi
 import { registerCustomFontBuffer } from './engine/fontOutlineEngine';
 import { nextId, shapeToPathData } from './engine/pathEngine';
 import { DEFAULT_PERSPECTIVE_SETTINGS } from './engine/perspectiveEngine';
+import { generateVectorQrObjects } from './engine/qrEngine';
+import { generateVectorGridObjects } from './engine/vectorGridEngine';
 import { resolveShortcutMatch } from './engine/shortcutRegistry';
 import { PathfinderOp } from './engine/booleanOps';
 import {
@@ -68,6 +72,16 @@ declare global {
       close?: () => void;
       saveVmpFile?: (defaultName: string, content: string) => Promise<boolean>;
       saveExportFile?: (defaultName: string, base64Data: string, mimeType?: string) => Promise<boolean>;
+      getPrinters?: () => Promise<Array<{ name: string; displayName?: string; isDefault?: boolean; status?: number }>>;
+      printHtml?: (payload: {
+        html: string;
+        deviceName?: string;
+        copies?: number;
+        color?: boolean;
+        landscape?: boolean;
+        widthMicrons?: number;
+        heightMicrons?: number;
+      }) => Promise<{ ok: boolean; error?: string }>;
       onOpenFile?: (cb: (content: string, fileName: string) => void) => (() => void) | void;
     };
   }
@@ -109,6 +123,11 @@ export default function App() {
     tab: 'documents',
   });
   const [studioModal, setStudioModal] = useState<StudioModalType>(null);
+  const [qrModalState, setQrModalState] = useState<{ open: boolean; targetPosition: { x: number; y: number } | null }>({
+    open: false,
+    targetPosition: null,
+  });
+  const [printModalOpen, setPrintModalOpen] = useState<boolean>(false);
   const [toolsCollapsed, setToolsCollapsed] = useState<boolean>(false);
   const [panelsCollapsed, setPanelsCollapsed] = useState<boolean>(false);
   const [panelDockSide, setPanelDockSide] = useState<'left' | 'right'>('right');
@@ -575,7 +594,7 @@ export default function App() {
       }
       if (mod && key === 'p') {
         e.preventDefault();
-        window.print();
+        setPrintModalOpen(true);
         return;
       }
       if (mod && e.shiftKey && e.key === ']') {
@@ -918,6 +937,142 @@ export default function App() {
         return;
       }
 
+      if (actionId.startsWith('prop:gradient:')) {
+        const parts = actionId.split(':');
+        const cmd = parts[2];
+        if (cmd === 'apply') {
+          const presetId = parts.slice(3).join(':');
+          const preset = GRADIENT_PRESETS.find((g) => g.id === presetId) ?? GRADIENT_PRESETS[0];
+          if (preset && editor.selectedIds.length > 0) {
+            editor.commitDoc((draft) => {
+              for (const sid of editor.selectedIds) {
+                const obj = draft.objects[sid];
+                if (!obj || obj.locked) continue;
+                const gid = nextId('grad');
+                const cloned = structuredClone(preset);
+                cloned.id = gid;
+                draft.gradients[gid] = cloned;
+                obj.fill = {
+                  type: 'gradient',
+                  color: cloned.stops[0]?.color ?? '#38BDF8',
+                  gradientId: gid,
+                };
+              }
+            }, `Apply Gradient: ${preset?.name ?? 'Gradient'}`);
+          }
+        } else if (cmd === 'toggle-type') {
+          editor.commitDoc((draft) => {
+            const seen = new Set<string>();
+            for (const sid of editor.selectedIds) {
+              const obj = draft.objects[sid];
+              if (!obj || obj.locked || obj.fill.type !== 'gradient' || !obj.fill.gradientId) continue;
+              if (seen.has(obj.fill.gradientId)) continue;
+              seen.add(obj.fill.gradientId);
+              const g = draft.gradients[obj.fill.gradientId];
+              if (g) g.type = g.type === 'linear' ? 'radial' : 'linear';
+            }
+          }, 'Toggle Gradient Type');
+        } else if (cmd === 'reverse') {
+          editor.commitDoc((draft) => {
+            const seen = new Set<string>();
+            for (const sid of editor.selectedIds) {
+              const obj = draft.objects[sid];
+              if (!obj || obj.locked || obj.fill.type !== 'gradient' || !obj.fill.gradientId) continue;
+              if (seen.has(obj.fill.gradientId)) continue;
+              seen.add(obj.fill.gradientId);
+              const g = draft.gradients[obj.fill.gradientId];
+              if (g && g.stops.length > 0) {
+                g.stops = g.stops
+                  .map((s) => ({ ...s, offset: Number((1 - s.offset).toFixed(3)) }))
+                  .sort((a, b) => a.offset - b.offset);
+              }
+            }
+          }, 'Reverse Gradient');
+        }
+        return;
+      }
+
+      if (actionId.startsWith('prop:widthProfile:')) {
+        const mode = actionId.split(':')[2];
+        const nextProfile =
+          mode === 'taper'
+            ? [
+                { t: 0, scale: 0.25 },
+                { t: 0.25, scale: 0.9 },
+                { t: 0.5, scale: 1.2 },
+                { t: 0.75, scale: 0.9 },
+                { t: 1, scale: 0.25 },
+              ]
+            : mode === 'calligraphic'
+              ? [
+                  { t: 0, scale: 0.45 },
+                  { t: 0.25, scale: 1.3 },
+                  { t: 0.5, scale: 0.65 },
+                  { t: 0.75, scale: 1.3 },
+                  { t: 1, scale: 0.45 },
+                ]
+              : undefined;
+        editor.updateSelectedObjects(
+          (o) => ({
+            stroke: {
+              ...o.stroke,
+              type: o.stroke.type === 'none' ? 'solid' : o.stroke.type,
+              width: Math.max(2, o.stroke.width || 4),
+              widthProfile: nextProfile,
+            },
+          }),
+          `Width Profile (${mode})`
+        );
+        return;
+      }
+
+      if (actionId.startsWith('prop:textPathStartOffset:')) {
+        const pct = Math.max(0, Math.min(85, Number(actionId.split(':')[2]) || 0));
+        editor.updateSelectedObjects({ textPathStartOffset: pct }, `Path Text Offset (${pct}%)`);
+        return;
+      }
+
+      if (actionId.startsWith('obj:scale:')) {
+        const factor = Math.max(0.1, Math.min(8, Number(actionId.split(':')[2]) || 1));
+        editor.commitDoc((draft) => {
+          for (const sid of editor.selectedIds) {
+            const obj = draft.objects[sid];
+            if (!obj || obj.locked) continue;
+            const nextW = Math.max(4, Math.round(obj.width * factor));
+            const nextH = Math.max(4, Math.round(obj.height * factor));
+            obj.x = Math.round(obj.x + (obj.width - nextW) / 2);
+            obj.y = Math.round(obj.y + (obj.height - nextH) / 2);
+            obj.width = nextW;
+            obj.height = nextH;
+            if (obj.pathData) {
+              obj.pathData = {
+                ...obj.pathData,
+                points: obj.pathData.points.map((p) => ({
+                  ...p,
+                  x: p.x * factor,
+                  y: p.y * factor,
+                  inHandle: p.inHandle ? { dx: p.inHandle.dx * factor, dy: p.inHandle.dy * factor } : undefined,
+                  outHandle: p.outHandle ? { dx: p.outHandle.dx * factor, dy: p.outHandle.dy * factor } : undefined,
+                })),
+              };
+            }
+            if (obj.type === 'text' && obj.fontSize) {
+              obj.fontSize = Math.max(6, Math.round(obj.fontSize * factor));
+            }
+          }
+        }, `Scale ${Math.round(factor * 100)}%`);
+        return;
+      }
+
+      if (actionId.startsWith('artboard:add:')) {
+        const parts = actionId.split(':');
+        const w = Math.max(100, Number(parts[2]) || 1080);
+        const h = Math.max(100, Number(parts[3]) || 1080);
+        const label = parts.slice(4).join(':') || undefined;
+        editor.addArtboard(w, h, label);
+        return;
+      }
+
       if (actionId.startsWith('pathfinder:')) {
         const op = actionId.slice('pathfinder:'.length) as PathfinderOp;
         editor.applyPathfinder(op);
@@ -981,7 +1136,7 @@ export default function App() {
           );
           break;
         case 'file:print':
-          window.print();
+          setPrintModalOpen(true);
           break;
         case 'file:close':
           closeTab(activeTabId);
@@ -1082,6 +1237,27 @@ export default function App() {
           break;
         case 'obj:rotate-ccw':
           editor.rotateSelected90(-90);
+          break;
+        case 'obj:rotate-45':
+          editor.updateSelectedObjects(
+            (o) => ({ rotation: Number((((o.rotation || 0) + 45) % 360).toFixed(1)) }),
+            'Rotate +45°'
+          );
+          break;
+        case 'obj:reset-skew':
+          editor.updateSelectedObjects({ skewX: 0, skewY: 0 }, 'Reset Shear');
+          break;
+        case 'artboard:delete':
+          if (editor.doc.artboards.length > 1) {
+            const targetId = editor.activeArtboard.id;
+            editor.commitDoc((draft) => {
+              draft.artboards = draft.artboards.filter((a) => a.id !== targetId);
+              if (draft.activeArtboardId === targetId && draft.artboards[0]) {
+                draft.activeArtboardId = draft.artboards[0].id;
+              }
+            }, 'Delete Artboard');
+            editor.setStatusMessage('Removed active artboard');
+          }
           break;
         case 'obj:front':
           editor.arrangeSelected('front');
@@ -1297,6 +1473,24 @@ export default function App() {
         case 'fx:blend-multiply':
           editor.updateSelectedObjects({ blendMode: 'multiply' }, 'Multiply Blend');
           break;
+        case 'fx:zigzag':
+          editor.applyPathDistortEffect('zigzag', { amount: 10, detail: 4, smooth: false });
+          break;
+        case 'fx:zigzag-smooth':
+          editor.applyPathDistortEffect('zigzag', { amount: 10, detail: 4, smooth: true });
+          break;
+        case 'fx:roughen':
+          editor.applyPathDistortEffect('roughen', { amount: 8, detail: 4, seed: Date.now() % 9999 });
+          break;
+        case 'fx:pucker':
+          editor.applyPathDistortEffect('pucker', { amount: 0.38 });
+          break;
+        case 'fx:bloat':
+          editor.applyPathDistortEffect('bloat', { amount: 0.38 });
+          break;
+        case 'fx:twist':
+          editor.applyPathDistortEffect('twist', { amount: 65, detail: 4 });
+          break;
         case 'view:zoom-in':
           editor.setView((v) => ({ ...v, zoom: Math.min(64, Number((v.zoom * 1.25).toFixed(2))) }));
           break;
@@ -1502,6 +1696,12 @@ export default function App() {
       onRoundAnchorCorners={editor.roundAnchorCorners}
       onSmoothAnchorPoint={editor.smoothAnchorPoint}
       onApplyRepeatGrid={editor.applyRepeatGrid}
+      onRequestOpenQrModal={(x, y) =>
+        setQrModalState({
+          open: true,
+          targetPosition: typeof x === 'number' && typeof y === 'number' ? { x, y } : null,
+        })
+      }
       onSetStatus={editor.setStatusMessage}
       isTouchLayout={isMobile}
     />
@@ -1569,7 +1769,16 @@ export default function App() {
     if (pid === 'transform') return <TransformPanel {...advProps} />;
     if (pid === 'character' || pid === 'paragraph') return <CharacterParagraphPanel {...advProps} />;
     if (pid === 'assets') return <AssetLibraryPanel {...advProps} />;
-    if (pid === 'export') return <ExportPanel doc={editor.doc} selectedIds={editor.selectedIds} onStatus={editor.setStatusMessage} />;
+    if (pid === 'export') {
+      return (
+        <ExportPanel
+          doc={editor.doc}
+          selectedIds={editor.selectedIds}
+          onStatus={editor.setStatusMessage}
+          onOpenPrint={() => setPrintModalOpen(true)}
+        />
+      );
+    }
     if (pid === 'ai-assistant') {
       return (
         <AiAssistantPanel
@@ -1751,6 +1960,55 @@ export default function App() {
               onSaveCustomWorkspace={() => setStudioModal('save-workspace')}
               onApplyCustomWorkspace={applyCustomWorkspace}
               onDeleteCustomWorkspace={deleteCustomWorkspace}
+              onOpenQrModal={() => setQrModalState({ open: true, targetPosition: null })}
+              onInsertQuickQr={() => {
+                try {
+                  const ab = editor.activeArtboard;
+                  const size = Math.max(80, Math.round(editor.toolOptions.qrSize || 220));
+                  const res = generateVectorQrObjects({
+                    text: editor.toolOptions.qrText,
+                    errorCorrectionLevel: editor.toolOptions.qrEcc,
+                    moduleStyle: editor.toolOptions.qrStyle,
+                    marginModules: editor.toolOptions.qrMargin,
+                    fgColor: editor.toolOptions.qrFgColor,
+                    bgColor: editor.toolOptions.qrBgColor,
+                    transparentBg: editor.toolOptions.qrTransparentBg,
+                    x: Math.round(ab.x + (ab.width - size) / 2),
+                    y: Math.round(ab.y + (ab.height - size) / 2),
+                    size,
+                    layerId: editor.doc.activeLayerId || editor.doc.layers[0].id,
+                  });
+                  editor.addObjects(res.objects, true, `Insert Vector QR (${res.moduleCount}×${res.moduleCount})`);
+                  editor.setStatusMessage(`Inserted ${res.moduleCount}×${res.moduleCount} vector QR code onto artboard`);
+                } catch (err) {
+                  editor.setStatusMessage(err instanceof Error ? err.message : 'Unable to generate QR code');
+                }
+              }}
+              onInsertVectorGrid={() => {
+                const ab = editor.activeArtboard;
+                const w = Math.min(480, Math.max(180, Math.round(ab.width * 0.5)));
+                const h = Math.min(480, Math.max(180, Math.round(ab.height * 0.5)));
+                const res = generateVectorGridObjects({
+                  x: Math.round(ab.x + (ab.width - w) / 2),
+                  y: Math.round(ab.y + (ab.height - h) / 2),
+                  width: w,
+                  height: h,
+                  pattern: editor.toolOptions.vectorGridPattern,
+                  cols: editor.toolOptions.vectorGridCols,
+                  rows: editor.toolOptions.vectorGridRows,
+                  strokeColor: editor.toolOptions.defaultStroke,
+                  strokeWidth: Math.max(1, editor.toolOptions.strokeWidth || 1.5),
+                  dotRadius: editor.toolOptions.vectorGridDotRadius,
+                  fillColor: editor.toolOptions.defaultFillNone ? editor.toolOptions.defaultStroke : editor.toolOptions.defaultFill,
+                  includeBorder: editor.toolOptions.vectorGridIncludeBorder,
+                  opacity: editor.toolOptions.defaultOpacity ?? 1,
+                  layerId: editor.doc.activeLayerId || editor.doc.layers[0].id,
+                });
+                editor.addObjects(res.objects, true, `Generate Vector ${editor.toolOptions.vectorGridPattern} Grid`);
+                editor.setStatusMessage(`Generated ${res.rootGroup.name} (${res.elementCount} vector objects)`);
+              }}
+              liveSyncEnabled={editor.liveSyncEnabled}
+              onToggleLiveSync={() => editor.setLiveSyncEnabled((v) => !v)}
             />
           )}
 
@@ -1856,6 +2114,13 @@ export default function App() {
                     onRefreshCustomFonts={() => {
                       void refreshCustomFonts();
                     }}
+                    onOpenPrint={() => setPrintModalOpen(true)}
+                    onApplyLiveCompound={editor.applyLiveCompoundBoolean}
+                    onApplyWarpPreset={editor.applyWarpPreset}
+                    onApplyPathDistortEffect={editor.applyPathDistortEffect}
+                    onReplaceDoc={editor.replaceDocument}
+                    liveSyncEnabled={editor.liveSyncEnabled}
+                    onToggleLiveSync={() => editor.setLiveSyncEnabled((v) => !v)}
                   />
                 ) : null;
 
@@ -2199,14 +2464,16 @@ export default function App() {
                       <div className="hidden lg:flex items-center gap-0.5">
                         {(
                           [
-                            { key: 'snapEndpoints', short: 'END', title: 'Snap End Point' },
-                            { key: 'snapMidpoints', short: 'MID', title: 'Snap Mid Point' },
-                            { key: 'snapIntersections', short: 'INT', title: 'Snap Intersection Point' },
-                            { key: 'snapPerpendicular', short: 'PERP', title: 'Snap Perpendicular Point' },
-                            { key: 'snapVertices', short: 'VTX', title: 'Snap Vertex Point' },
+                            { key: 'snapEndpoints', short: 'END', title: 'Snap End Point', defaultOn: true },
+                            { key: 'snapMidpoints', short: 'MID', title: 'Snap Mid Point', defaultOn: true },
+                            { key: 'snapCenters', short: 'CTR', title: 'Snap Center Point', defaultOn: true },
+                            { key: 'snapIntersections', short: 'INT', title: 'Snap Intersection Point', defaultOn: true },
+                            { key: 'snapPerpendicular', short: 'PERP', title: 'Snap Perpendicular Point', defaultOn: true },
+                            { key: 'snapVertices', short: 'VTX', title: 'Snap Vertex Point', defaultOn: true },
+                            { key: 'snapNearest', short: 'EDGE', title: 'Snap Nearest On-Edge Point', defaultOn: false },
                           ] as const
                         ).map((item) => {
-                          const active = editor.view[item.key] ?? true;
+                          const active = editor.view[item.key] ?? item.defaultOn;
                           return (
                             <button
                               key={item.key}
@@ -2215,7 +2482,7 @@ export default function App() {
                               onClick={() =>
                                 editor.setView((v) => ({
                                   ...v,
-                                  [item.key]: !(v[item.key] ?? true),
+                                  [item.key]: !(v[item.key] ?? item.defaultOn),
                                 }))
                               }
                               className={`px-1 py-0.5 rounded text-[9px] font-mono-tabular border transition-colors ${
@@ -2349,6 +2616,28 @@ export default function App() {
         setPreferences={editor.setPreferences}
         onSaveCustomWorkspace={saveCustomWorkspace}
         onDeleteCustomWorkspace={deleteCustomWorkspace}
+      />
+
+      <QrGeneratorModal
+        isOpen={qrModalState.open}
+        onClose={() => setQrModalState({ open: false, targetPosition: null })}
+        activeArtboard={editor.activeArtboard}
+        activeLayerId={editor.doc.activeLayerId || editor.doc.layers[0].id}
+        targetPosition={qrModalState.targetPosition}
+        toolOptions={editor.toolOptions}
+        onUpdateToolOptions={editor.setToolOptions}
+        onInsertQrObjects={(objs, label) => {
+          editor.addObjects(objs, true, label);
+          editor.setStatusMessage(label);
+        }}
+      />
+
+      <PrintStudioModal
+        isOpen={printModalOpen}
+        onClose={() => setPrintModalOpen(false)}
+        doc={editor.doc}
+        selectedIds={editor.selectedIds}
+        onStatus={editor.setStatusMessage}
       />
     </>
   );

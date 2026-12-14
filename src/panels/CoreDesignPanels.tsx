@@ -17,9 +17,14 @@ import {
   Upload,
   Download,
 } from 'lucide-react';
+import { createMeshGridNodes, subdivideMeshGrid } from '../engine/advancedToolsEngine';
 import { PathfinderOp } from '../engine/booleanOps';
 import {
   cmykToHex,
+  ColorHarmonyScheme,
+  evaluateWcagContrast,
+  generateColorHarmony,
+  getPrintInkCoverage,
   hexToCmyk,
   hexToHsl,
   hexToRgb,
@@ -37,7 +42,7 @@ import {
   shapeToPathData,
   WIDTH_PROFILE_PRESETS,
 } from '../engine/pathEngine';
-import { Artboard, GradientDef, MeshGradientNode, VectorDocument, VectorObject } from '../engine/types';
+import { Artboard, GradientDef, VectorDocument, VectorObject } from '../engine/types';
 import {
   CORNER_RADIUS_PRESETS,
   GRADIENT_PRESETS,
@@ -61,6 +66,7 @@ interface SharedPanelProps {
   onDeleteLayer: (id: string) => void;
   onDuplicateLayer: (id: string) => void;
   onAddObjects?: (items: VectorObject[], selectNew?: boolean, label?: string) => void;
+  onApplyLiveCompound?: (op: 'unite' | 'subtract' | 'intersect' | 'exclude') => void;
   onStatus?: (msg: string) => void;
   defaultFillColor?: string;
   defaultStrokeColor?: string;
@@ -548,6 +554,7 @@ export const LayersPanel: React.FC<SharedPanelProps> = ({
 
 export const ColorPanel: React.FC<SharedPanelProps> = ({
   selectedObjects,
+  onCommitDoc,
   onUpdateSelected,
   defaultFillColor = '#38BDF8',
   defaultStrokeColor = '#0F172A',
@@ -566,6 +573,7 @@ export const ColorPanel: React.FC<SharedPanelProps> = ({
     onChangeSwatchTarget?.(t);
   };
   const [mode, setMode] = useState<'RGB' | 'HSL' | 'CMYK'>('RGB');
+  const [harmonyScheme, setHarmonyScheme] = useState<ColorHarmonyScheme>('analogous');
   const [pickingSpectrum, setPickingSpectrum] = useState(false);
   const obj = selectedObjects[0];
   const fillHex = normalizeHex(obj?.fill.color ?? defaultFillColor);
@@ -914,6 +922,97 @@ export const ColorPanel: React.FC<SharedPanelProps> = ({
             'linear-gradient(to bottom, rgba(255,255,255,0.75) 0%, rgba(255,255,255,0) 45%, rgba(0,0,0,0) 55%, rgba(0,0,0,0.85) 100%), linear-gradient(to right, #FF0000 0%, #FFFF00 17%, #00FF00 33%, #00FFFF 50%, #0000FF 67%, #FF00FF 83%, #FF0000 100%)',
         }}
       />
+
+      {/* Color Harmony Generator + WCAG 2.1 Contrast & Print Ink (TAC) */}
+      {(() => {
+        const harmonyColors = generateColorHarmony(activeHex, harmonyScheme);
+        const contrastRefBg = target === 'fill' ? (strokeNone ? '#FFFFFF' : strokeHex) : (fillNone ? '#FFFFFF' : fillHex);
+        const wcag = evaluateWcagContrast(activeHex, contrastRefBg);
+        const ink = getPrintInkCoverage(activeHex);
+        return (
+          <div className="pt-2 border-t border-[var(--vm-border-subtle)] space-y-2">
+            <div className="flex items-center justify-between gap-1.5">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--vm-text-muted)]">
+                Color Harmony
+              </span>
+              <div className="flex items-center gap-1">
+                <select
+                  aria-label="Color Harmony Scheme"
+                  value={harmonyScheme}
+                  onChange={(e) => setHarmonyScheme(e.target.value as ColorHarmonyScheme)}
+                  className="px-1.5 py-0.5 rounded-xs bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-[10px]"
+                >
+                  <option value="analogous">Analogous</option>
+                  <option value="complementary">Complementary</option>
+                  <option value="triadic">Triadic</option>
+                  <option value="split-complementary">Split-Comp</option>
+                  <option value="tetradic">Tetradic</option>
+                  <option value="monochromatic">Tints &amp; Shades</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onCommitDoc((d) => {
+                      for (const hex of harmonyColors) {
+                        if (!d.swatches.some((s) => s.color.toUpperCase() === hex.toUpperCase())) {
+                          d.swatches.push({ id: nextId('sw'), name: `${harmonyScheme} ${hex}`, color: hex, custom: true });
+                        }
+                      }
+                    }, `Save ${harmonyScheme} Harmony`)
+                  }
+                  title="Add Harmony Colors to Swatches"
+                  className="px-1.5 py-0.5 rounded-xs bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500 text-[10px]"
+                >
+                  +Swatches
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-5 gap-1">
+              {harmonyColors.map((hex, idx) => (
+                <button
+                  key={`${hex}_${idx}`}
+                  type="button"
+                  onClick={() => applyHex(hex)}
+                  title={`Apply ${hex} to ${target}`}
+                  className="h-5 rounded-[2px] border border-white/15 hover:scale-[1.04] transition-transform relative"
+                  style={{ backgroundColor: hex }}
+                >
+                  {hex.toUpperCase() === activeHex.toUpperCase() && (
+                    <span className="absolute inset-x-1 bottom-0.5 h-0.5 bg-white/90" />
+                  )}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center justify-between gap-2 text-[10px] pt-0.5">
+              <div className="flex items-center gap-1.5 text-[var(--vm-text-secondary)]">
+                <span className="text-[var(--vm-text-muted)]">Contrast:</span>
+                <span className="font-mono-tabular font-semibold text-[var(--vm-text-primary)]">{wcag.ratio}:1</span>
+                <span
+                  className={`font-mono-tabular font-semibold ${
+                    wcag.aaaNormal
+                      ? 'text-emerald-400'
+                      : wcag.aaNormal
+                        ? 'text-sky-400'
+                        : wcag.aaLarge
+                          ? 'text-amber-400'
+                          : 'text-rose-400'
+                  }`}
+                >
+                  {wcag.grade}
+                </span>
+              </div>
+              <div
+                className={`font-mono-tabular ${ink.exceedsTacLimit ? 'text-amber-400 font-semibold' : 'text-[var(--vm-text-muted)]'}`}
+                title="CMYK Total Area Coverage (recommended <= 300% for offset print)"
+              >
+                TAC {ink.totalInkPct}%{ink.exceedsTacLimit ? '!' : ''}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };
@@ -1397,6 +1496,7 @@ export const AlignPanel: React.FC<SharedPanelProps> = ({ onAlign, onDistribute }
 export const PathfinderPanel: React.FC<SharedPanelProps> = ({
   selectedObjects,
   onPathfinder,
+  onApplyLiveCompound,
   onOffsetPath,
   onOutlineStroke,
   onSimplifyPath,
@@ -1446,6 +1546,32 @@ export const PathfinderPanel: React.FC<SharedPanelProps> = ({
           ))}
         </div>
       </div>
+
+      {onApplyLiveCompound && (
+        <div className="pt-2.5 border-t border-[var(--vm-border-subtle)] space-y-1.5">
+          <div className="text-[11px] font-semibold text-[var(--vm-text-secondary)]">Live Compound (Non-Destructive)</div>
+          <div className="grid grid-cols-2 gap-1">
+            {(
+              [
+                ['unite', 'Compound Unite'],
+                ['subtract', 'Compound Subtract'],
+                ['intersect', 'Compound Intersect'],
+                ['exclude', 'Compound Exclude'],
+              ] as const
+            ).map(([op, label]) => (
+              <button
+                key={op}
+                type="button"
+                disabled={selectedObjects.length < 2}
+                onClick={() => onApplyLiveCompound(op)}
+                className="px-2 py-1 rounded bg-[var(--vm-bg-elevated)] hover:border-sky-500 border border-[var(--vm-border)] text-[10px] text-left disabled:opacity-40"
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* CAD Path Operations */}
       <div className="pt-2.5 border-t border-[var(--vm-border-subtle)] space-y-2">
@@ -1539,27 +1665,23 @@ export const GradientPanel: React.FC<SharedPanelProps> = ({
   onUpdateSelected,
   onApplyGradient,
 }) => {
+  const [activeMeshNodeIdx, setActiveMeshNodeIdx] = useState(0);
   const obj = selectedObjects[0];
   const activeGrad =
     obj?.fill.type === 'gradient' && obj.fill.gradientId ? doc.gradients[obj.fill.gradientId] : undefined;
 
-  const applyMeshPreset = (colors: [string, string, string, string]) => {
+  const applyMeshPreset = (gridSize: 2 | 3 | 4) => {
     if (!obj) return;
-    const nodes: MeshGradientNode[] = [
-      { id: nextId('mn'), row: 0, col: 0, xRatio: 0.15, yRatio: 0.15, color: colors[0], opacity: 0.95 },
-      { id: nextId('mn'), row: 0, col: 1, xRatio: 0.85, yRatio: 0.15, color: colors[1], opacity: 0.95 },
-      { id: nextId('mn'), row: 1, col: 0, xRatio: 0.15, yRatio: 0.85, color: colors[2], opacity: 0.95 },
-      { id: nextId('mn'), row: 1, col: 1, xRatio: 0.85, yRatio: 0.85, color: colors[3], opacity: 0.95 },
-    ];
+    const mesh = createMeshGridNodes(gridSize, gridSize, ['#38BDF8', '#A855F7', '#10B981', '#F59E0B']);
     onUpdateSelected(
       {
         fill: {
           type: 'mesh',
-          color: colors[0],
-          mesh: { rows: 2, cols: 2, nodes },
+          color: '#38BDF8',
+          mesh,
         },
       },
-      'Apply Gradient Mesh'
+      `Apply ${gridSize}×${gridSize} Mesh Gradient`
     );
   };
 
@@ -1588,44 +1710,106 @@ export const GradientPanel: React.FC<SharedPanelProps> = ({
         </div>
       </div>
 
-      {/* Gradient Mesh Fill */}
+      {/* Gradient Mesh Fill (2x2, 3x3, 4x4 + Subdivide) */}
       <div className="pt-2 border-t border-[var(--vm-border-subtle)] space-y-2">
-        <div className="flex items-center justify-between">
-          <span className="text-[11px] font-semibold text-[var(--vm-text-secondary)]">2×2 Mesh Gradient</span>
-          <button
-            type="button"
-            disabled={!obj}
-            onClick={() => applyMeshPreset(['#38BDF8', '#A855F7', '#10B981', '#F59E0B'])}
-            className="px-2 py-0.5 rounded bg-sky-600/20 border border-sky-500/40 text-sky-300 text-[10px] disabled:opacity-40"
-          >
-            Create Mesh
-          </button>
-        </div>
-        {obj?.fill.type === 'mesh' && obj.fill.mesh && (
-          <div className="grid grid-cols-2 gap-1.5">
-            {obj.fill.mesh.nodes.map((node, idx) => (
-              <label
-                key={node.id}
-                className="flex items-center justify-between px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)]"
+        <div className="flex items-center justify-between gap-1">
+          <span className="text-[11px] font-semibold text-[var(--vm-text-secondary)]">Mesh Gradient</span>
+          <div className="flex items-center gap-1">
+            {([2, 3, 4] as const).map((sz) => (
+              <button
+                key={sz}
+                type="button"
+                disabled={!obj}
+                onClick={() => applyMeshPreset(sz)}
+                className="px-1.5 py-0.5 rounded bg-sky-600/20 border border-sky-500/40 text-sky-300 text-[10px] font-mono-tabular disabled:opacity-40"
               >
-                <span className="text-[10px] text-[var(--vm-text-muted)]">Node {idx + 1}</span>
-                <input
-                  type="color"
-                  value={normalizeHex(node.color)}
-                  onChange={(e) => {
-                    const col = e.target.value;
-                    onUpdateSelected((o) => {
-                      if (!o.fill.mesh) return {};
-                      const nodes = o.fill.mesh.nodes.map((n, nIdx) => (nIdx === idx ? { ...n, color: col } : n));
-                      return { fill: { ...o.fill, mesh: { ...o.fill.mesh, nodes } } };
-                    }, 'Mesh Node Color');
-                  }}
-                  className="w-6 h-5 rounded border border-[var(--vm-border)] bg-transparent cursor-pointer"
-                />
-              </label>
+                {sz}×{sz}
+              </button>
             ))}
+            {obj?.fill.type === 'mesh' && obj.fill.mesh && obj.fill.mesh.rows < 5 && (
+              <button
+                type="button"
+                onClick={() => {
+                  const next = subdivideMeshGrid(obj.fill.mesh!, obj.fill.mesh!.rows + 1, obj.fill.mesh!.cols + 1);
+                  onUpdateSelected({ fill: { ...obj.fill, mesh: next } }, 'Subdivide Mesh');
+                }}
+                className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500 text-[10px]"
+              >
+                +Subdiv
+              </button>
+            )}
           </div>
-        )}
+        </div>
+        {obj?.fill.type === 'mesh' && obj.fill.mesh && (() => {
+          const safeIdx = Math.min(activeMeshNodeIdx, obj.fill.mesh.nodes.length - 1);
+          const activeNode = obj.fill.mesh.nodes[safeIdx];
+          const activeOpacityPct = Math.round((activeNode?.opacity ?? 0.9) * 100);
+          return (
+            <div className="space-y-2">
+              {activeNode && (
+                <div className="p-2 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] space-y-1.5">
+                  <div className="flex items-center justify-between text-[10px]">
+                    <span className="font-medium text-sky-400">Active Node #{safeIdx + 1} Opacity</span>
+                    <span className="font-mono-tabular text-[var(--vm-text-secondary)]">{activeOpacityPct}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    value={activeOpacityPct}
+                    onChange={(e) => {
+                      const nextOp = Math.max(0, Math.min(1, Number(e.target.value) / 100));
+                      onUpdateSelected((o) => {
+                        if (!o.fill.mesh) return {};
+                        const nodes = o.fill.mesh.nodes.map((n, nIdx) =>
+                          nIdx === safeIdx ? { ...n, opacity: nextOp } : n
+                        );
+                        return { fill: { ...o.fill, mesh: { ...o.fill.mesh, nodes } } };
+                      }, 'Mesh Node Opacity');
+                    }}
+                    className="w-full accent-sky-500"
+                  />
+                </div>
+              )}
+              <div className="grid grid-cols-2 gap-1.5">
+                {obj.fill.mesh.nodes.map((node, idx) => {
+                  const isFocused = idx === safeIdx;
+                  return (
+                    <div
+                      key={node.id}
+                      onClick={() => setActiveMeshNodeIdx(idx)}
+                      className={`flex items-center justify-between px-2 py-1 rounded border cursor-pointer ${
+                        isFocused
+                          ? 'bg-sky-500/10 border-sky-500/60'
+                          : 'bg-[var(--vm-bg-elevated)] border-[var(--vm-border)]'
+                      }`}
+                    >
+                      <span className="text-[10px] text-[var(--vm-text-muted)] font-mono-tabular">
+                        N{idx + 1} · {Math.round((node.opacity ?? 0.9) * 100)}%
+                      </span>
+                      <input
+                        type="color"
+                        aria-label={`Mesh Node ${idx + 1} Color`}
+                        value={normalizeHex(node.color)}
+                        onClick={() => setActiveMeshNodeIdx(idx)}
+                        onChange={(e) => {
+                          const col = e.target.value;
+                          setActiveMeshNodeIdx(idx);
+                          onUpdateSelected((o) => {
+                            if (!o.fill.mesh) return {};
+                            const nodes = o.fill.mesh.nodes.map((n, nIdx) => (nIdx === idx ? { ...n, color: col } : n));
+                            return { fill: { ...o.fill, mesh: { ...o.fill.mesh, nodes } } };
+                          }, 'Mesh Node Color');
+                        }}
+                        className="w-6 h-5 rounded border border-[var(--vm-border)] bg-transparent cursor-pointer"
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })()}
       </div>
 
       {activeGrad && (
