@@ -56,7 +56,10 @@ export type ToolId =
   | 'text'
   | 'vertical-text'
   | 'area-type'
-  | 'type-on-path';
+  | 'type-on-path'
+  | 'live-paint'
+  | 'touch-type'
+  | 'puppet-warp';
 
 export type PanelId =
   | 'properties'
@@ -76,7 +79,10 @@ export type PanelId =
   | 'assets'
   | 'export'
   | 'doc-info'
-  | 'ai-assistant';
+  | 'ai-assistant'
+  | 'graphic-styles'
+  | 'actions'
+  | 'links';
 
 export interface Point2D {
   x: number;
@@ -109,15 +115,25 @@ export interface GradientStop {
   opacity: number; // 0 to 1
 }
 
+export interface FreeformGradientPoint {
+  id: string;
+  xRatio: number; // 0..1 within bounds
+  yRatio: number; // 0..1 within bounds
+  color: string;
+  radius?: number; // 0.1..1.2
+  opacity?: number;
+}
+
 export interface GradientDef {
   id: string;
   name: string;
-  type: 'linear' | 'radial';
+  type: 'linear' | 'radial' | 'freeform';
   angle: number; // degrees for linear
   cx?: number; // 0..1 for radial
   cy?: number; // 0..1 for radial
   r?: number; // 0..1 for radial
   stops: GradientStop[];
+  freeformPoints?: FreeformGradientPoint[];
 }
 
 export interface MeshGradientNode {
@@ -128,6 +144,10 @@ export interface MeshGradientNode {
   yRatio: number; // 0..1 within object bounds
   color: string;
   opacity?: number;
+  txIn?: number; // Bezier tangent offsets in ratio space
+  tyIn?: number;
+  txOut?: number;
+  tyOut?: number;
 }
 
 export interface MeshGradientDef {
@@ -137,13 +157,30 @@ export interface MeshGradientDef {
 }
 
 export interface PaintStyle {
-  type: 'none' | 'solid' | 'gradient' | 'mesh';
+  type: 'none' | 'solid' | 'gradient' | 'mesh' | 'pattern';
   color: string;
   gradientId?: string;
   mesh?: MeshGradientDef;
+  patternId?: string;
+  patternScale?: number;
+  patternRotation?: number;
+  globalSwatchId?: string;
 }
 
 export type ArrowHeadType = 'none' | 'arrow' | 'circle' | 'diamond';
+export type StrokeAlign = 'center' | 'inside' | 'outside';
+export type StrokeAlignMode = StrokeAlign;
+export type BrushCategory = 'none' | 'calligraphic' | 'art' | 'pattern' | 'scatter';
+
+export interface VectorBrushDef {
+  type: BrushCategory;
+  presetId: string;
+  size?: number;
+  angle?: number; // calligraphic nib angle
+  roundness?: number; // 0.1..1
+  spacing?: number; // scatter / pattern spacing
+  scatter?: number; // 0..1 random spread
+}
 
 export interface WidthProfileNode {
   t: number; // 0..1 normalized position along path
@@ -155,6 +192,7 @@ export interface StrokeStyle {
   color: string;
   gradientId?: string;
   width: number;
+  align?: StrokeAlign;
   dashArray: number[];
   lineCap: 'butt' | 'round' | 'square';
   lineJoin: 'miter' | 'round' | 'bevel';
@@ -162,6 +200,8 @@ export interface StrokeStyle {
   startArrow: ArrowHeadType;
   endArrow: ArrowHeadType;
   widthProfile?: WidthProfileNode[];
+  brush?: VectorBrushDef;
+  globalSwatchId?: string;
 }
 
 export interface DropShadowEffect {
@@ -210,6 +250,144 @@ export interface TextSpanStyle {
   fontSize?: number;
 }
 
+export interface LetterTransform {
+  index: number;
+  dx?: number;
+  dy?: number;
+  scale?: number;
+  rotate?: number;
+}
+
+export type LiveAppearanceEffect =
+  | { id: string; enabled: boolean; type: 'offset-path'; offset: number }
+  | { id: string; enabled: boolean; type: 'zigzag'; amount: number; detail: number; smooth: boolean }
+  | { id: string; enabled: boolean; type: 'roughen'; amount: number; detail: number; smooth: boolean; seed: number }
+  | { id: string; enabled: boolean; type: 'pucker-bloat'; amount: number }
+  | { id: string; enabled: boolean; type: 'twist'; amount: number }
+  | { id: string; enabled: boolean; type: 'warp'; preset: WarpPresetId; bend: number }
+  | {
+      id: string;
+      enabled: boolean;
+      type: 'transform';
+      dx: number;
+      dy: number;
+      scaleX: number;
+      scaleY: number;
+      rotate: number;
+      copies?: number;
+    }
+  | {
+      id: string;
+      enabled: boolean;
+      type: '3d-extrude';
+      depth: number;
+      bevel: number;
+      angleDeg: number;
+      pitchDeg: number;
+      shadeIntensity: number;
+    };
+
+export type LiveEffectType = LiveAppearanceEffect['type'];
+export type TextListStyle = 'none' | 'bullet' | 'numbered';
+export type PatternTileMode = 'grid' | 'brick-row' | 'brick-col' | 'hex';
+
+export interface PatternPrimitive {
+  kind: 'circle' | 'rect' | 'line' | 'polygon';
+  x: number;
+  y: number;
+  width?: number;
+  height?: number;
+  r?: number;
+  x2?: number;
+  y2?: number;
+  points?: string;
+  fill?: string;
+  stroke?: string;
+  strokeWidth?: number;
+}
+
+export interface PatternDef {
+  id: string;
+  name: string;
+  tileMode: PatternTileMode;
+  width: number;
+  height: number;
+  background?: string;
+  primitives: PatternPrimitive[];
+}
+
+export interface GraphicStyleDef {
+  id: string;
+  name: string;
+  fill: PaintStyle;
+  stroke: StrokeStyle;
+  opacity: number;
+  blendMode: BlendModeType;
+  effects: ObjectEffects;
+  extraFills?: Array<{ id: string; fill: PaintStyle; opacity: number }>;
+  extraStrokes?: Array<{ id: string; stroke: StrokeStyle; opacity: number }>;
+  liveEffects?: LiveAppearanceEffect[];
+}
+
+export interface TextStyleDef {
+  id: string;
+  name: string;
+  fontFamily: string;
+  fontSize: number;
+  fontWeight: number | string;
+  fontStyle?: 'normal' | 'italic';
+  letterSpacing: number;
+  lineHeight: number;
+  color: string;
+  fillColor?: string;
+  textAlign?: 'left' | 'center' | 'right' | 'justify';
+  listStyle?: 'none' | 'bullet' | 'numbered';
+}
+
+export interface LivePaintRegion {
+  id: string;
+  pathData: PathData;
+  fillColor: string;
+  seedPoint: Point2D;
+}
+
+export interface LivePaintGroupData {
+  gapSize: 'small' | 'medium' | 'large';
+  regions: LivePaintRegion[];
+}
+
+export interface PuppetPin {
+  id: string;
+  x: number;
+  y: number;
+  origX: number;
+  origY: number;
+}
+
+export interface LinkAssetInfo {
+  filename: string;
+  status: 'embedded' | 'linked' | 'modified';
+  sourceUrl?: string;
+  updatedAt: string;
+  dimensions?: { width: number; height: number };
+}
+
+export interface ActionStep {
+  id: string;
+  label: string;
+  commandId: string;
+  params?: Record<string, unknown>;
+}
+
+export interface ActionMacroDef {
+  id: string;
+  name: string;
+  steps: ActionStep[];
+  createdAt: string;
+}
+
+export type IccProfileId = 'srgb' | 'swop-v2' | 'fogra39' | 'japan-2001';
+
 export type WarpPresetId = 'arc' | 'arch' | 'bulge' | 'flag' | 'wave' | 'fisheye';
 export type GraphChartType = 'bar' | 'line' | 'donut';
 export type SymbolStampPreset = 'star' | 'sparkle' | 'heart' | 'badge' | 'hexagon' | 'bolt';
@@ -249,6 +427,8 @@ export interface VectorObject {
   effects: ObjectEffects;
   extraFills?: Array<{ id: string; fill: PaintStyle; opacity: number }>;
   extraStrokes?: Array<{ id: string; stroke: StrokeStyle; opacity: number }>;
+  liveEffects?: LiveAppearanceEffect[];
+  graphicStyleId?: string;
   visible: boolean;
   locked: boolean;
 
@@ -261,38 +441,50 @@ export interface VectorObject {
   spikes?: number;
   innerRadiusRatio?: number;
 
-  // Path / Line
+  // Path / Line / Puppet Warp
   pathData?: PathData;
   compoundPaths?: PathData[];
   isCompoundPath?: boolean;
+  puppetBasePathData?: PathData;
+  puppetPins?: PuppetPin[];
 
-  // Text
+  // Text & Editorial
   text?: string;
   fontFamily?: string;
   fontSize?: number;
   fontWeight?: number | string;
   fontStyle?: 'normal' | 'italic';
   textDecoration?: 'none' | 'underline';
-  textAlign?: 'left' | 'center' | 'right';
+  textAlign?: 'left' | 'center' | 'right' | 'justify';
   letterSpacing?: number;
   lineHeight?: number;
   paragraphSpacing?: number;
+  baselineShift?: number;
+  opticalKerning?: boolean;
+  listStyle?: 'none' | 'bullet' | 'numbered';
   verticalText?: boolean;
   textBoxMode?: 'point' | 'area';
   textColumns?: number;
   textColumnGap?: number;
   textSpans?: TextSpanStyle[];
+  letterTransforms?: LetterTransform[];
   textOnPathData?: PathData;
   textPathStartOffset?: number;
+  threadedNextId?: string;
+  threadedPrevId?: string;
+  textStyleId?: string;
+  textWrap?: { enabled: boolean; offset: number };
 
-  // Image
+  // Image / Linked Asset
   src?: string;
   mimeType?: string;
+  linkInfo?: LinkAssetInfo;
 
-  // Group / Clipping / Symbols / Blend / Live Boolean / Print
+  // Group / Clipping / Symbols / Blend / Live Boolean / Live Paint / Print
   childrenIds?: string[];
   isClippingMask?: boolean;
   compoundOp?: 'unite' | 'subtract' | 'intersect' | 'exclude';
+  livePaint?: LivePaintGroupData;
   symbolId?: string;
   blendGroup?: {
     steps: number;
@@ -300,6 +492,7 @@ export interface VectorObject {
     sourceBId?: string;
   };
   overprintFill?: boolean;
+  overprintStroke?: boolean;
 }
 
 export interface SymbolDef {
@@ -343,6 +536,7 @@ export interface SwatchItem {
   color: string;
   custom?: boolean;
   isSpot?: boolean;
+  isGlobal?: boolean;
 }
 
 export interface VectorDocument {
@@ -353,6 +547,7 @@ export interface VectorDocument {
   updatedAt: string;
   units: UnitType;
   colorMode: ColorMode;
+  iccProfile?: IccProfileId;
   resolution: number;
   bleed: number;
   artboards: Artboard[];
@@ -361,6 +556,10 @@ export interface VectorDocument {
   activeLayerId: string;
   objects: Record<string, VectorObject>;
   gradients: Record<string, GradientDef>;
+  patterns?: Record<string, PatternDef>;
+  graphicStyles?: GraphicStyleDef[];
+  textStyles?: TextStyleDef[];
+  actions?: ActionMacroDef[];
   swatches: SwatchItem[];
   guides: GuideLine[];
   gridSize: number;
@@ -424,6 +623,8 @@ export interface ViewSettings {
   perspective?: PerspectiveSettings;
   showEdges: boolean;
   presentationMode: boolean;
+  viewMode?: 'preview' | 'outline' | 'pixel' | 'overprint';
+  livePaintGapSize?: 'small' | 'medium' | 'large';
 }
 
 export interface HistoryEntry {

@@ -1,10 +1,13 @@
 import { strToU8, zipSync } from 'fflate';
 import { jsPDF } from 'jspdf';
 import { layoutMultiColumnAreaText } from '../engine/advancedToolsEngine';
+import { evaluateObjectAppearanceStack } from '../engine/appearanceStackEngine';
 import { runPathfinderOperation } from '../engine/booleanOps';
+import { buildBrushRenderPaths } from '../engine/brushEngine';
 import { hexToRgb } from '../engine/colorEngine';
 import { hasActiveObjectEffects } from '../engine/effectsEngine';
 import { convertTextObjectToGlyphOutlines, wrapTextLines } from '../engine/fontOutlineEngine';
+import { renderPatternDefToSvg } from '../engine/patternEngine';
 import {
   buildVariableWidthOutlinePathData,
   pathDataToSvgD,
@@ -22,7 +25,7 @@ export interface PrintMarksOptions {
 }
 
 export interface ExportOptions {
-  format: 'svg' | 'png' | 'jpg' | 'webp' | 'pdf' | 'dxf' | 'vmp';
+  format: 'svg' | 'png' | 'jpg' | 'webp' | 'pdf' | 'dxf' | 'eps' | 'ai' | 'vmp';
   scope: 'artboard' | 'selection' | 'all-artboards';
   scale: number;
   transparentBg: boolean;
@@ -103,6 +106,24 @@ function escapeXml(str: string): string {
 }
 
 function renderGradientDef(g: GradientDef): string {
+  if (g.type === 'freeform' && g.freeformPoints?.length) {
+    const pts = g.freeformPoints;
+    const rads = pts
+      .map(
+        (fp, idx) =>
+          `<radialGradient id="${g.id}_fp_${idx}" cx="${Math.round(fp.xRatio * 100)}%" cy="${Math.round(
+            fp.yRatio * 100
+          )}%" r="${Math.round((fp.radius ?? 0.65) * 100)}%"><stop offset="0%" stop-color="${fp.color}" stop-opacity="${
+            fp.opacity ?? 0.95
+          }" /><stop offset="100%" stop-color="${fp.color}" stop-opacity="0" /></radialGradient>`
+      )
+      .join('');
+    const layers = [
+      `<rect x="0" y="0" width="1" height="1" fill="${pts[0].color}" />`,
+      ...pts.map((_, idx) => `<rect x="0" y="0" width="1" height="1" fill="url(#${g.id}_fp_${idx})" />`),
+    ].join('');
+    return `${rads}\n<pattern id="${g.id}" patternContentUnits="objectBoundingBox" width="1" height="1">${layers}</pattern>`;
+  }
   const stops = g.stops
     .map((s) => `<stop offset="${Math.round(s.offset * 100)}%" stop-color="${s.color}" stop-opacity="${s.opacity}" />`)
     .join('');
@@ -295,14 +316,18 @@ function renderObjectToSvg(obj: VectorObject, doc: VectorDocument): string {
   const fillVal =
     obj.fill.type === 'none'
       ? 'none'
-      : obj.fill.type === 'mesh' && obj.fill.mesh?.nodes.length
-        ? `url(#mesh_pat_${obj.id})`
-        : obj.fill.type === 'gradient' && obj.fill.gradientId && doc.gradients[obj.fill.gradientId]
-          ? `url(#${obj.fill.gradientId})`
-          : obj.fill.color;
+      : obj.fill.type === 'pattern' && obj.fill.patternId && doc.patterns?.[obj.fill.patternId]
+        ? `url(#pat_${obj.fill.patternId})`
+        : obj.fill.type === 'mesh' && obj.fill.mesh?.nodes.length
+          ? `url(#mesh_pat_${obj.id})`
+          : obj.fill.type === 'gradient' && obj.fill.gradientId && doc.gradients[obj.fill.gradientId]
+            ? `url(#${obj.fill.gradientId})`
+            : obj.fill.color;
 
+  const hasBrush = Boolean(obj.stroke.type !== 'none' && obj.stroke.width > 0 && obj.stroke.brush && obj.stroke.brush.type !== 'none');
   const hasVariableWidth = Boolean(
-    obj.stroke.type !== 'none' &&
+    !hasBrush &&
+      obj.stroke.type !== 'none' &&
       obj.stroke.width > 0 &&
       obj.stroke.widthProfile &&
       obj.stroke.widthProfile.length > 0 &&
@@ -310,7 +335,7 @@ function renderObjectToSvg(obj: VectorObject, doc: VectorDocument): string {
   );
 
   const strokeVal =
-    obj.stroke.type === 'none' || obj.stroke.width <= 0 || hasVariableWidth
+    obj.stroke.type === 'none' || obj.stroke.width <= 0 || hasVariableWidth || hasBrush
       ? 'none'
       : obj.stroke.type === 'gradient' && obj.stroke.gradientId && doc.gradients[obj.stroke.gradientId]
         ? `url(#${obj.stroke.gradientId})`
@@ -323,10 +348,14 @@ function renderObjectToSvg(obj: VectorObject, doc: VectorDocument): string {
     .filter(Boolean)
     .join(' ');
 
+  const isInsideStroke = obj.stroke.align === 'inside';
+  const isOutsideStroke = obj.stroke.align === 'outside';
+  const renderStrokeW = isInsideStroke || isOutsideStroke ? obj.stroke.width * 2 : obj.stroke.width;
+
   const strokeAttrs =
     strokeVal === 'none'
       ? 'stroke="none"'
-      : `stroke="${strokeVal}" stroke-width="${obj.stroke.width}" stroke-linecap="${obj.stroke.lineCap}" stroke-linejoin="${obj.stroke.lineJoin}"${
+      : `stroke="${strokeVal}" stroke-width="${renderStrokeW}" stroke-linecap="${obj.stroke.lineCap}" stroke-linejoin="${obj.stroke.lineJoin}"${
           obj.stroke.dashArray.length ? ` stroke-dasharray="${obj.stroke.dashArray.join(' ')}"` : ''
         }${markerAttrs ? ` ${markerAttrs}` : ''}`;
 
@@ -404,12 +433,36 @@ function renderObjectToSvg(obj: VectorObject, doc: VectorDocument): string {
     return `<g ${common}>${inner}</g>`;
   }
 
+  if (obj.type === 'group' && obj.livePaint && obj.livePaint.regions.length > 0) {
+    const regionsSvg = obj.livePaint.regions
+      .filter((reg) => reg.fillColor && reg.fillColor !== 'none')
+      .map((reg) => `<path d="${pathDataToSvgD(reg.pathData)}" fill="${reg.fillColor}" stroke="none" />`)
+      .join('\n');
+    const childrenSvg = (obj.childrenIds ?? [])
+      .map((cid) => doc.objects[cid])
+      .filter(Boolean)
+      .map((child) => renderObjectToSvg(child, doc))
+      .join('\n');
+    return `<g ${common}>${regionsSvg}\n${childrenSvg}</g>`;
+  }
+
   let baseSvg = '';
+  const hasLiveEffects = Boolean(obj.liveEffects && obj.liveEffects.some((e) => e.enabled));
   const hasExtraStrokes = Boolean(obj.extraStrokes && obj.extraStrokes.length > 0);
   const hasExtraFills = Boolean(obj.extraFills && obj.extraFills.length > 0);
-  const shapeAttrs = hasExtraStrokes || hasExtraFills || hasVariableWidth ? '' : ` ${common}`;
+  const shapeAttrs = hasExtraStrokes || hasExtraFills || hasVariableWidth || hasBrush || hasLiveEffects ? '' : ` ${common}`;
 
-  if (obj.type === 'rect') {
+  const evaluatedApp = hasLiveEffects ? evaluateObjectAppearanceStack(obj) : null;
+
+  if (evaluatedApp && (obj.type === 'rect' || obj.type === 'ellipse' || obj.type === 'polygon' || obj.type === 'star' || obj.type === 'path' || obj.type === 'line')) {
+    const d = pathDataToSvgD(evaluatedApp.primaryPath);
+    const extrudeSvg = evaluatedApp.extrudeFacets.map((f) => `<path d="${f.d}" fill="${f.fill}" opacity="${f.opacity}" />`).join('');
+    const mainShape = `<path d="${d}" fill="${fillVal}" ${strokeAttrs} />`;
+    const copySvg = evaluatedApp.transformCopies
+      .map((tc) => `<path d="${d}" fill="${fillVal}" ${strokeAttrs} opacity="${tc.opacity}" transform="translate(${tc.dx}, ${tc.dy}) rotate(${tc.rotate}, ${cx}, ${cy}) scale(${tc.scaleX}, ${tc.scaleY})" />`)
+      .join('');
+    baseSvg = `${extrudeSvg}${mainShape}${copySvg}`;
+  } else if (obj.type === 'rect') {
     baseSvg = `<rect x="0" y="0" width="${obj.width}" height="${obj.height}" rx="${obj.rx ?? 0}" ry="${obj.ry ?? 0}" fill="${fillVal}" ${strokeAttrs}${shapeAttrs} />`;
   } else if (obj.type === 'ellipse') {
     baseSvg = `<ellipse cx="${cx}" cy="${cy}" rx="${cx}" ry="${cy}" fill="${fillVal}" ${strokeAttrs}${shapeAttrs} />`;
@@ -421,7 +474,13 @@ function renderObjectToSvg(obj: VectorObject, doc: VectorDocument): string {
         : pathDataToSvgD(pd);
     const fillRuleAttr = obj.isCompoundPath ? 'fill-rule="evenodd"' : '';
     baseSvg = `<path d="${d}" ${fillRuleAttr} fill="${fillVal}" ${strokeAttrs}${shapeAttrs} />`;
-    if (hasVariableWidth && obj.stroke.widthProfile) {
+    if (hasBrush && obj.stroke.brush) {
+      const brushShapes = buildBrushRenderPaths(pd, obj.stroke.brush, obj.stroke.width, obj.id);
+      const bColor = obj.stroke.color;
+      baseSvg += brushShapes
+        .map((b) => `\n<path d="${pathDataToSvgD(b.pathData)}" fill="${bColor}" opacity="${b.opacity ?? 1}" stroke="none" />`)
+        .join('');
+    } else if (hasVariableWidth && obj.stroke.widthProfile) {
       const outline = buildVariableWidthOutlinePathData(pd, obj.stroke.width, obj.stroke.widthProfile);
       if (outline) {
         const varColor =
@@ -588,6 +647,7 @@ export function serializeArtboardToSvg(
   const outH = artboard.height + margin * 2;
 
   const gradientDefs = Object.values(doc.gradients).map(renderGradientDef);
+  const patternDefs = Object.values(doc.patterns ?? {}).map((pat) => renderPatternDefToSvg(pat, `pat_${pat.id}`));
   const meshDefs = Object.values(doc.objects)
     .map((o) => renderMeshDefsAndPattern(o).defs)
     .filter(Boolean);
@@ -600,7 +660,7 @@ export function serializeArtboardToSvg(
   ];
   const spotInks = doc.swatches.filter((s) => s.isSpot).map((s) => `${escapeXml(s.name)}(${s.color})`);
   const spotComment = spotInks.length > 0 ? `\n    <!-- Spot Inks: ${spotInks.join(', ')} -->` : '';
-  const defs = [...gradientDefs, ...meshDefs, ...markerDefs, ...filterDefs, ...clipDefs].join('\n    ');
+  const defs = [...gradientDefs, ...patternDefs, ...meshDefs, ...markerDefs, ...filterDefs, ...clipDefs].join('\n    ');
   const bg =
     overrideBg === 'transparent'
       ? ''
@@ -675,6 +735,47 @@ export function serializeDocumentToDxf(doc: VectorDocument): string {
     }
   }
   return `0\nSECTION\n2\nHEADER\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n${entities.join('\n')}\n0\nENDSEC\n0\nEOF\n`;
+}
+
+/**
+ * Serializes active artboard vector paths into Encapsulated PostScript (EPS Level 2) format.
+ */
+export function serializeArtboardToEps(doc: VectorDocument, artboard: Artboard): string {
+  const header = [
+    '%!PS-Adobe-3.0 EPSF-3.0',
+    `%%Title: ${doc.name}`,
+    `%%BoundingBox: 0 0 ${Math.round(artboard.width)} ${Math.round(artboard.height)}`,
+    '%%Creator: Vector Master Studio',
+    `%%DocumentProcessColors: ${doc.colorMode === 'CMYK' ? 'Cyan Magenta Yellow Black' : 'RGB'}`,
+    '%%EndComments',
+    'gsave',
+  ];
+
+  const items = collectVisibleObjects(doc, [], false);
+  const body: string[] = [];
+  for (const obj of items) {
+    if (obj.type === 'text' || obj.type === 'image') continue;
+    const pd = shapeToPathData(obj);
+    const pts = samplePathToPolyline(pd, 10);
+    if (pts.length < 2) continue;
+    body.push('newpath');
+    pts.forEach((p, idx) => {
+      const x = (obj.x - artboard.x + p.x).toFixed(2);
+      const y = (artboard.height - (obj.y - artboard.y + p.y)).toFixed(2);
+      body.push(`${x} ${y} ${idx === 0 ? 'moveto' : 'lineto'}`);
+    });
+    if (pd.closed) body.push('closepath');
+    if (obj.fill.type !== 'none') {
+      const rgb = hexToRgb(obj.fill.color);
+      body.push(`gsave ${(rgb.r / 255).toFixed(3)} ${(rgb.g / 255).toFixed(3)} ${(rgb.b / 255).toFixed(3)} setrgbcolor fill grestore`);
+    }
+    if (obj.stroke.type !== 'none' && obj.stroke.width > 0) {
+      const rgb = hexToRgb(obj.stroke.color);
+      body.push(`${obj.stroke.width.toFixed(2)} setlinewidth ${(rgb.r / 255).toFixed(3)} ${(rgb.g / 255).toFixed(3)} ${(rgb.b / 255).toFixed(3)} setrgbcolor stroke`);
+    }
+  }
+  body.push('grestore', '%%EOF');
+  return [...header, ...body].join('\n');
 }
 
 async function prepareDocumentWithOutlinedFonts(doc: VectorDocument): Promise<VectorDocument> {
@@ -815,11 +916,33 @@ export function canExportNativePdfVectors(
   const items = collectVisibleObjects(doc, selectedIds, onlySelection);
   for (const obj of items) {
     if (obj.type === 'image') return false;
-    if (obj.fill.type === 'gradient' || obj.fill.type === 'mesh' || obj.stroke.type === 'gradient') return false;
+    if (
+      obj.fill.type === 'gradient' ||
+      obj.fill.type === 'mesh' ||
+      obj.fill.type === 'pattern' ||
+      obj.stroke.type === 'gradient'
+    ) {
+      return false;
+    }
+    if (obj.stroke.align && obj.stroke.align !== 'center') return false;
+    if (obj.stroke.brush && obj.stroke.brush.type !== 'none') return false;
+    if (obj.liveEffects?.some((e) => e.enabled)) return false;
+    if (obj.livePaint) return false;
+    if (obj.overprintFill || obj.overprintStroke) return false;
     if (hasActiveObjectEffects(obj.effects)) return false;
     if (obj.opacity < 1 || obj.rotation) return false;
     if (obj.type === 'text') {
-      if (obj.verticalText || obj.textOnPathData) return false;
+      if (
+        obj.verticalText ||
+        obj.textOnPathData ||
+        obj.textAlign === 'justify' ||
+        (obj.listStyle && obj.listStyle !== 'none') ||
+        obj.threadedNextId ||
+        obj.threadedPrevId ||
+        obj.letterTransforms?.length
+      ) {
+        return false;
+      }
       if (/[^\x20-\x7E\n\r]/.test(obj.text || '')) return false;
     }
   }
@@ -1045,6 +1168,12 @@ export async function exportDocument(
     return;
   }
 
+  if (options.format === 'eps') {
+    const eps = serializeArtboardToEps(doc, activeArtboard);
+    await dispatchExportFile(new Blob([eps], { type: 'application/postscript' }), `${baseName}.eps`);
+    return;
+  }
+
   const artboardsToExport = options.scope === 'all-artboards' ? doc.artboards : [activeArtboard];
   const bgOverride = options.transparentBg ? 'transparent' : options.backgroundColor;
 
@@ -1058,7 +1187,7 @@ export async function exportDocument(
     return;
   }
 
-  if (options.format === 'pdf') {
+  if (options.format === 'pdf' || options.format === 'ai') {
     const first = artboardsToExport[0];
     const hasMarks = Boolean(
       options.printMarks &&
@@ -1095,7 +1224,8 @@ export async function exportDocument(
       }
     }
     const bytes = new Uint8Array(pdf.output('arraybuffer'));
-    await dispatchExportFile(new Blob([bytes], { type: 'application/pdf' }), `${baseName}.pdf`);
+    const ext = options.format === 'ai' ? 'ai' : 'pdf';
+    await dispatchExportFile(new Blob([bytes], { type: 'application/pdf' }), `${baseName}.${ext}`);
     return;
   }
 

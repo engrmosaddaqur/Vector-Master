@@ -10,6 +10,9 @@ import {
   VectorObject,
   VectorObjectType,
 } from './types';
+import { BUILTIN_ACTIONS } from './actionsEngine';
+import { BUILTIN_GRAPHIC_STYLES } from './appearanceStackEngine';
+import { BUILTIN_PATTERNS } from './patternEngine';
 import { nextId } from './pathEngine';
 
 export const DEFAULT_SWATCHES: SwatchItem[] = [
@@ -285,6 +288,7 @@ export function createNewDocument(options?: {
     updatedAt: now,
     units: options?.units ?? 'px',
     colorMode: options?.colorMode ?? 'RGB',
+    iccProfile: options?.colorMode === 'CMYK' ? 'swop-v2' : 'srgb',
     resolution: options?.resolution ?? 300,
     bleed: options?.bleed ?? 0,
     artboards,
@@ -293,6 +297,33 @@ export function createNewDocument(options?: {
     activeLayerId: layerId,
     objects,
     gradients: structuredClone(DEFAULT_GRADIENTS),
+    patterns: structuredClone(BUILTIN_PATTERNS),
+    graphicStyles: structuredClone(BUILTIN_GRAPHIC_STYLES),
+    textStyles: [
+      {
+        id: 'ts_h1',
+        name: 'Display Headline',
+        fontFamily: 'Plus Jakarta Sans',
+        fontSize: 42,
+        fontWeight: 700,
+        fontStyle: 'normal',
+        letterSpacing: -0.5,
+        lineHeight: 1.15,
+        color: '#0F172A',
+      },
+      {
+        id: 'ts_body',
+        name: 'Editorial Body',
+        fontFamily: 'DM Sans',
+        fontSize: 16,
+        fontWeight: 400,
+        fontStyle: 'normal',
+        letterSpacing: 0,
+        lineHeight: 1.5,
+        color: '#334155',
+      },
+    ],
+    actions: structuredClone(BUILTIN_ACTIONS),
     swatches: structuredClone(DEFAULT_SWATCHES),
     guides: [],
     gridSize: 20,

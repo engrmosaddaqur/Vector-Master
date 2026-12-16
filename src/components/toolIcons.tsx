@@ -19,8 +19,10 @@ import {
   Minus,
   MinusCircle,
   MoveDiagonal,
+  PaintBucket,
   Pencil,
   PenTool,
+  Pin,
   Pipette,
   PlusCircle,
   QrCode,
@@ -96,6 +98,13 @@ export const TOOL_ICONS: Record<ToolId, React.ReactNode> = {
       <path d="M6.2 4.2H11.8M9 4.2V9.2" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
     </svg>
   ),
+  'touch-type': (
+    <svg viewBox="0 0 18 18" className="w-4 h-4" fill="none">
+      <path d="M3.2 12.5L5.2 5.2L7.8 12.5M4 10.2H7" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M10.2 5.2H14.8M12.5 5.2V12.5" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" transform="rotate(-14 12.5 9)" />
+      <circle cx="14.5" cy="14" r="1.3" fill="currentColor" />
+    </svg>
+  ),
   line: <Minus className="w-4 h-4 -rotate-45" />,
   arc: <Waves className="w-4 h-4" />,
   spiral: (
@@ -150,8 +159,9 @@ export const TOOL_ICONS: Record<ToolId, React.ReactNode> = {
     </svg>
   ),
   'repeat-grid': <Grid3x3 className="w-4 h-4" />,
+  'puppet-warp': <Pin className="w-4 h-4" />,
 
-  // Row 9: Shape Builder | Perspective Grid
+  // Row 9: Shape Builder & Live Paint | Perspective Grid
   'shape-builder': (
     <svg viewBox="0 0 18 18" className="w-4 h-4" fill="none">
       <circle cx="6.8" cy="7.5" r="4.2" stroke="currentColor" strokeWidth="1.3" strokeDasharray="2 1.2" />
@@ -159,6 +169,7 @@ export const TOOL_ICONS: Record<ToolId, React.ReactNode> = {
       <path d="M10.5 9.8L15.4 13.8L13 14.3L11.5 16Z" fill="currentColor" />
     </svg>
   ),
+  'live-paint': <PaintBucket className="w-4 h-4" />,
   'perspective-grid': (
     <svg viewBox="0 0 18 18" className="w-4 h-4" fill="none">
       <path d="M2.5 5.2L9 3.2L15.5 5.2V13.8L9 15.6L2.5 13.8Z" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />

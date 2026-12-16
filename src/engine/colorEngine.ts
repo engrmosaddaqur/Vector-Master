@@ -310,3 +310,106 @@ export function getPrintInkCoverage(hex: string): {
   };
 }
 
+export interface IccProfileSpec {
+  id: 'srgb' | 'swop-v2' | 'fogra39' | 'japan-2001';
+  name: string;
+  tacLimit: number;
+  dotGain: number;
+  blackGeneration: number;
+}
+
+export const ICC_PROFILES: IccProfileSpec[] = [
+  { id: 'srgb', name: 'sRGB IEC61966-2.1 (Screen/Web)', tacLimit: 320, dotGain: 1.0, blackGeneration: 1.0 },
+  { id: 'swop-v2', name: 'U.S. Web Coated (SWOP) v2', tacLimit: 300, dotGain: 1.06, blackGeneration: 0.92 },
+  { id: 'fogra39', name: 'ISO Coated v2 (FOGRA39)', tacLimit: 330, dotGain: 1.03, blackGeneration: 1.04 },
+  { id: 'japan-2001', name: 'Japan Color 2001 Coated', tacLimit: 350, dotGain: 0.98, blackGeneration: 1.08 },
+];
+
+export function hexToCmykWithProfile(
+  hex: string,
+  profileId: IccProfileSpec['id'] = 'swop-v2'
+): CMYKColor & { totalInk: number; exceedsProfileTac: boolean } {
+  const spec = ICC_PROFILES.find((p) => p.id === profileId) ?? ICC_PROFILES[1];
+  const base = hexToCmyk(hex);
+  const c = clamp(Math.round(base.c * spec.dotGain), 0, 100);
+  const m = clamp(Math.round(base.m * spec.dotGain), 0, 100);
+  const y = clamp(Math.round(base.y * spec.dotGain), 0, 100);
+  const k = clamp(Math.round(base.k * spec.blackGeneration), 0, 100);
+  const totalInk = c + m + y + k;
+  return {
+    c,
+    m,
+    y,
+    k,
+    totalInk,
+    exceedsProfileTac: totalInk > spec.tacLimit,
+  };
+}
+
+export interface SeparationPlateSummary {
+  plateName: string;
+  color: string;
+  maxCoveragePct: number;
+  objectCount: number;
+  isSpot?: boolean;
+}
+
+export function analyzeDocumentInkSeparations(
+  colorsWithSpot: Array<{ hex: string; isSpot?: boolean; spotName?: string }>,
+  profileId: IccProfileSpec['id'] = 'swop-v2'
+): { plates: SeparationPlateSummary[]; maxTacPct: number; tacWarning: boolean } {
+  let maxC = 0;
+  let maxM = 0;
+  let maxY = 0;
+  let maxK = 0;
+  let maxTac = 0;
+  let cObjs = 0;
+  let mObjs = 0;
+  let yObjs = 0;
+  let kObjs = 0;
+  const spotMap = new Map<string, SeparationPlateSummary>();
+  const spec = ICC_PROFILES.find((p) => p.id === profileId) ?? ICC_PROFILES[1];
+
+  for (const item of colorsWithSpot) {
+    if (item.isSpot && item.spotName) {
+      const existing = spotMap.get(item.spotName);
+      if (existing) existing.objectCount++;
+      else {
+        spotMap.set(item.spotName, {
+          plateName: item.spotName,
+          color: normalizeHex(item.hex),
+          maxCoveragePct: 100,
+          objectCount: 1,
+          isSpot: true,
+        });
+      }
+      continue;
+    }
+    const res = hexToCmykWithProfile(item.hex, profileId);
+    if (res.c > 0) cObjs++;
+    if (res.m > 0) mObjs++;
+    if (res.y > 0) yObjs++;
+    if (res.k > 0) kObjs++;
+    maxC = Math.max(maxC, res.c);
+    maxM = Math.max(maxM, res.m);
+    maxY = Math.max(maxY, res.y);
+    maxK = Math.max(maxK, res.k);
+    maxTac = Math.max(maxTac, res.totalInk);
+  }
+
+  const plates: SeparationPlateSummary[] = [
+    { plateName: 'Process Cyan (C)', color: '#00AEEF', maxCoveragePct: maxC, objectCount: cObjs },
+    { plateName: 'Process Magenta (M)', color: '#EC008C', maxCoveragePct: maxM, objectCount: mObjs },
+    { plateName: 'Process Yellow (Y)', color: '#FFF200', maxCoveragePct: maxY, objectCount: yObjs },
+    { plateName: 'Process Black (K)', color: '#231F20', maxCoveragePct: maxK, objectCount: kObjs },
+    ...Array.from(spotMap.values()),
+  ];
+
+  return {
+    plates,
+    maxTacPct: maxTac,
+    tacWarning: maxTac > spec.tacLimit,
+  };
+}
+
+

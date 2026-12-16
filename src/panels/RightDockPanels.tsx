@@ -12,6 +12,7 @@ import {
   History,
   Layers,
   LayoutGrid,
+  Link2,
   Minimize2,
   Move,
   Palette,
@@ -23,6 +24,7 @@ import {
   PanelRightOpen,
   PenTool,
   PictureInPicture2,
+  Play,
   Rows3,
   Sliders,
   Sparkles,
@@ -46,13 +48,16 @@ import {
   SwatchesPanel,
 } from './CoreDesignPanels';
 import {
+  ActionsPanel,
   AppearancePanel,
   ArtboardsPanel,
   AssetLibraryPanel,
   CharacterParagraphPanel,
   DocumentInfoPanel,
   ExportPanel,
+  GraphicStylesPanel,
   HistoryPanel,
+  LinksPanel,
   TransformPanel,
 } from './AdvancedPanels';
 import { AiAssistantPanel } from './AiAssistantPanel';
@@ -121,6 +126,18 @@ interface RightDockPanelsProps {
   onReplaceDoc?: (doc: VectorDocument, label?: string) => void;
   liveSyncEnabled?: boolean;
   onToggleLiveSync?: () => void;
+  onOpenRecolor?: () => void;
+  onCreatePattern?: () => void;
+  onUpdateGlobalSwatch?: (swatchId: string, nextHex: string) => void;
+  onJoinPaths?: () => void;
+  onAverageAnchors?: () => void;
+  onAddAnchorPoints?: () => void;
+  onSplitIntoGrid?: (rows?: number, cols?: number) => void;
+  onExpandAppearance?: () => void;
+  onConvertLivePaint?: (gapSize?: 'small' | 'medium' | 'large') => void;
+  onApplyGraphicStyle?: (styleId: string) => void;
+  onSaveGraphicStyle?: (name?: string) => void;
+  onLinkTextFrames?: () => void;
 }
 
 const PANEL_META: Record<PanelId, { label: string; icon: React.ReactNode }> = {
@@ -130,6 +147,7 @@ const PANEL_META: Record<PanelId, { label: string; icon: React.ReactNode }> = {
   swatches: { label: 'Swatches', icon: <SwatchBook className="w-3.5 h-3.5" /> },
   stroke: { label: 'Stroke', icon: <PenTool className="w-3.5 h-3.5" /> },
   appearance: { label: 'Appearance', icon: <Brush className="w-3.5 h-3.5" /> },
+  'graphic-styles': { label: 'Graphic Styles', icon: <Sparkles className="w-3.5 h-3.5" /> },
   align: { label: 'Align', icon: <AlignCenterHorizontal className="w-3.5 h-3.5" /> },
   pathfinder: { label: 'Pathfinder', icon: <Combine className="w-3.5 h-3.5" /> },
   gradient: { label: 'Gradient', icon: <Palette className="w-3.5 h-3.5" /> },
@@ -139,15 +157,17 @@ const PANEL_META: Record<PanelId, { label: string; icon: React.ReactNode }> = {
   artboards: { label: 'Artboards', icon: <LayoutGrid className="w-3.5 h-3.5" /> },
   history: { label: 'History', icon: <History className="w-3.5 h-3.5" /> },
   assets: { label: 'Assets & Shapes', icon: <LayoutGrid className="w-3.5 h-3.5" /> },
+  actions: { label: 'Actions', icon: <Play className="w-3.5 h-3.5" /> },
+  links: { label: 'Links', icon: <Link2 className="w-3.5 h-3.5" /> },
   export: { label: 'Export', icon: <Download className="w-3.5 h-3.5" /> },
   'doc-info': { label: 'Doc Info', icon: <FileText className="w-3.5 h-3.5" /> },
   'ai-assistant': { label: 'AI Studio', icon: <Sparkles className="w-3.5 h-3.5" /> },
 };
 
 const STACK_TOP_TABS: PanelId[] = ['layers', 'artboards'];
-const STACK_MID_TABS: PanelId[] = ['swatches', 'appearance', 'stroke', 'pathfinder', 'align', 'gradient', 'transform'];
+const STACK_MID_TABS: PanelId[] = ['swatches', 'appearance', 'graphic-styles', 'stroke', 'pathfinder', 'align', 'gradient', 'transform'];
 const STACK_BOT_TABS: PanelId[] = ['color', 'properties', 'character', 'export'];
-const STACK_FOOTER_TABS: PanelId[] = ['doc-info', 'assets', 'history', 'ai-assistant'];
+const STACK_FOOTER_TABS: PanelId[] = ['doc-info', 'assets', 'actions', 'links', 'history', 'ai-assistant'];
 const ALL_RAIL_PANELS: PanelId[] = [
   'layers',
   'properties',
@@ -155,6 +175,7 @@ const ALL_RAIL_PANELS: PanelId[] = [
   'swatches',
   'stroke',
   'appearance',
+  'graphic-styles',
   'pathfinder',
   'align',
   'gradient',
@@ -162,6 +183,8 @@ const ALL_RAIL_PANELS: PanelId[] = [
   'character',
   'artboards',
   'assets',
+  'actions',
+  'links',
   'history',
   'export',
   'doc-info',
@@ -340,6 +363,8 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
         return <TransformPanel {...props} onUpdateSelected={props.onUpdateSelected} />;
       case 'appearance':
         return <AppearancePanel {...props} onUpdateSelected={props.onUpdateSelected} />;
+      case 'graphic-styles':
+        return <GraphicStylesPanel {...props} onUpdateSelected={props.onUpdateSelected} />;
       case 'character':
       case 'paragraph':
         return <CharacterParagraphPanel {...props} onUpdateSelected={props.onUpdateSelected} />;
@@ -349,11 +374,16 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
         return <HistoryPanel {...props} onUpdateSelected={props.onUpdateSelected} />;
       case 'assets':
         return <AssetLibraryPanel {...props} onUpdateSelected={props.onUpdateSelected} />;
+      case 'actions':
+        return <ActionsPanel {...props} onUpdateSelected={props.onUpdateSelected} />;
+      case 'links':
+        return <LinksPanel {...props} onUpdateSelected={props.onUpdateSelected} />;
       case 'export':
         return (
           <ExportPanel
             doc={props.doc}
             selectedIds={props.selectedIds}
+            onCommitDoc={props.onCommitDoc}
             onStatus={props.onStatus}
             onOpenPrint={props.onOpenPrint}
           />

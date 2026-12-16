@@ -15,6 +15,7 @@ import { MobileWorkspace } from './components/MobileWorkspace';
 import { PresetTemplateModal } from './components/PresetTemplateModal';
 import { PrintStudioModal } from './components/PrintStudioModal';
 import { QrGeneratorModal } from './components/QrGeneratorModal';
+import { RecolorArtworkModal } from './components/RecolorArtworkModal';
 import { StartWorkspace } from './components/StartWorkspace';
 import { StudioModalType, StudioModals } from './components/StudioModals';
 import { TitleMenuBar } from './components/TitleMenuBar';
@@ -43,6 +44,7 @@ import { base64ToArrayBuffer, listCustomFonts } from './storage/projectStorage';
 import { exportDocument } from './export/exportEngine';
 import {
   importDxfToObjects,
+  importEpsToObjects,
   importPdfToObjects,
   importSvgPackage,
   readImageFileAsVectorObject,
@@ -128,6 +130,7 @@ export default function App() {
     targetPosition: null,
   });
   const [printModalOpen, setPrintModalOpen] = useState<boolean>(false);
+  const [recolorModalOpen, setRecolorModalOpen] = useState<boolean>(false);
   const [toolsCollapsed, setToolsCollapsed] = useState<boolean>(false);
   const [panelsCollapsed, setPanelsCollapsed] = useState<boolean>(false);
   const [panelDockSide, setPanelDockSide] = useState<'left' | 'right'>('right');
@@ -387,7 +390,7 @@ export default function App() {
           fill: { type: o.stroke.type, color: o.stroke.color, gradientId: o.stroke.gradientId },
           stroke: {
             ...o.stroke,
-            type: o.fill.type === 'mesh' ? 'solid' : o.fill.type,
+            type: o.fill.type === 'mesh' || o.fill.type === 'pattern' ? 'solid' : o.fill.type,
             color: o.fill.color,
             gradientId: o.fill.type === 'gradient' ? o.fill.gradientId : undefined,
             width: Math.max(1, o.stroke.width),
@@ -503,9 +506,24 @@ export default function App() {
         editor.undo();
         return;
       }
-      if ((mod && key === 'y') || (mod && e.shiftKey && key === 'z')) {
+      if (mod && e.shiftKey && key === 'z') {
         e.preventDefault();
         editor.redo();
+        return;
+      }
+      if (mod && !e.shiftKey && key === 'y') {
+        e.preventDefault();
+        editor.setView((v) => {
+          const next = v.viewMode === 'outline' ? 'preview' : 'outline';
+          editor.setStatusMessage(next === 'outline' ? 'Outline Mode (Ctrl+Y)' : 'GPU Preview Mode');
+          return { ...v, viewMode: next };
+        });
+        return;
+      }
+      if (mod && !e.shiftKey && key === 'j') {
+        e.preventDefault();
+        if (e.altKey) editor.averageSelectedAnchors();
+        else editor.joinSelectedPaths();
         return;
       }
       if (mod && key === 's') {
@@ -1199,6 +1217,9 @@ export default function App() {
         case 'edit:delete':
           editor.deleteSelected();
           break;
+        case 'edit:recolor':
+          setRecolorModalOpen(true);
+          break;
         case 'edit:preferences':
           setStudioModal('preferences');
           break;
@@ -1216,6 +1237,15 @@ export default function App() {
           break;
         case 'select:same-stroke':
           editor.selectByCriteria('stroke');
+          break;
+        case 'select:same-weight':
+          editor.selectByCriteria('stroke-weight');
+          break;
+        case 'select:same-opacity':
+          editor.selectByCriteria('opacity');
+          break;
+        case 'select:same-blend':
+          editor.selectByCriteria('blend-mode');
           break;
         case 'select:same-appearance':
           editor.selectByCriteria('appearance');
@@ -1298,6 +1328,27 @@ export default function App() {
           break;
         case 'obj:expand':
           editor.expandSelectedToPaths();
+          break;
+        case 'obj:expand-appearance':
+          editor.expandSelectedAppearance();
+          break;
+        case 'obj:live-paint':
+          editor.convertSelectionToLivePaint();
+          break;
+        case 'obj:join':
+          editor.joinSelectedPaths();
+          break;
+        case 'obj:average':
+          editor.averageSelectedAnchors();
+          break;
+        case 'obj:add-anchors':
+          editor.addAnchorPointsSelected();
+          break;
+        case 'obj:split-grid':
+          editor.splitSelectedIntoGrid(2, 2);
+          break;
+        case 'obj:cleanup':
+          editor.cleanUpDocument();
           break;
         case 'obj:offset-pos':
           editor.offsetSelectedPath(8);
@@ -1385,6 +1436,9 @@ export default function App() {
         case 'type:create':
           editor.setActiveTool('text');
           setIsHomeView(false);
+          break;
+        case 'type:thread':
+          editor.linkThreadedTextFrames();
           break;
         case 'type:on-path':
           editor.setActiveTool('type-on-path');
@@ -1640,6 +1694,15 @@ export default function App() {
           editor.addObjects(pdfObjs, true, `Import PDF (${pdfObjs.length} paths)`);
           setIsHomeView(false);
           editor.setStatusMessage(`Imported ${pdfObjs.length} editable vector path(s) from PDF`);
+        } else if (ext === 'eps' || ext === 'ai') {
+          const epsObjs = importEpsToObjects(await file.text(), layer.id);
+          if (epsObjs.length === 0) {
+            editor.setStatusMessage(`No PostScript paths detected in .${ext} file.`);
+            return;
+          }
+          editor.addObjects(epsObjs, true, `Import ${ext.toUpperCase()} (${epsObjs.length} paths)`);
+          setIsHomeView(false);
+          editor.setStatusMessage(`Imported ${epsObjs.length} editable vector path(s) from .${ext.toUpperCase()}`);
         } else {
           editor.setStatusMessage(`Unsupported file format: .${ext}`);
         }
@@ -1813,7 +1876,7 @@ export default function App() {
       <input
         ref={importFileInputRef}
         type="file"
-        accept=".svg,.png,.jpg,.jpeg,.webp,.bmp,.gif,.dxf,.pdf,.vmp"
+        accept=".svg,.png,.jpg,.jpeg,.webp,.bmp,.gif,.dxf,.pdf,.eps,.ai,.vmp"
         className="hidden"
         onChange={handleImportFile}
       />
@@ -2121,6 +2184,18 @@ export default function App() {
                     onReplaceDoc={editor.replaceDocument}
                     liveSyncEnabled={editor.liveSyncEnabled}
                     onToggleLiveSync={() => editor.setLiveSyncEnabled((v) => !v)}
+                    onOpenRecolor={() => setRecolorModalOpen(true)}
+                    onCreatePattern={editor.createPatternFromSelected}
+                    onUpdateGlobalSwatch={editor.updateGlobalSwatchColor}
+                    onJoinPaths={editor.joinSelectedPaths}
+                    onAverageAnchors={editor.averageSelectedAnchors}
+                    onAddAnchorPoints={editor.addAnchorPointsSelected}
+                    onSplitIntoGrid={editor.splitSelectedIntoGrid}
+                    onExpandAppearance={editor.expandSelectedAppearance}
+                    onConvertLivePaint={editor.convertSelectionToLivePaint}
+                    onApplyGraphicStyle={editor.applyGraphicStyle}
+                    onSaveGraphicStyle={editor.saveGraphicStyleFromSelection}
+                    onLinkTextFrames={editor.linkThreadedTextFrames}
                   />
                 ) : null;
 
@@ -2637,6 +2712,15 @@ export default function App() {
         onClose={() => setPrintModalOpen(false)}
         doc={editor.doc}
         selectedIds={editor.selectedIds}
+        onStatus={editor.setStatusMessage}
+      />
+
+      <RecolorArtworkModal
+        open={recolorModalOpen}
+        onClose={() => setRecolorModalOpen(false)}
+        doc={editor.doc}
+        selectedIds={editor.selectedIds}
+        onCommitDoc={editor.commitDoc}
         onStatus={editor.setStatusMessage}
       />
     </>

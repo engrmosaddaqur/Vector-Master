@@ -10,9 +10,11 @@ import {
 export type PathfinderOp =
   | 'unite'
   | 'minus-front'
+  | 'minus-back'
   | 'intersect'
   | 'exclude'
   | 'divide'
+  | 'trim'
   | 'merge'
   | 'crop'
   | 'outline';
@@ -87,11 +89,15 @@ interface GHVertex {
   neighbor: GHVertex | null;
 }
 
-function buildGHList(poly: Point2D[]): GHVertex | null {
+function buildGHList(poly: Point2D[], isClip = false): GHVertex | null {
   if (poly.length < 3) return null;
   const nodes: GHVertex[] = poly.map((p, idx) => ({
-    x: p.x + idx * 1e-7,
-    y: p.y + (idx % 2 === 0 ? 1 : -1) * 1e-7,
+    x: isClip
+      ? p.x - (idx + 1.37) * 2.41e-6
+      : p.x + (idx + 1.13) * 1.17e-6,
+    y: isClip
+      ? p.y + (idx % 2 === 0 ? -2.93 : 2.11) * 1e-6
+      : p.y + (idx % 2 === 0 ? 1.53 : -1.89) * 1e-6,
     next: null,
     prev: null,
     intersect: false,
@@ -258,8 +264,8 @@ export function clipTwoPolygons(
     return { outers: mode === 'union' || mode === 'diff' || mode === 'xor' ? [subjPoly] : [], holes: [] };
   }
 
-  const subjHead = buildGHList(subjPoly);
-  const clipHead = buildGHList(clipPoly);
+  const subjHead = buildGHList(subjPoly, false);
+  const clipHead = buildGHList(clipPoly, true);
   if (!subjHead || !clipHead) return { outers: [], holes: [] };
 
   const subjBase = getBaseVertices(subjHead);
@@ -594,7 +600,23 @@ export function runPathfinderOperation(objects: VectorObject[], op: PathfinderOp
     return pieces;
   }
 
-  if (op === 'merge') {
+  if (op === 'minus-back') {
+    const front = polys[polys.length - 1];
+    let outers: Point2D[][] = [front.poly];
+    let holes: Point2D[][] = [];
+    for (let i = 0; i < polys.length - 1; i++) {
+      const nextOuters: Point2D[][] = [];
+      for (const p of outers) {
+        const res = clipTwoPolygons(p, polys[i].poly, 'diff');
+        nextOuters.push(...res.outers);
+        holes.push(...res.holes);
+      }
+      outers = nextOuters;
+    }
+    return buildCompoundOrSingleResult(outers, holes, front.obj);
+  }
+
+  if (op === 'trim' || op === 'merge') {
     const out: PathfinderResult[] = [];
     for (let i = 0; i < polys.length; i++) {
       let currentOuters: Point2D[][] = [polys[i].poly];

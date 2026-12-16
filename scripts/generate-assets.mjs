@@ -212,17 +212,31 @@ function buildIcoFromEntries(entries) {
 
 import { execFileSync } from 'node:child_process';
 
+function resolveImageMagickBin() {
+  const candidates = process.platform === 'win32' ? ['magick'] : ['magick', 'convert'];
+  for (const bin of candidates) {
+    try {
+      execFileSync(bin, ['-version'], { stdio: 'ignore' });
+      return bin;
+    } catch {
+      // try next candidate
+    }
+  }
+  return null;
+}
+
 function main() {
   const root = process.cwd();
   fs.mkdirSync(path.join(root, 'desktop'), { recursive: true });
   fs.mkdirSync(path.join(root, 'public/icons'), { recursive: true });
 
   const uploadedLogo = path.join(root, 'public/assets/aistudio/Vector_Master_Gradient_Icon_c79e809e.png');
-  if (fs.existsSync(uploadedLogo)) {
+  const magickBin = resolveImageMagickBin();
+  if (magickBin && fs.existsSync(uploadedLogo)) {
     try {
-      execFileSync('convert', [uploadedLogo, '-resize', '512x512', '-strip', path.join(root, 'public/icons/icon-512.png')]);
-      execFileSync('convert', [uploadedLogo, '-resize', '192x192', '-strip', path.join(root, 'public/icons/icon-192.png')]);
-      execFileSync('convert', [
+      execFileSync(magickBin, [uploadedLogo, '-resize', '512x512', '-strip', path.join(root, 'public/icons/icon-512.png')]);
+      execFileSync(magickBin, [uploadedLogo, '-resize', '192x192', '-strip', path.join(root, 'public/icons/icon-192.png')]);
+      execFileSync(magickBin, [
         uploadedLogo,
         '-resize',
         '392x392',
@@ -236,12 +250,28 @@ function main() {
         path.join(root, 'public/icons/foreground-512.png'),
       ]);
       fs.copyFileSync(path.join(root, 'public/icons/icon-512.png'), path.join(root, 'desktop/icon.png'));
-      execFileSync('convert', [uploadedLogo, '-define', 'icon:auto-resize=256,48,32,16', path.join(root, 'desktop/icon.ico')]);
-      console.log('Generated desktop and mobile icons from uploaded brand logo.');
+      execFileSync(magickBin, [uploadedLogo, '-define', 'icon:auto-resize=256,48,32,16', path.join(root, 'desktop/icon.ico')]);
+      console.log(`Generated desktop and mobile icons from uploaded brand logo (${magickBin}).`);
       return;
     } catch {
-      // Fall back to procedural icon generation if ImageMagick is unavailable
+      // Fall through cleanly
     }
+  }
+
+  const requiredAssets = [
+    'desktop/icon.ico',
+    'desktop/icon.png',
+    'public/icons/icon-512.png',
+    'public/icons/icon-192.png',
+    'public/icons/foreground-512.png',
+  ];
+  const allPresent = requiredAssets.every((rel) => {
+    const abs = path.join(root, rel);
+    return fs.existsSync(abs) && fs.statSync(abs).size > 4096;
+  });
+  if (allPresent) {
+    console.log('Existing high-resolution brand icons already present; preserving committed assets.');
+    return;
   }
 
   const icoSizes = [16, 32, 48, 256];

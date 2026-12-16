@@ -18,6 +18,7 @@ import {
   Download,
 } from 'lucide-react';
 import { createMeshGridNodes, subdivideMeshGrid } from '../engine/advancedToolsEngine';
+import { VECTOR_BRUSH_PRESETS } from '../engine/brushEngine';
 import { PathfinderOp } from '../engine/booleanOps';
 import {
   cmykToHex,
@@ -35,6 +36,7 @@ import {
 } from '../engine/colorEngine';
 import { AlignMode, DistributeMode } from '../engine/documentFactory';
 import { traceImageObjectToVectors, ImageTraceMode } from '../engine/imageTraceEngine';
+import { BUILTIN_PATTERNS, renderPatternDefToSvg } from '../engine/patternEngine';
 import {
   applyCornerRadiusToPath,
   nextId,
@@ -42,7 +44,7 @@ import {
   shapeToPathData,
   WIDTH_PROFILE_PRESETS,
 } from '../engine/pathEngine';
-import { Artboard, GradientDef, VectorDocument, VectorObject } from '../engine/types';
+import { Artboard, GradientDef, StrokeAlignMode, VectorDocument, VectorObject } from '../engine/types';
 import {
   CORNER_RADIUS_PRESETS,
   GRADIENT_PRESETS,
@@ -81,6 +83,15 @@ interface SharedPanelProps {
   onOutlineStroke?: () => void;
   onSimplifyPath?: (tolerance?: number) => void;
   onUpdateBlendSteps?: (sourceAId: string, sourceBId: string, steps: number) => void;
+  onOpenRecolor?: () => void;
+  onCreatePattern?: () => void;
+  onUpdateGlobalSwatch?: (swatchId: string, nextHex: string) => void;
+  onJoinPaths?: () => void;
+  onAverageAnchors?: () => void;
+  onAddAnchorPoints?: () => void;
+  onSplitIntoGrid?: (rows?: number, cols?: number) => void;
+  onExpandAppearance?: () => void;
+  onConvertLivePaint?: (gapSize?: 'small' | 'medium' | 'large') => void;
 }
 
 export const PropertiesPanel: React.FC<SharedPanelProps> = ({
@@ -301,6 +312,60 @@ export const PropertiesPanel: React.FC<SharedPanelProps> = ({
               <option value="16">16pt</option>
             </select>
           </div>
+        </div>
+      </div>
+
+      {/* Text Wrap & Prepress Attributes */}
+      <div className="space-y-1.5 pt-2 border-t border-[var(--vm-border-subtle)]">
+        <div className="text-[11px] font-semibold text-[var(--vm-text-secondary)]">Layout &amp; Print Attributes</div>
+        <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+          <label className="flex items-center gap-1.5 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={Boolean(obj.textWrap?.enabled)}
+              onChange={(e) =>
+                onUpdateSelected(
+                  { textWrap: { enabled: e.target.checked, offset: obj.textWrap?.offset ?? 10 } },
+                  'Text Wrap Around Object'
+                )
+              }
+            />
+            <span>Text Wrap</span>
+          </label>
+          {obj.textWrap?.enabled && (
+            <label className="flex items-center justify-between gap-1 px-1.5 py-0.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)]">
+              <span className="text-[10px] text-[var(--vm-text-muted)]">Gap</span>
+              <input
+                type="number"
+                min={0}
+                max={80}
+                value={obj.textWrap.offset ?? 10}
+                onChange={(e) =>
+                  onUpdateSelected(
+                    { textWrap: { enabled: true, offset: Math.max(0, Number(e.target.value) || 0) } },
+                    'Wrap Offset'
+                  )
+                }
+                className="w-10 text-right bg-transparent font-mono-tabular text-[11px]"
+              />
+            </label>
+          )}
+          <label className="flex items-center gap-1.5 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={Boolean(obj.overprintFill)}
+              onChange={(e) => onUpdateSelected({ overprintFill: e.target.checked }, 'Overprint Fill')}
+            />
+            <span>Overprint Fill</span>
+          </label>
+          <label className="flex items-center gap-1.5 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={Boolean(obj.overprintStroke)}
+              onChange={(e) => onUpdateSelected({ overprintStroke: e.target.checked }, 'Overprint Stroke')}
+            />
+            <span>Overprint Stroke</span>
+          </label>
         </div>
       </div>
 
@@ -666,7 +731,7 @@ export const ColorPanel: React.FC<SharedPanelProps> = ({
                   fill: { type: o.stroke.type, color: o.stroke.color, gradientId: o.stroke.gradientId },
                   stroke: {
                     ...o.stroke,
-                    type: o.fill.type === 'mesh' ? 'solid' : o.fill.type,
+                    type: o.fill.type === 'mesh' || o.fill.type === 'pattern' ? 'solid' : o.fill.type,
                     color: o.fill.color,
                     gradientId: o.fill.type === 'gradient' ? o.fill.gradientId : undefined,
                     width: Math.max(1, o.stroke.width),
@@ -1028,9 +1093,13 @@ export const SwatchesPanel: React.FC<SharedPanelProps> = ({
   onChangeSwatchTarget,
   onChangeDefaultFill,
   onChangeDefaultStroke,
+  onOpenRecolor,
+  onCreatePattern,
+  onUpdateGlobalSwatch,
 }) => {
   const [importError, setImportError] = useState<string | null>(null);
   const [localTarget, setLocalTarget] = useState<'fill' | 'stroke'>('fill');
+  const [editingGlobalId, setEditingGlobalId] = useState<string | null>(null);
   const target = activeSwatchTarget ?? localTarget;
   const setTarget = (t: 'fill' | 'stroke') => {
     setLocalTarget(t);
@@ -1043,19 +1112,30 @@ export const SwatchesPanel: React.FC<SharedPanelProps> = ({
       target === 'stroke' ? obj?.stroke.color ?? defaultStrokeColor : obj?.fill.color ?? defaultFillColor;
     const color = normalizeHex(sourceColor);
     onCommitDoc((d) => {
-      d.swatches.push({ id: nextId('sw'), name: color, color, custom: true });
-    }, 'Save Swatch');
+      d.swatches.push({ id: nextId('sw'), name: color, color, custom: true, isGlobal: true });
+    }, 'Save Global Swatch');
   };
 
-  const applySwatch = (sw: { name: string; color: string }) => {
+  const applySwatch = (sw: { id: string; name: string; color: string; isGlobal?: boolean }) => {
     if (selectedObjects.length > 0) {
       if (target === 'stroke') {
         onUpdateSelected(
-          (o) => ({ stroke: { ...o.stroke, type: 'solid', color: sw.color, width: Math.max(1, o.stroke.width) } }),
+          (o) => ({
+            stroke: {
+              ...o.stroke,
+              type: 'solid',
+              color: sw.color,
+              width: Math.max(1, o.stroke.width),
+              globalSwatchId: sw.isGlobal ? sw.id : undefined,
+            },
+          }),
           `Apply Stroke Swatch ${sw.name}`
         );
       } else {
-        onUpdateSelected({ fill: { type: 'solid', color: sw.color } }, `Apply Swatch ${sw.name}`);
+        onUpdateSelected(
+          { fill: { type: 'solid', color: sw.color, globalSwatchId: sw.isGlobal ? sw.id : undefined } },
+          `Apply Swatch ${sw.name}`
+        );
       }
     } else {
       if (target === 'stroke') onChangeDefaultStroke?.(sw.color);
@@ -1072,6 +1152,8 @@ export const SwatchesPanel: React.FC<SharedPanelProps> = ({
     a.click();
     URL.revokeObjectURL(url);
   };
+
+  const editingSwatch = editingGlobalId ? doc.swatches.find((s) => s.id === editingGlobalId) : undefined;
 
   return (
     <div className="p-3 space-y-3 text-xs">
@@ -1107,6 +1189,16 @@ export const SwatchesPanel: React.FC<SharedPanelProps> = ({
           </div>
         </div>
         <div className="flex items-center gap-1">
+          {onOpenRecolor && (
+            <button
+              type="button"
+              onClick={onOpenRecolor}
+              title="Recolor Artwork (Hue Wheel & Color Remapping)"
+              className="px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500 text-[10px] font-medium"
+            >
+              Recolor
+            </button>
+          )}
           <label className="p-1.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] cursor-pointer" title="Import Palette JSON">
             <Upload className="w-3 h-3" />
             <input
@@ -1165,11 +1257,18 @@ export const SwatchesPanel: React.FC<SharedPanelProps> = ({
           <div key={sw.id} className="group relative">
             <button
               type="button"
-              title={`${sw.name}${sw.isSpot ? ' (Spot Ink)' : ''}`}
+              title={`${sw.name}${sw.isGlobal ? ' (Global)' : ''}${sw.isSpot ? ' (Spot Ink)' : ''} — Double-click to live-edit Global`}
               onClick={() => applySwatch(sw)}
+              onDoubleClick={() => setEditingGlobalId(sw.id)}
               className="w-full aspect-square rounded border border-white/20 hover:scale-105 transition-transform relative overflow-hidden"
               style={{ backgroundColor: sw.color }}
             >
+              {sw.isGlobal && (
+                <span
+                  aria-label="Global Swatch"
+                  className="absolute bottom-0 left-0 w-0 h-0 border-b-[9px] border-r-[9px] border-b-white border-r-transparent"
+                />
+              )}
               {sw.isSpot && (
                 <span
                   aria-label="Spot Color"
@@ -1178,6 +1277,23 @@ export const SwatchesPanel: React.FC<SharedPanelProps> = ({
                   S
                 </span>
               )}
+            </button>
+            <button
+              type="button"
+              title={sw.isGlobal ? 'Unmark Global Swatch' : 'Make Global Swatch (Live Linked)'}
+              onClick={() =>
+                onCommitDoc((d) => {
+                  const found = d.swatches.find((x) => x.id === sw.id);
+                  if (found) found.isGlobal = !found.isGlobal;
+                }, 'Toggle Global Swatch')
+              }
+              className={`hidden group-hover:flex absolute -bottom-1 -left-1 w-4 h-4 rounded-full items-center justify-center text-[8px] font-bold border ${
+                sw.isGlobal
+                  ? 'bg-emerald-500 text-white border-white/40'
+                  : 'bg-[var(--vm-bg-panel)] text-[var(--vm-text-secondary)] border-[var(--vm-border)]'
+              }`}
+            >
+              G
             </button>
             <button
               type="button"
@@ -1213,8 +1329,78 @@ export const SwatchesPanel: React.FC<SharedPanelProps> = ({
           </div>
         ))}
       </div>
+
+      {editingSwatch && (
+        <div className="p-2 rounded bg-[var(--vm-bg-elevated)] border border-sky-500/50 flex items-center justify-between gap-2">
+          <span className="text-[11px] truncate text-[var(--vm-text-secondary)]">
+            Live Edit: <strong className="text-[var(--vm-text-primary)]">{editingSwatch.name}</strong>
+          </span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <input
+              type="color"
+              value={normalizeHex(editingSwatch.color)}
+              onChange={(e) => onUpdateGlobalSwatch?.(editingSwatch.id, e.target.value)}
+              className="w-7 h-6 rounded border border-[var(--vm-border)] bg-transparent cursor-pointer"
+            />
+            <button
+              type="button"
+              onClick={() => setEditingGlobalId(null)}
+              className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] text-[10px]"
+            >
+              Done
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Vector Pattern Swatches */}
+      <div className="pt-2 border-t border-[var(--vm-border-subtle)] space-y-1.5">
+        <div className="flex items-center justify-between">
+          <span className="text-[11px] font-semibold text-[var(--vm-text-secondary)]">Pattern Swatches</span>
+          {onCreatePattern && (
+            <button
+              type="button"
+              disabled={selectedObjects.length === 0}
+              onClick={onCreatePattern}
+              className="px-2 py-0.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500 text-[10px] disabled:opacity-40"
+            >
+              + Pattern
+            </button>
+          )}
+        </div>
+        <div className="grid grid-cols-4 gap-1.5">
+          {Object.values(doc.patterns ?? BUILTIN_PATTERNS).map((pat) => {
+            const tilePreview = `data:image/svg+xml;utf8,${encodeURIComponent(
+              `<svg xmlns="http://www.w3.org/2000/svg" width="${pat.width}" height="${pat.height}" viewBox="0 0 ${pat.width} ${pat.height}"><defs>${renderPatternDefToSvg(pat, 'sw_pat')}</defs><rect width="100%" height="100%" fill="url(#sw_pat)" /></svg>`
+            )}`;
+            return (
+              <button
+                key={pat.id}
+                type="button"
+                title={`Apply Pattern: ${pat.name} (${pat.tileMode})`}
+                disabled={selectedObjects.length === 0}
+                onClick={() =>
+                  onUpdateSelected(
+                    { fill: { type: 'pattern', color: '#38BDF8', patternId: pat.id } },
+                    `Pattern: ${pat.name}`
+                  )
+                }
+                className="p-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500 text-center space-y-0.5 disabled:opacity-45"
+              >
+                <div
+                  className="h-6 w-full rounded-xs border border-white/10"
+                  style={{ backgroundImage: `url("${tilePreview}")`, backgroundSize: '14px 14px' }}
+                />
+                <div className="text-[9px] truncate">{pat.name}</div>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       <div className="text-[10px] text-[var(--vm-text-muted)]">
-        Hover any swatch and click <span className="font-mono-tabular font-semibold text-sky-400">S</span> to toggle Spot Ink metadata for print SVG export.
+        Hover swatch: <span className="font-mono-tabular font-semibold text-emerald-400">G</span> Global live-link (double-click to edit),{' '}
+        <span className="font-mono-tabular font-semibold text-sky-400">S</span> Spot ink.
       </div>
     </div>
   );
@@ -1240,6 +1426,31 @@ export const StrokePanel: React.FC<SharedPanelProps> = ({ selectedObjects, onUpd
           className="w-16 px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] text-right font-mono-tabular"
         />
       </label>
+
+      <div className="space-y-1">
+        <span className="text-[var(--vm-text-secondary)]">Align Stroke</span>
+        <div className="grid grid-cols-3 gap-1">
+          {(['center', 'inside', 'outside'] as StrokeAlignMode[]).map((align) => {
+            const active = (obj.stroke.align ?? 'center') === align;
+            return (
+              <button
+                key={align}
+                type="button"
+                onClick={() =>
+                  onUpdateSelected((o) => ({ stroke: { ...o.stroke, align } }), `Stroke Align: ${align}`)
+                }
+                className={`px-2 py-1 rounded border text-[11px] capitalize ${
+                  active
+                    ? 'bg-sky-600/25 border-sky-500 text-sky-300 font-medium'
+                    : 'bg-[var(--vm-bg-elevated)] border-[var(--vm-border)] hover:border-sky-500'
+                }`}
+              >
+                {align}
+              </button>
+            );
+          })}
+        </div>
+      </div>
 
       <div className="space-y-1">
         <span className="text-[var(--vm-text-secondary)]">Stroke Presets</span>
@@ -1420,6 +1631,55 @@ export const StrokePanel: React.FC<SharedPanelProps> = ({ selectedObjects, onUpd
         </div>
       </div>
 
+      {/* Vector Brushes (Calligraphic, Art, Pattern, Scatter) */}
+      <div className="space-y-1.5 pt-2 border-t border-[var(--vm-border-subtle)]">
+        <div className="flex items-center justify-between">
+          <span className="text-[var(--vm-text-secondary)]">Vector Brushes</span>
+          {obj.stroke.brush && (
+            <button
+              type="button"
+              onClick={() =>
+                onUpdateSelected((o) => ({ stroke: { ...o.stroke, brush: undefined } }), 'Clear Brush')
+              }
+              className="text-[10px] text-rose-400 hover:underline"
+            >
+              Remove Brush
+            </button>
+          )}
+        </div>
+        <div className="grid grid-cols-2 gap-1">
+          {VECTOR_BRUSH_PRESETS.map((bp) => {
+            const active = obj.stroke.brush?.presetId === bp.id;
+            return (
+              <button
+                key={bp.id}
+                type="button"
+                onClick={() =>
+                  onUpdateSelected(
+                    (o) => ({
+                      stroke: {
+                        ...o.stroke,
+                        type: o.stroke.type === 'none' ? 'solid' : o.stroke.type,
+                        width: Math.max(2, o.stroke.width),
+                        brush: structuredClone(bp.brush),
+                      },
+                    }),
+                    `Brush: ${bp.name}`
+                  )
+                }
+                className={`px-2 py-1 rounded border text-[10px] text-left truncate ${
+                  active
+                    ? 'bg-sky-600/25 border-sky-500 text-sky-300 font-medium'
+                    : 'bg-[var(--vm-bg-elevated)] border-[var(--vm-border)] hover:border-sky-500'
+                }`}
+              >
+                {bp.name}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       {onOutlineStroke && (
         <div className="pt-2 border-t border-[var(--vm-border-subtle)]">
           <button
@@ -1501,6 +1761,12 @@ export const PathfinderPanel: React.FC<SharedPanelProps> = ({
   onOutlineStroke,
   onSimplifyPath,
   onUpdateBlendSteps,
+  onJoinPaths,
+  onAverageAnchors,
+  onAddAnchorPoints,
+  onSplitIntoGrid,
+  onExpandAppearance,
+  onConvertLivePaint,
 }) => {
   const [offsetDist, setOffsetDist] = useState(8);
   const [simplifyTol, setSimplifyTol] = useState(2.5);
@@ -1516,9 +1782,11 @@ export const PathfinderPanel: React.FC<SharedPanelProps> = ({
   const ops: Array<{ id: PathfinderOp; label: string }> = [
     { id: 'unite', label: 'Unite' },
     { id: 'minus-front', label: 'Minus Front' },
+    { id: 'minus-back', label: 'Minus Back' },
     { id: 'intersect', label: 'Intersect' },
     { id: 'exclude', label: 'Exclude' },
     { id: 'divide', label: 'Divide' },
+    { id: 'trim', label: 'Trim' },
     { id: 'merge', label: 'Merge' },
     { id: 'crop', label: 'Crop' },
     { id: 'outline', label: 'Outline' },
@@ -1573,9 +1841,9 @@ export const PathfinderPanel: React.FC<SharedPanelProps> = ({
         </div>
       )}
 
-      {/* CAD Path Operations */}
+      {/* CAD Path Operations & Live Paint */}
       <div className="pt-2.5 border-t border-[var(--vm-border-subtle)] space-y-2">
-        <div className="text-[11px] font-semibold text-[var(--vm-text-secondary)]">Path Utilities</div>
+        <div className="text-[11px] font-semibold text-[var(--vm-text-secondary)]">Path Utilities &amp; Precision</div>
         <div className="flex items-center gap-1.5">
           <span className="text-[11px] text-[var(--vm-text-muted)] shrink-0">Offset (px)</span>
           <input
@@ -1619,14 +1887,67 @@ export const PathfinderPanel: React.FC<SharedPanelProps> = ({
           </button>
         </div>
 
-        <button
-          type="button"
-          disabled={selectedObjects.length === 0 || !onOutlineStroke}
-          onClick={() => onOutlineStroke?.()}
-          className="w-full py-1.5 rounded bg-[var(--vm-bg-elevated)] hover:bg-sky-500/20 border border-[var(--vm-border)] disabled:opacity-40 font-medium"
-        >
-          Outline Stroke
-        </button>
+        <div className="grid grid-cols-2 gap-1">
+          <button
+            type="button"
+            disabled={selectedObjects.length < 2 || !onJoinPaths}
+            onClick={() => onJoinPaths?.()}
+            className="px-2 py-1 rounded bg-[var(--vm-bg-elevated)] hover:bg-sky-500/20 border border-[var(--vm-border)] disabled:opacity-40 text-[11px]"
+          >
+            Join Paths (Ctrl+J)
+          </button>
+          <button
+            type="button"
+            disabled={selectedObjects.length === 0 || !onAverageAnchors}
+            onClick={() => onAverageAnchors?.()}
+            className="px-2 py-1 rounded bg-[var(--vm-bg-elevated)] hover:bg-sky-500/20 border border-[var(--vm-border)] disabled:opacity-40 text-[11px]"
+          >
+            Average Anchors
+          </button>
+          <button
+            type="button"
+            disabled={selectedObjects.length === 0 || !onAddAnchorPoints}
+            onClick={() => onAddAnchorPoints?.()}
+            className="px-2 py-1 rounded bg-[var(--vm-bg-elevated)] hover:bg-sky-500/20 border border-[var(--vm-border)] disabled:opacity-40 text-[11px]"
+          >
+            Add Midpoints
+          </button>
+          <button
+            type="button"
+            disabled={selectedObjects.length === 0 || !onSplitIntoGrid}
+            onClick={() => onSplitIntoGrid?.(2, 2)}
+            className="px-2 py-1 rounded bg-[var(--vm-bg-elevated)] hover:bg-sky-500/20 border border-[var(--vm-border)] disabled:opacity-40 text-[11px]"
+          >
+            Split 2×2 Grid
+          </button>
+          <button
+            type="button"
+            disabled={selectedObjects.length === 0 || !onOutlineStroke}
+            onClick={() => onOutlineStroke?.()}
+            className="px-2 py-1 rounded bg-[var(--vm-bg-elevated)] hover:bg-sky-500/20 border border-[var(--vm-border)] disabled:opacity-40 text-[11px]"
+          >
+            Outline Stroke
+          </button>
+          <button
+            type="button"
+            disabled={selectedObjects.length === 0 || !onExpandAppearance}
+            onClick={() => onExpandAppearance?.()}
+            className="px-2 py-1 rounded bg-[var(--vm-bg-elevated)] hover:bg-sky-500/20 border border-[var(--vm-border)] disabled:opacity-40 text-[11px]"
+          >
+            Expand Appear.
+          </button>
+        </div>
+
+        {onConvertLivePaint && (
+          <button
+            type="button"
+            disabled={selectedObjects.length === 0}
+            onClick={() => onConvertLivePaint('medium')}
+            className="w-full py-1.5 rounded bg-sky-600/20 hover:bg-sky-600/35 border border-sky-500/40 text-sky-300 disabled:opacity-40 font-medium text-[11px]"
+          >
+            Make Live Paint Group (K)
+          </button>
+        )}
       </div>
 
       {firstBlend && firstBlend.sourceAId && firstBlend.sourceBId && onUpdateBlendSteps && (
@@ -1710,10 +2031,10 @@ export const GradientPanel: React.FC<SharedPanelProps> = ({
         </div>
       </div>
 
-      {/* Gradient Mesh Fill (2x2, 3x3, 4x4 + Subdivide) */}
+      {/* Mesh & Freeform Gradients */}
       <div className="pt-2 border-t border-[var(--vm-border-subtle)] space-y-2">
         <div className="flex items-center justify-between gap-1">
-          <span className="text-[11px] font-semibold text-[var(--vm-text-secondary)]">Mesh Gradient</span>
+          <span className="text-[11px] font-semibold text-[var(--vm-text-secondary)]">Mesh &amp; Freeform</span>
           <div className="flex items-center gap-1">
             {([2, 3, 4] as const).map((sz) => (
               <button
@@ -1726,6 +2047,34 @@ export const GradientPanel: React.FC<SharedPanelProps> = ({
                 {sz}×{sz}
               </button>
             ))}
+            <button
+              type="button"
+              disabled={!obj}
+              onClick={() => {
+                if (!obj) return;
+                const gid = nextId('grad');
+                const grad: GradientDef = {
+                  id: gid,
+                  name: 'Freeform Blend',
+                  type: 'freeform',
+                  angle: 0,
+                  stops: [
+                    { id: nextId('st'), offset: 0, color: '#38BDF8', opacity: 1 },
+                    { id: nextId('st'), offset: 1, color: '#A855F7', opacity: 1 },
+                  ],
+                  freeformPoints: [
+                    { id: nextId('fp'), xRatio: 0.22, yRatio: 0.25, color: '#38BDF8', opacity: 0.95, radius: 0.65 },
+                    { id: nextId('fp'), xRatio: 0.78, yRatio: 0.25, color: '#F43F5E', opacity: 0.9, radius: 0.6 },
+                    { id: nextId('fp'), xRatio: 0.28, yRatio: 0.78, color: '#10B981', opacity: 0.9, radius: 0.6 },
+                    { id: nextId('fp'), xRatio: 0.75, yRatio: 0.78, color: '#F59E0B', opacity: 0.95, radius: 0.65 },
+                  ],
+                };
+                onApplyGradient(grad);
+              }}
+              className="px-1.5 py-0.5 rounded bg-violet-600/20 border border-violet-500/40 text-violet-300 text-[10px] disabled:opacity-40"
+            >
+              Freeform
+            </button>
             {obj?.fill.type === 'mesh' && obj.fill.mesh && obj.fill.mesh.rows < 5 && (
               <button
                 type="button"
@@ -1821,13 +2170,14 @@ export const GradientPanel: React.FC<SharedPanelProps> = ({
               onChange={(e) =>
                 onCommitDoc((d) => {
                   const g = d.gradients[activeGrad.id];
-                  if (g) g.type = e.target.value as 'linear' | 'radial';
+                  if (g) g.type = e.target.value as 'linear' | 'radial' | 'freeform';
                 }, 'Gradient Type')
               }
               className="px-2 py-0.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)]"
             >
               <option value="linear">Linear</option>
               <option value="radial">Radial</option>
+              <option value="freeform">Freeform</option>
             </select>
           </div>
           {activeGrad.type === 'linear' && (
@@ -1850,39 +2200,107 @@ export const GradientPanel: React.FC<SharedPanelProps> = ({
               <span className="w-9 text-right font-mono-tabular">{activeGrad.angle}°</span>
             </label>
           )}
-          <div className="space-y-1.5">
-            {activeGrad.stops.map((st, idx) => (
-              <div key={st.id} className="flex items-center gap-2">
-                <input
-                  type="color"
-                  value={normalizeHex(st.color)}
-                  onChange={(e) => {
-                    const c = e.target.value;
+          {activeGrad.type === 'freeform' && activeGrad.freeformPoints ? (
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[10px] text-[var(--vm-text-muted)]">
+                <span>Drag nodes on canvas to sculpt stops</span>
+                <button
+                  type="button"
+                  onClick={() =>
                     onCommitDoc((d) => {
                       const g = d.gradients[activeGrad.id];
-                      if (g && g.stops[idx]) g.stops[idx].color = c;
-                    }, 'Gradient Stop Color');
-                  }}
-                  className="w-7 h-6 rounded border border-[var(--vm-border)] bg-transparent"
-                />
-                <input
-                  type="range"
-                  min={0}
-                  max={100}
-                  value={Math.round(st.offset * 100)}
-                  onChange={(e) => {
-                    const off = Number(e.target.value) / 100;
-                    onCommitDoc((d) => {
-                      const g = d.gradients[activeGrad.id];
-                      if (g && g.stops[idx]) g.stops[idx].offset = off;
-                    }, 'Gradient Stop Offset');
-                  }}
-                  className="flex-1 accent-sky-500"
-                />
-                <span className="w-8 text-right font-mono-tabular">{Math.round(st.offset * 100)}%</span>
+                      if (!g) return;
+                      g.freeformPoints = [
+                        ...(g.freeformPoints ?? []),
+                        { id: nextId('fp'), xRatio: 0.5, yRatio: 0.5, color: '#22D3EE', opacity: 0.9, radius: 0.55 },
+                      ];
+                    }, 'Add Freeform Point')
+                  }
+                  className="text-sky-400 hover:underline"
+                >
+                  + Point
+                </button>
               </div>
-            ))}
-          </div>
+              {activeGrad.freeformPoints.map((fp, idx) => (
+                <div key={fp.id} className="flex items-center gap-2">
+                  <input
+                    type="color"
+                    value={normalizeHex(fp.color)}
+                    onChange={(e) => {
+                      const c = e.target.value;
+                      onCommitDoc((d) => {
+                        const g = d.gradients[activeGrad.id];
+                        if (g?.freeformPoints?.[idx]) g.freeformPoints[idx].color = c;
+                      }, 'Freeform Point Color');
+                    }}
+                    className="w-7 h-6 rounded border border-[var(--vm-border)] bg-transparent"
+                  />
+                  <input
+                    type="range"
+                    min={20}
+                    max={100}
+                    value={Math.round((fp.radius ?? 0.55) * 100)}
+                    onChange={(e) => {
+                      const r = Number(e.target.value) / 100;
+                      onCommitDoc((d) => {
+                        const g = d.gradients[activeGrad.id];
+                        if (g?.freeformPoints?.[idx]) g.freeformPoints[idx].radius = r;
+                      }, 'Freeform Spread');
+                    }}
+                    className="flex-1 accent-sky-500"
+                  />
+                  {activeGrad.freeformPoints!.length > 2 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onCommitDoc((d) => {
+                          const g = d.gradients[activeGrad.id];
+                          if (g?.freeformPoints) g.freeformPoints = g.freeformPoints.filter((x) => x.id !== fp.id);
+                        }, 'Remove Freeform Point')
+                      }
+                      className="text-rose-400 hover:text-rose-300 text-[11px]"
+                    >
+                      ×
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="space-y-1.5">
+              {activeGrad.stops.map((st, idx) => (
+                <div key={st.id} className="flex items-center gap-2">
+                  <input
+                    type="color"
+                    value={normalizeHex(st.color)}
+                    onChange={(e) => {
+                      const c = e.target.value;
+                      onCommitDoc((d) => {
+                        const g = d.gradients[activeGrad.id];
+                        if (g && g.stops[idx]) g.stops[idx].color = c;
+                      }, 'Gradient Stop Color');
+                    }}
+                    className="w-7 h-6 rounded border border-[var(--vm-border)] bg-transparent"
+                  />
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    value={Math.round(st.offset * 100)}
+                    onChange={(e) => {
+                      const off = Number(e.target.value) / 100;
+                      onCommitDoc((d) => {
+                        const g = d.gradients[activeGrad.id];
+                        if (g && g.stops[idx]) g.stops[idx].offset = off;
+                      }, 'Gradient Stop Offset');
+                    }}
+                    className="flex-1 accent-sky-500"
+                  />
+                  <span className="w-8 text-right font-mono-tabular">{Math.round(st.offset * 100)}%</span>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
     </div>

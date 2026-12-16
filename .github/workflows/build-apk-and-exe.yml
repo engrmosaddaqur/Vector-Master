@@ -53,6 +53,13 @@ jobs:
       - name: Run Engine & Geometry Tests
         run: npm test
 
+      - name: Check Electron & Build Automation Scripts
+        run: |
+          node -c desktop/main.cjs
+          node -c desktop/preload.cjs
+          node -c scripts/generate-assets.mjs
+          node -c scripts/configure-android.mjs
+
       - name: Verify Production Web Bundle
         run: npm run build
 
@@ -154,10 +161,12 @@ jobs:
           fi
           cp "$APK_PATH" ../VECTOR-MASTER.apk
           ls -lh ../VECTOR-MASTER.apk
+          APK_BYTES="$(node -e "console.log(require('fs').statSync('../VECTOR-MASTER.apk').size)")"
+          test "$APK_BYTES" -gt 100000
           {
             echo "### Android APK Built"
             echo "- Artifact: \`VECTOR-MASTER-Android-APK\` (\`VECTOR-MASTER.apk\`)"
-            echo "- Size: $(stat -c%s ../VECTOR-MASTER.apk) bytes"
+            echo "- Size: ${APK_BYTES} bytes"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Downloadable Android APK Artifact
@@ -251,11 +260,15 @@ jobs:
           ls -lh release-builds/
           test -f release-builds/VECTOR-MASTER-Setup.exe
           test -f release-builds/VECTOR-MASTER-Portable.exe
+          SETUP_BYTES="$(node -e "console.log(require('fs').statSync('release-builds/VECTOR-MASTER-Setup.exe').size)")"
+          PORTABLE_BYTES="$(node -e "console.log(require('fs').statSync('release-builds/VECTOR-MASTER-Portable.exe').size)")"
+          test "$SETUP_BYTES" -gt 1000000
+          test "$PORTABLE_BYTES" -gt 1000000
           {
             echo "### Windows Executables Built"
             echo "- Artifact: \`VECTOR-MASTER-Windows-EXE\`"
-            echo "- Installer: \`VECTOR-MASTER-Setup.exe\` ($(stat -c%s release-builds/VECTOR-MASTER-Setup.exe) bytes)"
-            echo "- Portable: \`VECTOR-MASTER-Portable.exe\` ($(stat -c%s release-builds/VECTOR-MASTER-Portable.exe) bytes)"
+            echo "- Installer: \`VECTOR-MASTER-Setup.exe\` (${SETUP_BYTES} bytes)"
+            echo "- Portable: \`VECTOR-MASTER-Portable.exe\` (${PORTABLE_BYTES} bytes)"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Downloadable Windows EXE Artifacts
@@ -272,8 +285,8 @@ jobs:
     name: Publish Direct Download Release
     permissions:
       contents: write
-    needs: [build-android-apk, build-windows-exe]
-    if: ${{ always() && github.event_name != 'pull_request' && (needs.build-android-apk.result == 'success' || needs.build-windows-exe.result == 'success') }}
+    needs: [verify, build-android-apk, build-windows-exe]
+    if: ${{ always() && github.event_name != 'pull_request' && needs.verify.result == 'success' && (needs.build-android-apk.result == 'success' || needs.build-windows-exe.result == 'success') }}
     runs-on: ubuntu-latest
     steps:
       - name: Download APK Artifact
@@ -298,11 +311,16 @@ jobs:
           ls -lh
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
+          RELEASE_TAG="latest-build"
+          if [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
+            RELEASE_TAG="${GITHUB_REF_NAME}"
+          fi
           {
             echo "### Downloadable Packages Ready"
-            echo "Files are attached to the GitHub Release AND available under the **Artifacts** section of this workflow run:"
+            echo "Direct release page: https://github.com/${GITHUB_REPOSITORY}/releases/tag/${RELEASE_TAG}"
+            echo ""
             for f in *; do
-              echo "- \`$f\` ($(stat -c%s "$f") bytes)"
+              echo "- [\`$f\`](https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/$f) ($(stat -c%s "$f") bytes)"
             done
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -331,7 +349,7 @@ jobs:
             Automatic CI build from `${{ github.ref_name }}` (`${{ github.sha }}`).
 
             ### Direct Downloads
-            - **Android**: `VECTOR-MASTER.apk`
-            - **Windows Installer**: `VECTOR-MASTER-Setup.exe`
-            - **Windows Portable**: `VECTOR-MASTER-Portable.exe`
+            - **Android**: [`VECTOR-MASTER.apk`](https://github.com/${{ github.repository }}/releases/download/latest-build/VECTOR-MASTER.apk)
+            - **Windows Installer**: [`VECTOR-MASTER-Setup.exe`](https://github.com/${{ github.repository }}/releases/download/latest-build/VECTOR-MASTER-Setup.exe)
+            - **Windows Portable**: [`VECTOR-MASTER-Portable.exe`](https://github.com/${{ github.repository }}/releases/download/latest-build/VECTOR-MASTER-Portable.exe)
           files: dist-downloads/*

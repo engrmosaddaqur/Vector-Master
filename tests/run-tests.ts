@@ -2,14 +2,17 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  analyzeDocumentInkSeparations,
   cmykToHex,
   evaluateWcagContrast,
   generateColorHarmony,
   getPrintInkCoverage,
   hexToCmyk,
+  hexToCmykWithProfile,
   hexToHsl,
   hexToRgb,
   hslToHex,
+  ICC_PROFILES,
   mixHexColors,
   normalizeHex,
   parseCssColorToHex,
@@ -49,19 +52,23 @@ import { traceBitmapToVectorPaths } from '../src/engine/imageTraceEngine';
 import {
   WIDTH_PROFILE_PRESETS,
   addAnchorAtSegment,
+  addMidpointAnchorsToPath,
   applyCornerRadiusToPath,
   applyCustomHandleToAnchor,
   applySmoothToAnchor,
+  averageAnchorPointsOnPath,
   buildVariableWidthOutlinePathData,
   computeAnchorCornerInfo,
   deleteAnchorAt,
   findClosestSegmentOnPath,
   generateBlendObjects,
+  joinOpenObjects,
   offsetPathData,
   outlineObjectStroke,
   pathDataToSvgD,
   shapeToPathData,
   simplifyPathData,
+  splitObjectBoundsIntoGrid,
   splitPathAtSegment,
   svgDToPathData,
   toggleAnchorPointType,
@@ -116,6 +123,7 @@ import {
   canExportNativePdfVectors,
   renderDocumentThumbnailSvg,
   runPrintPreflight,
+  serializeArtboardToEps,
   serializeArtboardToSvg,
   serializeDocumentToDxf,
 } from '../src/export/exportEngine';
@@ -135,6 +143,7 @@ import {
 } from '../src/engine/advancedToolsEngine';
 import {
   importDxfToObjects,
+  importEpsToObjects,
   importSvgPackage,
   sanitizeSvgMarkup,
   validateVmpProject,
@@ -149,6 +158,38 @@ import {
   STROKE_PRESETS,
 } from '../src/presets/presetsData';
 import { DESIGN_TEMPLATES } from '../src/presets/templatesData';
+import {
+  BUILTIN_GRAPHIC_STYLES,
+  evaluateObjectAppearanceStack,
+  expandAppearanceToVectorObjects,
+  extractGraphicStyleFromObject,
+} from '../src/engine/appearanceStackEngine';
+import { buildBrushRenderPaths, VECTOR_BRUSH_PRESETS } from '../src/engine/brushEngine';
+import {
+  BUILTIN_PATTERNS,
+  createPatternFromObjects,
+  expandPatternPrimitivesForTileMode,
+  renderPatternDefToSvg,
+  resolvePatternTileSize,
+} from '../src/engine/patternEngine';
+import {
+  buildLivePaintRegionsFromObjects,
+  expandLivePaintGroupToObjects,
+  paintLivePaintRegionAtPoint,
+} from '../src/engine/livePaintEngine';
+import {
+  applyColorMapToDoc,
+  buildHueRotatedColorMap,
+  extractColorsFromTargets,
+  propagateGlobalSwatchToDoc,
+} from '../src/engine/recolorEngine';
+import {
+  computeThreadedTextLayout,
+  formatTextWithListStyle,
+  layoutTextWithWrapObstructions,
+} from '../src/engine/editorialTextEngine';
+import { deformPathWithPuppetPins } from '../src/engine/puppetWarpEngine';
+import { BUILTIN_ACTIONS, executeActionMacroOnDoc } from '../src/engine/actionsEngine';
 
 let passed = 0;
 const queue: Array<{ name: string; fn: () => void | Promise<void> }> = [];
@@ -963,6 +1004,10 @@ test('Interactive Guide Lines, Resize Smart Guides & Ruler Units (px/mm/in) + CI
   assert.ok(wfText.includes('--projectDir .win-stage'), 'Windows build must stage clean package dir to bypass bun.lock collector failure');
   assert.ok(wfText.includes('"-xr!darwin*"'), 'Windows winCodeSign extraction must exclude darwin symlinks');
   assert.ok(wfText.includes('sdkmanager" --licenses'), 'Android build must accept SDK licenses cleanly');
+  assert.ok(wfText.includes('publish-downloadable-release') && wfText.includes('SHA256SUMS.txt'), 'Workflow must publish downloadable APK/EXE release assets with SHA-256 checksums');
+
+  const genAssetsText = fs.readFileSync(path.resolve(process.cwd(), 'scripts/generate-assets.mjs'), 'utf8');
+  assert.ok(genAssetsText.includes("process.platform === 'win32' ? ['magick']"), 'Asset generator must avoid Windows System32 convert.exe');
 
   const cfgAndroidPath = path.resolve(process.cwd(), 'scripts/configure-android.mjs');
   const cfgAndroidText = fs.readFileSync(cfgAndroidPath, 'utf8');
@@ -1852,8 +1897,8 @@ test('Tools Sidebar Hover Tooltips & CSS Transitions + Automatic Canvas Alignmen
 });
 
 test('All Tools, Group Flyout System, Contextual Controls & Canvas Tool Handlers', () => {
-  // 1. All 53 tools in TOOL_GROUPS / ALL_TOOLS exist cleanly & toolIcons gives distinct icons
-  assert.equal(ALL_TOOLS.length, 53, 'Expected 53 studio tools across TOOL_GROUPS');
+  // 1. All 56 tools in TOOL_GROUPS / ALL_TOOLS exist cleanly & toolIcons gives distinct icons
+  assert.equal(ALL_TOOLS.length, 56, 'Expected 56 studio tools across TOOL_GROUPS');
   const iconText = fs.readFileSync(path.resolve(process.cwd(), 'src/components/toolIcons.tsx'), 'utf8');
   for (const tool of ALL_TOOLS) {
     const keyMatch = iconText.includes(`'${tool.id}':`) || iconText.includes(`${tool.id}:`);
@@ -2113,6 +2158,268 @@ test('Spring-Physics Sidebar Tooltips, Vector Grid Generator & Always-On OSNAP R
   ]) {
     assert.ok(canvasText.includes(token), `VectorCanvas.tsx missing "${token}"`);
   }
+});
+
+test('Pillar 1 & 2: Non-Destructive Appearance Stack, 3D Extrude, Vector Brushes, Stroke Alignment & Seamless Patterns', () => {
+  const baseRect = createVectorObject('rect', 'l1', {
+    x: 40,
+    y: 40,
+    width: 120,
+    height: 80,
+    fill: createDefaultFill({ color: '#38BDF8' }),
+    stroke: {
+      ...createDefaultStroke({ color: '#0F172A', width: 4, align: 'outside' }),
+      brush: { type: 'calligraphic', presetId: 'brush_calli_45', angle: 45, roundness: 0.35 },
+    },
+    liveEffects: [
+      { id: 'fx1', enabled: true, type: 'offset-path', offset: 10 },
+      { id: 'fx2', enabled: true, type: 'zigzag', amount: 4, detail: 3, smooth: true },
+      { id: 'fx3', enabled: true, type: 'transform', copies: 2, dx: 20, dy: 15, scaleX: 1, scaleY: 1, rotate: 5 },
+      { id: 'fx4', enabled: true, type: '3d-extrude', depth: 18, bevel: 2, angleDeg: 45, pitchDeg: 30, shadeIntensity: 0.8 },
+    ],
+  });
+
+  const evaluated = evaluateObjectAppearanceStack(baseRect);
+  assert.ok(evaluated.primaryPath.points.length >= 16, 'Zigzag + offset live effects must deform primaryPath');
+  assert.equal(evaluated.transformCopies.length, 2, 'Transform live effect must emit 2 copies');
+  assert.ok(evaluated.extrudeFacets.length >= 8, '3D Extrude live effect must generate shaded side facets');
+
+  const expanded = expandAppearanceToVectorObjects(baseRect);
+  assert.ok(expanded.length >= 10, 'Expand Appearance must convert extrude facets, brush ribbon, and transform copies');
+
+  // Graphic Style extraction & builtins
+  assert.ok(BUILTIN_GRAPHIC_STYLES.length >= 6);
+  const extractedStyle = extractGraphicStyleFromObject(baseRect, 'My Custom Look');
+  assert.equal(extractedStyle.name, 'My Custom Look');
+  assert.equal(extractedStyle.liveEffects?.length, 4);
+
+  // Vector Brushes (calligraphic, art, pattern, scatter)
+  const pdLine = svgDToPathData('M 0 0 L 180 0');
+  for (const preset of VECTOR_BRUSH_PRESETS.filter((p) => p.brush.type !== 'none')) {
+    const shapes = buildBrushRenderPaths(pdLine, preset.brush, 8, 'seed_test');
+    assert.ok(shapes.length >= 1, `Brush ${preset.id} must emit vector geometry`);
+  }
+
+  // Seamless Pattern Engine (brick-row, grid, hex, createPatternFromObjects)
+  const brickPat = BUILTIN_PATTERNS.pat_polka_sky;
+  const tileSize = resolvePatternTileSize(brickPat);
+  assert.equal(tileSize.width, brickPat.width * 2);
+  assert.equal(expandPatternPrimitivesForTileMode(brickPat).length, 5);
+  const patSvg = renderPatternDefToSvg(brickPat, 'pat_test', 1.2, 15);
+  assert.ok(patSvg.includes('<pattern id="pat_test"') && patSvg.includes('scale(1.2) rotate(15)'));
+
+  const customPat = createPatternFromObjects([baseRect], 'Checker Tile', 'brick-col', 8);
+  assert.ok(customPat && customPat.primitives.length === 1 && customPat.tileMode === 'brick-col');
+});
+
+test('Pillar 3 & 4: Live Paint Regions/Flood/Expand, Trim & Minus-Back, Path Precision Ops & Pro View Modes', () => {
+  // Overlapping cross of two thin open paths / boxes forming closed Live Paint regions
+  const boxA = createVectorObject('rect', 'l1', { x: 100, y: 100, width: 120, height: 120 });
+  const boxB = createVectorObject('rect', 'l1', { x: 160, y: 100, width: 120, height: 120 });
+  const lpData = buildLivePaintRegionsFromObjects([boxA, boxB], 'medium');
+  assert.ok(lpData.regions.length >= 3, 'Intersecting rectangles must subdivide into 3 planar faces');
+
+  const centerPt = { x: 190, y: 160 };
+  const paintRes = paintLivePaintRegionAtPoint(lpData, centerPt, '#EC4899');
+  assert.ok(paintRes.hitRegionId !== null, 'Flood fill should hit intersection region');
+  const lpGroup = createVectorObject('group', 'l1', {
+    x: 0,
+    y: 0,
+    width: 300,
+    height: 300,
+    livePaint: paintRes.updated,
+  });
+  const expandedLp = expandLivePaintGroupToObjects(lpGroup, [boxA, boxB]);
+  assert.ok(expandedLp.some((o) => o.fill.color === '#EC4899'), 'Expanded Live Paint group must preserve painted face');
+
+  // Pathfinder Trim & Minus Back
+  const trimmed = runPathfinderOperation([boxA, boxB], 'trim');
+  assert.ok(trimmed.length >= 1, 'Trim pathfinder must produce clipped non-overlapping results');
+  const minusBack = runPathfinderOperation([boxA, boxB], 'minus-back');
+  assert.equal(minusBack.length, 1, 'Minus-Back must subtract bottom shapes from frontmost shape');
+
+  // Path Precision Ops: Join Open Objects, Average Anchors, Add Midpoints, Split Into Grid
+  const seg1 = createVectorObject('path', 'l1', {
+    x: 0,
+    y: 0,
+    width: 50,
+    height: 10,
+    pathData: {
+      closed: false,
+      points: [
+        { id: 'a1', x: 0, y: 0, pointType: 'corner' },
+        { id: 'a2', x: 50, y: 0, pointType: 'corner' },
+      ],
+    },
+  });
+  const seg2 = createVectorObject('path', 'l1', {
+    x: 52,
+    y: 0,
+    width: 50,
+    height: 10,
+    pathData: {
+      closed: false,
+      points: [
+        { id: 'b1', x: 0, y: 0, pointType: 'corner' },
+        { id: 'b2', x: 50, y: 0, pointType: 'corner' },
+      ],
+    },
+  });
+  const joined = joinOpenObjects([seg1, seg2]);
+  assert.ok(joined && joined.joinedPath.points.length === 4 && joined.width >= 100);
+
+  const avgPd = averageAnchorPointsOnPath(
+    {
+      closed: false,
+      points: [
+        { id: 'p1', x: 10, y: 20, pointType: 'corner' },
+        { id: 'p2', x: 30, y: 40, pointType: 'corner' },
+      ],
+    },
+    [0, 1],
+    'both'
+  );
+  assert.deepEqual(
+    avgPd.points.map((p) => ({ x: p.x, y: p.y })),
+    [
+      { x: 20, y: 30 },
+      { x: 20, y: 30 },
+    ]
+  );
+
+  const sq = shapeToPathData(boxA);
+  const midAdded = addMidpointAnchorsToPath(sq);
+  assert.equal(midAdded.points.length, 8, 'Closed 4-point path with midpoints added must have 8 anchors');
+
+  const gridSplit = splitObjectBoundsIntoGrid(boxA, 2, 3, 6);
+  assert.equal(gridSplit.length, 6, '2x3 grid split must return 6 cells');
+
+  // Pro View Modes + Multi-level Isolation UI wiring check
+  const canvasText = fs.readFileSync(path.resolve(process.cwd(), 'src/canvas/VectorCanvas.tsx'), 'utf8');
+  assert.ok(canvasText.includes("viewMode === 'outline'") && canvasText.includes("viewMode === 'overprint'"));
+  assert.ok(canvasText.includes('Isolation Mode Breadcrumb Bar') && canvasText.includes('chain.unshift(cur)'));
+  const menuText = fs.readFileSync(path.resolve(process.cwd(), 'src/components/TitleMenuBar.tsx'), 'utf8');
+  assert.ok(menuText.includes('Ctrl+Y') && menuText.includes('Outline Mode'));
+});
+
+test('Pillar 5, 6 & 7: Global Swatches, Recolor Artwork, ICC/Ink Plates, Editorial Text, Puppet Warp, Actions & EPS Round-Trip', () => {
+  // 1. Global Swatch Live Propagation & Recolor Artwork
+  const doc = createNewDocument({ name: 'Universal Pro', width: 800, height: 600, starterContent: false });
+  const lyr = doc.layers[0].id;
+  doc.swatches.push({ id: 'sw_brand', name: 'Brand Sky', color: '#38BDF8', isGlobal: true });
+  const r1 = createVectorObject('rect', lyr, {
+    x: 40,
+    y: 40,
+    width: 120,
+    height: 80,
+    fill: { ...createDefaultFill({ color: '#38BDF8' }), globalSwatchId: 'sw_brand' },
+    overprintFill: true,
+  });
+  const r2 = createVectorObject('ellipse', lyr, {
+    x: 200,
+    y: 40,
+    width: 100,
+    height: 100,
+    stroke: createDefaultStroke({ color: '#38BDF8', width: 3 }),
+  });
+  doc.objects[r1.id] = r1;
+  doc.objects[r2.id] = r2;
+  doc.layers[0].objectIds.push(r1.id, r2.id);
+
+  const propCount = propagateGlobalSwatchToDoc(doc, 'sw_brand', '#38BDF8', '#EC4899');
+  assert.ok(propCount >= 2, 'Global swatch update must propagate across all linked/matching objects');
+  assert.equal(doc.objects[r1.id].fill.color, '#EC4899');
+  assert.equal(doc.objects[r2.id].stroke.color, '#EC4899');
+
+  const extracted = extractColorsFromTargets(doc, [r1.id, r2.id]);
+  assert.ok(extracted.some((u) => u.hex === '#EC4899'));
+  const rotatedMap = buildHueRotatedColorMap(['#EC4899'], 120, 0, 0);
+  applyColorMapToDoc(doc, rotatedMap, [r1.id]);
+  assert.notEqual(doc.objects[r1.id].fill.color, '#EC4899');
+
+  // 2. ICC Profiles & Ink Separations
+  assert.ok(ICC_PROFILES.length >= 4);
+  const cmykSwop = hexToCmykWithProfile('#000000', 'swop-v2');
+  assert.ok(cmykSwop.totalInk >= 90);
+  const inkSep = analyzeDocumentInkSeparations(
+    [
+      { hex: '#EC4899' },
+      { hex: '#E4002B', isSpot: true, spotName: 'Pantone 185 C' },
+    ],
+    'swop-v2'
+  );
+  assert.equal(inkSep.plates.length, 5, 'Should return CMYK + 1 Spot plate');
+
+  // 3. Editorial Typography: Bullet formatting, Threaded Text Frames & Text Wrap Obstruction
+  assert.equal(formatTextWithListStyle('Alpha\nBeta', 'bullet'), '• Alpha\n• Beta');
+  assert.equal(formatTextWithListStyle('One\nTwo', 'numbered'), '1. One\n2. Two');
+
+  const tf1 = createVectorObject('text', lyr, {
+    x: 40,
+    y: 220,
+    width: 140,
+    height: 45,
+    fontSize: 16,
+    lineHeight: 1.3,
+    text: 'Editorial multi-frame threaded layout continues seamlessly into the second linked column frame.',
+  });
+  const tf2 = createVectorObject('text', lyr, {
+    x: 200,
+    y: 220,
+    width: 140,
+    height: 90,
+    fontSize: 16,
+    lineHeight: 1.3,
+    threadedPrevId: tf1.id,
+  });
+  tf1.threadedNextId = tf2.id;
+  doc.objects[tf1.id] = tf1;
+  doc.objects[tf2.id] = tf2;
+  const threaded = computeThreadedTextLayout(doc, tf1.id);
+  assert.ok(threaded[tf1.id].lines.length >= 1 && threaded[tf2.id].lines.length >= 1, 'Overflow text must flow into second threaded frame');
+
+  const wrapBlocker = createVectorObject('rect', lyr, {
+    x: 40,
+    y: 220,
+    width: 60,
+    height: 50,
+    textWrap: { enabled: true, offset: 8 },
+  });
+  const wrappedLines = layoutTextWithWrapObstructions(tf1, [tf1, wrapBlocker]);
+  assert.ok(wrappedLines[0].xOffset >= 60, 'Text Wrap obstruction must push line xOffset past blocker box');
+
+  // 4. Puppet Warp Mesh Pin Deformation
+  const warpSq = svgDToPathData('M 0 0 L 100 0 L 100 100 L 0 100 Z');
+  const warped = deformPathWithPuppetPins(warpSq, [
+    { id: 'pin_tl', origX: 0, origY: 0, x: 0, y: 0 },
+    { id: 'pin_br', origX: 100, origY: 100, x: 145, y: 130 },
+  ]);
+  assert.ok(warped.points[2].x > 135 && warped.points[0].x < 5, 'Puppet pins must anchor pinned vertex while smoothly pulling dragged vertex');
+
+  // 5. Actions Macro Recorder Playback
+  const actionTarget = createVectorObject('rect', lyr, { x: 300, y: 300, width: 80, height: 80 });
+  doc.objects[actionTarget.id] = actionTarget;
+  const touched = executeActionMacroOnDoc(doc, BUILTIN_ACTIONS[0], [actionTarget.id]);
+  assert.equal(touched, 1);
+  assert.equal(doc.objects[actionTarget.id].stroke.color, '#FFFFFF');
+  assert.equal(doc.objects[actionTarget.id].effects.dropShadow?.enabled, true);
+
+  // 6. EPS / PostScript Export & Import Round-Trip
+  const epsDoc = createNewDocument({ name: 'EPS Deck', width: 500, height: 400, starterContent: false });
+  const epsRect = createVectorObject('rect', epsDoc.layers[0].id, {
+    x: 50,
+    y: 60,
+    width: 140,
+    height: 90,
+    fill: createDefaultFill({ color: '#0EA5E9' }),
+  });
+  epsDoc.objects[epsRect.id] = epsRect;
+  epsDoc.layers[0].objectIds.push(epsRect.id);
+  const epsOut = serializeArtboardToEps(epsDoc, epsDoc.artboards[0]);
+  assert.ok(epsOut.startsWith('%!PS-Adobe-3.0 EPSF-3.0') && epsOut.includes('moveto') && epsOut.includes('fill'));
+  const epsImported = importEpsToObjects(epsOut, epsDoc.layers[0].id);
+  assert.equal(epsImported.length, 1);
+  assert.ok(Math.abs(epsImported[0].width - 140) < 2 && Math.abs(epsImported[0].height - 90) < 2);
 });
 
 async function runAll() {

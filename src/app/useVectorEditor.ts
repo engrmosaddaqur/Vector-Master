@@ -14,11 +14,14 @@ import {
 } from '../engine/documentFactory';
 import {
   addAnchorAtSegment,
+  addMidpointAnchorsToPath,
   applyCornerRadiusToPath,
   applySmoothToAnchor,
+  averageAnchorPointsOnPath,
   computePathBoundingBox,
   deleteAnchorAt,
   generateBlendObjects,
+  joinOpenObjects,
   nextId,
   normalizePathToOrigin,
   offsetPathData,
@@ -26,9 +29,21 @@ import {
   shapeToPathData,
   simplifyPathData,
   smoothPathPoints,
+  splitObjectBoundsIntoGrid,
   splitPathAtSegment,
   toggleAnchorPointType,
 } from '../engine/pathEngine';
+import {
+  BUILTIN_GRAPHIC_STYLES,
+  expandAppearanceToVectorObjects,
+  extractGraphicStyleFromObject,
+} from '../engine/appearanceStackEngine';
+import {
+  buildLivePaintRegionsFromObjects,
+  expandLivePaintGroupToObjects,
+} from '../engine/livePaintEngine';
+import { createPatternFromObjects } from '../engine/patternEngine';
+import { propagateGlobalSwatchToDoc } from '../engine/recolorEngine';
 import { DEFAULT_PERSPECTIVE_SETTINGS } from '../engine/perspectiveEngine';
 import { QrErrorCorrectionLevel, QrModuleStyle } from '../engine/qrEngine';
 import { VectorGridPattern } from '../engine/vectorGridEngine';
@@ -47,9 +62,11 @@ import {
   EditorPreferences,
   GradientDef,
   GraphChartType,
+  GraphicStyleDef,
   HistoryEntry,
   Layer,
   PanelId,
+  PatternTileMode,
   SymbolDef,
   SymbolStampPreset,
   ToolId,
@@ -291,6 +308,8 @@ export function useVectorEditor() {
     perspective: { ...DEFAULT_PERSPECTIVE_SETTINGS },
     showEdges: true,
     presentationMode: false,
+    viewMode: 'preview',
+    livePaintGapSize: 'medium',
   });
 
   const [openPanels, setOpenPanels] = useState<PanelId[]>([
@@ -745,7 +764,10 @@ export function useVectorEditor() {
   }, [selectedIds]);
 
   const selectByCriteria = useCallback(
-    (mode: 'fill' | 'stroke' | 'appearance' | 'type', targetType?: string) => {
+    (
+      mode: 'fill' | 'stroke' | 'stroke-weight' | 'opacity' | 'blend-mode' | 'appearance' | 'type',
+      targetType?: string
+    ) => {
       const ref = selectedObjects[0];
       const ids: string[] = [];
       for (const o of Object.values(docRef.current.objects)) {
@@ -754,16 +776,23 @@ export function useVectorEditor() {
         if (!ref) continue;
         if (mode === 'fill' && o.fill.color === ref.fill.color && o.fill.type === ref.fill.type) ids.push(o.id);
         if (mode === 'stroke' && o.stroke.color === ref.stroke.color && o.stroke.type === ref.stroke.type) ids.push(o.id);
+        if (mode === 'stroke-weight' && Math.abs((o.stroke.width ?? 0) - (ref.stroke.width ?? 0)) < 0.05) ids.push(o.id);
+        if (mode === 'opacity' && Math.abs(o.opacity - ref.opacity) < 0.01) ids.push(o.id);
+        if (mode === 'blend-mode' && o.blendMode === ref.blendMode) ids.push(o.id);
         if (
           mode === 'appearance' &&
           o.fill.color === ref.fill.color &&
+          o.fill.type === ref.fill.type &&
           o.stroke.color === ref.stroke.color &&
-          o.opacity === ref.opacity
+          Math.abs((o.stroke.width ?? 0) - (ref.stroke.width ?? 0)) < 0.05 &&
+          Math.abs(o.opacity - ref.opacity) < 0.01 &&
+          o.blendMode === ref.blendMode
         ) {
           ids.push(o.id);
         }
       }
       setSelectedIds(ids);
+      setStatusMessage(`Selected ${ids.length} object(s) matching ${mode}`);
     },
     [selectedObjects]
   );
@@ -1903,6 +1932,376 @@ export function useVectorEditor() {
     [commitDoc]
   );
 
+  // Pillar 1-7 Studio Operations: Expand Appearance, Path Precision, Live Paint, Patterns, Global Swatches, Graphic Styles, Threaded Text
+  const expandSelectedAppearance = useCallback(() => {
+    if (selectedObjects.length === 0) {
+      setStatusMessage('Select an object with Live Effects or Live Paint to expand.');
+      return;
+    }
+    const createdIds: string[] = [];
+    commitDoc((draft) => {
+      const layer = draft.layers.find((l) => l.id === draft.activeLayerId) ?? draft.layers[0];
+      for (const sel of selectedObjects) {
+        const obj = draft.objects[sel.id];
+        if (!obj || obj.locked) continue;
+        if (obj.livePaint) {
+          const childObjs = (obj.childrenIds ?? [])
+            .map((cid) => draft.objects[cid])
+            .filter((c): c is VectorObject => Boolean(c));
+          const faces = expandLivePaintGroupToObjects(obj, childObjs);
+          if (faces.length > 0) {
+            const targetLyr = draft.layers.find((l) => l.id === obj.layerId) ?? layer;
+            const idx = targetLyr.objectIds.indexOf(obj.id);
+            for (const cid of obj.childrenIds ?? []) {
+              delete draft.objects[cid];
+            }
+            for (const f of faces) {
+              draft.objects[f.id] = f;
+              createdIds.push(f.id);
+            }
+            targetLyr.objectIds.splice(Math.max(0, idx), 1, ...faces.map((f) => f.id));
+            delete draft.objects[obj.id];
+          }
+          continue;
+        }
+        const expanded = expandAppearanceToVectorObjects(obj);
+        if (expanded.length > 0) {
+          const targetLyr = draft.layers.find((l) => l.id === obj.layerId) ?? layer;
+          const idx = targetLyr.objectIds.indexOf(obj.id);
+          for (const ex of expanded) {
+            draft.objects[ex.id] = ex;
+            createdIds.push(ex.id);
+          }
+          targetLyr.objectIds.splice(Math.max(0, idx), 1, ...expanded.map((e) => e.id));
+          delete draft.objects[obj.id];
+        }
+      }
+    }, 'Expand Appearance');
+    if (createdIds.length > 0) {
+      setSelectedIds(createdIds);
+      setStatusMessage(`Expanded appearance into ${createdIds.length} editable vector object(s)`);
+    }
+  }, [commitDoc, selectedObjects]);
+
+  const joinSelectedPaths = useCallback(() => {
+    const targets = selectedObjects.filter((o) => o.type !== 'group' && o.type !== 'image' && o.type !== 'text');
+    if (targets.length === 0) {
+      setStatusMessage('Select 1 open path or 2+ paths to join.');
+      return;
+    }
+    const joinedRes = joinOpenObjects(targets);
+    if (!joinedRes) {
+      setStatusMessage('Unable to join selected paths.');
+      return;
+    }
+    const joined = createVectorObject('path', targets[0].layerId, {
+      name: `${targets[0].name} (Joined)`,
+      x: joinedRes.x,
+      y: joinedRes.y,
+      width: joinedRes.width,
+      height: joinedRes.height,
+      fill: structuredClone(targets[0].fill),
+      stroke: structuredClone(targets[0].stroke),
+      opacity: targets[0].opacity,
+      blendMode: targets[0].blendMode,
+      pathData: joinedRes.joinedPath,
+    });
+    commitDoc((draft) => {
+      const layer = draft.layers.find((l) => l.id === targets[0].layerId) ?? draft.layers[0];
+      const removeSet = new Set(targets.map((t) => t.id));
+      for (const rid of removeSet) delete draft.objects[rid];
+      for (const l of draft.layers) {
+        l.objectIds = l.objectIds.filter((oid) => !removeSet.has(oid));
+      }
+      draft.objects[joined.id] = joined;
+      layer.objectIds.push(joined.id);
+    }, 'Join Paths');
+    setSelectedIds([joined.id]);
+    setStatusMessage(`Joined ${targets.length} path(s) cleanly`);
+  }, [commitDoc, selectedObjects]);
+
+  const averageSelectedAnchors = useCallback(
+    (axis: 'both' | 'horizontal' | 'vertical' = 'both') => {
+      const byObj = new Map<string, number[]>();
+      for (const a of selectedAnchors) {
+        const list = byObj.get(a.objId) ?? [];
+        list.push(a.pointIndex);
+        byObj.set(a.objId, list);
+      }
+      if (byObj.size === 0 && selectedAnchor) {
+        byObj.set(selectedAnchor.objId, [selectedAnchor.pointIndex]);
+      }
+      if (byObj.size === 0) {
+        setStatusMessage('Select 2+ anchor points with Direct Selection (A) to average.');
+        return;
+      }
+      commitDoc((draft) => {
+        for (const [objId, indices] of byObj.entries()) {
+          const obj = draft.objects[objId];
+          if (!obj || obj.locked || indices.length < 2) continue;
+          const pd = obj.pathData ?? shapeToPathData(obj);
+          const avgPd = averageAnchorPointsOnPath(pd, indices, axis);
+          const norm = normalizePathToOrigin(avgPd);
+          obj.type = 'path';
+          obj.x += norm.offsetX;
+          obj.y += norm.offsetY;
+          obj.width = norm.width;
+          obj.height = norm.height;
+          obj.pathData = norm.normalized;
+        }
+      }, `Average Anchors (${axis})`);
+      setStatusMessage(`Averaged anchor points (${axis})`);
+    },
+    [commitDoc, selectedAnchor, selectedAnchors]
+  );
+
+  const addAnchorPointsSelected = useCallback(() => {
+    const targets = selectedObjects.filter((o) => o.type !== 'group' && o.type !== 'image' && o.type !== 'text');
+    if (targets.length === 0) {
+      setStatusMessage('Select a shape or path to subdivide with midpoint anchors.');
+      return;
+    }
+    commitDoc((draft) => {
+      for (const t of targets) {
+        const obj = draft.objects[t.id];
+        if (!obj || obj.locked) continue;
+        const base = obj.pathData ?? shapeToPathData(obj);
+        const subdivided = addMidpointAnchorsToPath(base);
+        const norm = normalizePathToOrigin(subdivided);
+        obj.type = 'path';
+        obj.x += norm.offsetX;
+        obj.y += norm.offsetY;
+        obj.width = norm.width;
+        obj.height = norm.height;
+        obj.pathData = norm.normalized;
+      }
+    }, 'Add Anchor Points');
+    setStatusMessage('Inserted midpoint anchors on all segments');
+  }, [commitDoc, selectedObjects]);
+
+  const splitSelectedIntoGrid = useCallback(
+    (rows = 2, cols = 2, gutter = 8) => {
+      const target = selectedObjects[0];
+      if (!target) {
+        setStatusMessage('Select an object to split into a grid.');
+        return;
+      }
+      const cells = splitObjectBoundsIntoGrid(target, rows, cols, gutter);
+      if (cells.length === 0) return;
+      commitDoc((draft) => {
+        const layer = draft.layers.find((l) => l.id === target.layerId) ?? draft.layers[0];
+        const idx = layer.objectIds.indexOf(target.id);
+        delete draft.objects[target.id];
+        for (const c of cells) {
+          draft.objects[c.id] = c;
+        }
+        layer.objectIds.splice(Math.max(0, idx), 1, ...cells.map((c) => c.id));
+      }, `Split Into ${rows}×${cols} Grid`);
+      setSelectedIds(cells.map((c) => c.id));
+      setStatusMessage(`Split selection into ${rows}×${cols} grid`);
+    },
+    [commitDoc, selectedObjects]
+  );
+
+  const cleanUpDocument = useCallback(() => {
+    let removedCount = 0;
+    commitDoc((draft) => {
+      const toDelete = new Set<string>();
+      for (const obj of Object.values(draft.objects)) {
+        if (obj.parentId) continue;
+        const isStrayPoint =
+          obj.type === 'path' &&
+          (!obj.pathData || obj.pathData.points.length <= 1);
+        const isEmptyText = obj.type === 'text' && !(obj.text ?? '').trim();
+        const isUnpainted =
+          obj.type !== 'group' &&
+          obj.type !== 'image' &&
+          obj.type !== 'text' &&
+          obj.fill.type === 'none' &&
+          (obj.stroke.type === 'none' || obj.stroke.width <= 0);
+        if (isStrayPoint || isEmptyText || isUnpainted) {
+          toDelete.add(obj.id);
+        }
+      }
+      removedCount = toDelete.size;
+      for (const id of toDelete) delete draft.objects[id];
+      for (const l of draft.layers) {
+        l.objectIds = l.objectIds.filter((oid) => !toDelete.has(oid));
+      }
+    }, 'Clean Up Stray Objects');
+    setSelectedIds((prev) => prev.filter((id) => Boolean(docRef.current.objects[id])));
+    setStatusMessage(
+      removedCount > 0 ? `Cleaned up ${removedCount} stray/unpainted object(s)` : 'Document is already clean'
+    );
+  }, [commitDoc]);
+
+  const convertSelectionToLivePaint = useCallback(() => {
+    const candidates = selectedObjects.filter((o) => o.type !== 'group' && o.type !== 'image' && o.type !== 'text');
+    if (candidates.length === 0) {
+      setStatusMessage('Select 1+ shapes or overlapping paths to create a Live Paint group.');
+      return;
+    }
+    const lpData = buildLivePaintRegionsFromObjects(candidates, view.livePaintGapSize ?? 'medium');
+    const bounds = getSelectionBounds(candidates);
+    if (!bounds) return;
+    const grpId = nextId('lp');
+    commitDoc((draft) => {
+      const layer = draft.layers.find((l) => l.id === candidates[0].layerId) ?? draft.layers[0];
+      const childIds = candidates.map((c) => c.id);
+      for (const cid of childIds) {
+        const ch = draft.objects[cid];
+        if (ch) {
+          ch.parentId = grpId;
+          ch.x -= bounds.x;
+          ch.y -= bounds.y;
+        }
+        for (const l of draft.layers) {
+          l.objectIds = l.objectIds.filter((oid) => oid !== cid);
+        }
+      }
+      const lpGroup = createVectorObject('group', layer.id, {
+        id: grpId,
+        name: `Live Paint (${lpData.regions.length} faces)`,
+        x: bounds.x,
+        y: bounds.y,
+        width: bounds.width,
+        height: bounds.height,
+        childrenIds: childIds,
+        fill: createDefaultFill({ type: 'none' }),
+        stroke: createDefaultStroke({ type: 'none', width: 0 }),
+        livePaint: {
+          gapSize: lpData.gapSize,
+          regions: lpData.regions.map((r) => ({
+            ...r,
+            pathData: {
+              ...r.pathData,
+              points: r.pathData.points.map((pt) => ({ ...pt, x: pt.x - bounds.x, y: pt.y - bounds.y })),
+            },
+            seedPoint: { x: r.seedPoint.x - bounds.x, y: r.seedPoint.y - bounds.y },
+          })),
+        },
+      });
+      draft.objects[grpId] = lpGroup;
+      layer.objectIds.push(grpId);
+    }, 'Make Live Paint Group');
+    setSelectedIds([grpId]);
+    setStatusMessage(`Created Live Paint group (${lpData.regions.length} fillable faces)`);
+  }, [commitDoc, selectedObjects, view.livePaintGapSize]);
+
+  const createPatternFromSelected = useCallback(
+    (name = 'Custom Pattern', tileMode: PatternTileMode = 'grid') => {
+      const targets = selectedObjects.filter((o) => o.type !== 'group' && o.type !== 'image');
+      if (targets.length === 0) {
+        setStatusMessage('Select 1+ shapes or paths to create a vector Pattern Swatch.');
+        return null;
+      }
+      const pat = createPatternFromObjects(targets, name, tileMode);
+      if (!pat) return null;
+      commitDoc((draft) => {
+        if (!draft.patterns) draft.patterns = {};
+        draft.patterns[pat.id] = pat;
+        for (const t of targets) {
+          const obj = draft.objects[t.id];
+          if (obj && !obj.locked) {
+            obj.fill = {
+              ...obj.fill,
+              type: 'pattern',
+              patternId: pat.id,
+              patternScale: 1,
+              patternRotation: 0,
+            };
+          }
+        }
+      }, `Create Pattern: ${pat.name}`);
+      setStatusMessage(`Created seamless "${pat.name}" (${tileMode}) swatch`);
+      return pat.id;
+    },
+    [commitDoc, selectedObjects]
+  );
+
+  const updateGlobalSwatchColor = useCallback(
+    (swatchId: string, nextHex: string) => {
+      let updatedObjs = 0;
+      commitDoc((draft) => {
+        const sw = draft.swatches.find((s) => s.id === swatchId);
+        const prevHex = sw?.color ?? nextHex;
+        if (sw) {
+          sw.color = nextHex;
+          sw.isGlobal = true;
+        }
+        updatedObjs = propagateGlobalSwatchToDoc(draft, swatchId, prevHex, nextHex);
+      }, `Update Global Swatch (${nextHex})`);
+      setStatusMessage(`Global swatch updated across ${updatedObjs} object(s)`);
+    },
+    [commitDoc]
+  );
+
+  const applyGraphicStyle = useCallback(
+    (styleOrId: GraphicStyleDef | string) => {
+      const style =
+        typeof styleOrId === 'string'
+          ? [...BUILTIN_GRAPHIC_STYLES, ...(docRef.current.graphicStyles ?? [])].find((g) => g.id === styleOrId)
+          : styleOrId;
+      if (!style) return;
+      if (selectedIds.length === 0) {
+        setStatusMessage('Select an object to apply this Graphic Style.');
+        return;
+      }
+      commitDoc((draft) => {
+        for (const id of selectedIds) {
+          const obj = draft.objects[id];
+          if (!obj || obj.locked) continue;
+          obj.fill = structuredClone(style.fill);
+          obj.stroke = structuredClone(style.stroke);
+          obj.opacity = style.opacity;
+          obj.blendMode = style.blendMode;
+          if (style.effects) obj.effects = structuredClone(style.effects);
+          obj.liveEffects = style.liveEffects ? structuredClone(style.liveEffects) : [];
+          obj.graphicStyleId = style.id;
+        }
+      }, `Apply Style: ${style.name}`);
+      setStatusMessage(`Applied "${style.name}" graphic style`);
+    },
+    [commitDoc, selectedIds]
+  );
+
+  const saveGraphicStyleFromSelection = useCallback(
+    (name = '') => {
+      const target = selectedObjects[0];
+      if (!target) {
+        setStatusMessage('Select a styled object first to save a Graphic Style.');
+        return;
+      }
+      const style = extractGraphicStyleFromObject(target, name);
+      commitDoc((draft) => {
+        if (!Array.isArray(draft.graphicStyles)) draft.graphicStyles = [];
+        draft.graphicStyles.push(style);
+        const live = draft.objects[target.id];
+        if (live) live.graphicStyleId = style.id;
+      }, `Save Graphic Style: ${style.name}`);
+      setStatusMessage(`Saved Graphic Style "${style.name}"`);
+    },
+    [commitDoc, selectedObjects]
+  );
+
+  const linkThreadedTextFrames = useCallback(() => {
+    const texts = selectedObjects.filter((o) => o.type === 'text');
+    if (texts.length < 2) {
+      setStatusMessage('Select 2+ text objects to thread text overflow across frames.');
+      return;
+    }
+    commitDoc((draft) => {
+      for (let i = 0; i < texts.length; i++) {
+        const cur = draft.objects[texts[i].id];
+        if (!cur) continue;
+        cur.textBoxMode = 'area';
+        cur.threadedPrevId = i > 0 ? texts[i - 1].id : undefined;
+        cur.threadedNextId = i < texts.length - 1 ? texts[i + 1].id : undefined;
+      }
+    }, `Thread ${texts.length} Text Frames`);
+    setStatusMessage(`Threaded overflow across ${texts.length} text frames`);
+  }, [commitDoc, selectedObjects]);
+
   // Artboard operations
   const addArtboard = useCallback(
     (width = 1080, height = 1080, name?: string) => {
@@ -2075,6 +2474,18 @@ export function useVectorEditor() {
       applyLiveCompoundBoolean,
       applyWarpPreset,
       applyPathDistortEffect,
+      expandSelectedAppearance,
+      joinSelectedPaths,
+      averageSelectedAnchors,
+      addAnchorPointsSelected,
+      splitSelectedIntoGrid,
+      cleanUpDocument,
+      convertSelectionToLivePaint,
+      createPatternFromSelected,
+      updateGlobalSwatchColor,
+      applyGraphicStyle,
+      saveGraphicStyleFromSelection,
+      linkThreadedTextFrames,
       liveSyncEnabled,
       setLiveSyncEnabled,
     }),
@@ -2158,6 +2569,18 @@ export function useVectorEditor() {
       applyLiveCompoundBoolean,
       applyWarpPreset,
       applyPathDistortEffect,
+      expandSelectedAppearance,
+      joinSelectedPaths,
+      averageSelectedAnchors,
+      addAnchorPointsSelected,
+      splitSelectedIntoGrid,
+      cleanUpDocument,
+      convertSelectionToLivePaint,
+      createPatternFromSelected,
+      updateGlobalSwatchColor,
+      applyGraphicStyle,
+      saveGraphicStyleFromSelection,
+      linkThreadedTextFrames,
       liveSyncEnabled,
     ]
   );

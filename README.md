@@ -43,7 +43,8 @@ VECTOR MASTER is a cross-platform professional vector graphics and illustration 
 | `I` / `G` | Eyedropper / Gradient Tool |
 | `H` or `Space + Drag` | Hand Pan Tool |
 | `Z` / Mouse Wheel | Zoom Tool (1% – 6400%) |
-| `Ctrl+Z` / `Ctrl+Y` | Undo / Redo |
+| `Ctrl+Z` / `Ctrl+Shift+Z` | Undo / Redo |
+| `Ctrl+Y` | Toggle Outline View Mode |
 | `Ctrl+C` / `Ctrl+V` / `Ctrl+D` | Copy / Paste / Duplicate |
 | `Ctrl+G` / `Ctrl+Shift+G` | Group / Ungroup |
 | `Ctrl+0` / `Ctrl+1` | Fit Artboard / Actual Size (100%) |
@@ -100,8 +101,11 @@ cd android && ./gradlew assembleDebug
 
 ## Downloading Automated Builds from GitHub
 
-1. Push to `main` (or manually trigger workflows under the **Actions** tab) to download **VECTOR-MASTER.apk** (`VECTOR-MASTER-Android` artifact) and **VECTOR-MASTER-Setup.exe** (`VECTOR-MASTER-Windows` artifact).
-2. Push a version tag such as `git tag v1.0.0 && git push origin v1.0.0` to automatically generate a **GitHub Release** with both the Android APK and Windows EXE attached.
+1. Push to any branch (or manually run **Build Downloadable APK & Windows EXE** under the **Actions** tab, choosing `both`, `android`, or `windows`) to produce downloadable build artifacts:
+   - **`VECTOR-MASTER-Android-APK`** → `VECTOR-MASTER.apk`
+   - **`VECTOR-MASTER-Windows-EXE`** → `VECTOR-MASTER-Setup.exe` & `VECTOR-MASTER-Portable.exe`
+2. On every branch push or manual workflow run, GitHub Actions also updates the rolling **`latest-build`** pre-release under **Releases** with direct downloads (`VECTOR-MASTER.apk`, `VECTOR-MASTER-Setup.exe`, `VECTOR-MASTER-Portable.exe`, and `SHA256SUMS.txt`).
+3. Push a version tag such as `git tag v1.0.0 && git push origin v1.0.0` to publish a full tagged **GitHub Release** with all installers attached.
 
 ---
 

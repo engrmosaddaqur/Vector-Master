@@ -196,6 +196,14 @@ export const TOOL_GROUPS: ToolGroup[] = [
         beginnerTip: 'Click to insert vertical display lettering.',
         standardVisible: true,
       },
+      {
+        id: 'touch-type',
+        name: 'Touch Type Tool',
+        shortcut: 'Shift+T',
+        description: 'Select and independently move, scale, or rotate individual letters in live text.',
+        beginnerTip: 'Click any letter inside text to reposition, resize, or rotate just that character.',
+        standardVisible: true,
+      },
     ],
   },
   {
@@ -435,11 +443,19 @@ export const TOOL_GROUPS: ToolGroup[] = [
         beginnerTip: 'Select any shape and click to stamp a clean tiled row/column grid.',
         standardVisible: true,
       },
+      {
+        id: 'puppet-warp',
+        name: 'Puppet Warp Tool',
+        shortcut: 'Shift+R',
+        description: 'Place and drag deformation pins on any vector shape or path.',
+        beginnerTip: 'Click to drop anchor pins on a shape, then drag pins to bend and pose artwork naturally.',
+        standardVisible: true,
+      },
     ],
   },
   {
     id: 'shape-builder',
-    label: 'Shape Builder',
+    label: 'Shape Builder & Live Paint',
     tools: [
       {
         id: 'shape-builder',
@@ -447,6 +463,15 @@ export const TOOL_GROUPS: ToolGroup[] = [
         shortcut: 'Shift+M',
         description: 'Hover overlapping regions to merge (Click) or subtract (Alt+Click).',
         beginnerTip: 'Select two overlapping shapes and click to merge or Alt+Click to cut.',
+        standardVisible: true,
+      },
+      {
+        id: 'live-paint',
+        name: 'Live Paint Bucket',
+        shortcut: 'Shift+L',
+        description: 'Flood-fill enclosed overlapping path regions even with small gaps.',
+        beginnerTip: 'Select overlapping paths and click any enclosed face to fill it with color.',
+        beginnerVisible: true,
         standardVisible: true,
       },
     ],

@@ -352,7 +352,7 @@ export async function convertTextObjectToGlyphOutlines(obj: VectorObject): Promi
         baselineY,
         fontSize,
         tracking,
-        align,
+        align === 'justify' ? 'left' : align,
         obj.width
       );
       if (res) {

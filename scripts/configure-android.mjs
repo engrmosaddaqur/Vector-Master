@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
@@ -74,14 +75,50 @@ if (renderVectorMasterIconRgba) {
     { dir: 'mipmap-xxxhdpi', size: 192, fgSize: 432 },
   ];
 
-  for (const d of densities) {
-    const outDir = path.join(androidResDir, d.dir);
-    fs.mkdirSync(outDir, { recursive: true });
-    const fullPng = encodePng(d.size, d.size, renderVectorMasterIconRgba(d.size, false));
-    const fgPng = encodePng(d.fgSize, d.fgSize, renderVectorMasterIconRgba(d.fgSize, true));
-    fs.writeFileSync(path.join(outDir, 'ic_launcher.png'), fullPng);
-    fs.writeFileSync(path.join(outDir, 'ic_launcher_round.png'), fullPng);
-    fs.writeFileSync(path.join(outDir, 'ic_launcher_foreground.png'), fgPng);
+  const brandFull = path.join(root, 'public/icons/icon-512.png');
+  const brandFg = path.join(root, 'public/icons/foreground-512.png');
+  const uploadedLogo = path.join(root, 'public/assets/aistudio/Vector_Master_Gradient_Icon_c79e809e.png');
+  const magickBin = (() => {
+    for (const bin of process.platform === 'win32' ? ['magick'] : ['magick', 'convert']) {
+      try {
+        execFileSync(bin, ['-version'], { stdio: 'ignore' });
+        return bin;
+      } catch {
+        // continue
+      }
+    }
+    return null;
+  })();
+
+  const srcFull = fs.existsSync(brandFull) ? brandFull : uploadedLogo;
+  const srcFg = fs.existsSync(brandFg) ? brandFg : srcFull;
+  let generatedBrandMipmaps = false;
+
+  if (magickBin && fs.existsSync(srcFull)) {
+    try {
+      for (const d of densities) {
+        const outDir = path.join(androidResDir, d.dir);
+        fs.mkdirSync(outDir, { recursive: true });
+        execFileSync(magickBin, [srcFull, '-resize', `${d.size}x${d.size}`, '-strip', path.join(outDir, 'ic_launcher.png')]);
+        execFileSync(magickBin, [srcFull, '-resize', `${d.size}x${d.size}`, '-strip', path.join(outDir, 'ic_launcher_round.png')]);
+        execFileSync(magickBin, [srcFg, '-resize', `${d.fgSize}x${d.fgSize}`, '-strip', path.join(outDir, 'ic_launcher_foreground.png')]);
+      }
+      generatedBrandMipmaps = true;
+    } catch {
+      generatedBrandMipmaps = false;
+    }
+  }
+
+  if (!generatedBrandMipmaps) {
+    for (const d of densities) {
+      const outDir = path.join(androidResDir, d.dir);
+      fs.mkdirSync(outDir, { recursive: true });
+      const fullPng = encodePng(d.size, d.size, renderVectorMasterIconRgba(d.size, false));
+      const fgPng = encodePng(d.fgSize, d.fgSize, renderVectorMasterIconRgba(d.fgSize, true));
+      fs.writeFileSync(path.join(outDir, 'ic_launcher.png'), fullPng);
+      fs.writeFileSync(path.join(outDir, 'ic_launcher_round.png'), fullPng);
+      fs.writeFileSync(path.join(outDir, 'ic_launcher_foreground.png'), fgPng);
+    }
   }
 
   const anyDpiDir = path.join(androidResDir, 'mipmap-anydpi-v26');

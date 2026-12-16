@@ -1346,3 +1346,149 @@ export function generateBlendObjects(
   }
   return results;
 }
+
+/**
+ * Joins two open VectorObjects at their closest endpoints (or closes a single open path).
+ */
+export function joinOpenObjects(objs: VectorObject[]): {
+  joinedPath: PathData;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+} | null {
+  if (objs.length === 0) return null;
+  if (objs.length === 1) {
+    const o = objs[0];
+    const pd = shapeToPathData(o);
+    const norm = normalizePathToOrigin({ ...pd, closed: true });
+    return { joinedPath: norm.normalized, x: o.x + norm.offsetX, y: o.y + norm.offsetY, width: norm.width, height: norm.height };
+  }
+
+  const worldPaths = objs.map((o) => {
+    const pd = shapeToPathData(o);
+    return pd.points.map((p) => ({
+      ...p,
+      x: o.x + p.x,
+      y: o.y + p.y,
+    }));
+  });
+
+  let acc = worldPaths[0];
+  for (let i = 1; i < worldPaths.length; i++) {
+    const nextPts = worldPaths[i];
+    if (acc.length === 0 || nextPts.length === 0) continue;
+    const dEndStart = Math.hypot(acc[acc.length - 1].x - nextPts[0].x, acc[acc.length - 1].y - nextPts[0].y);
+    const dEndEnd = Math.hypot(acc[acc.length - 1].x - nextPts[nextPts.length - 1].x, acc[acc.length - 1].y - nextPts[nextPts.length - 1].y);
+    const dStartStart = Math.hypot(acc[0].x - nextPts[0].x, acc[0].y - nextPts[0].y);
+    const dStartEnd = Math.hypot(acc[0].x - nextPts[nextPts.length - 1].x, acc[0].y - nextPts[nextPts.length - 1].y);
+
+    const minD = Math.min(dEndStart, dEndEnd, dStartStart, dStartEnd);
+    let orderedAcc = acc;
+    let orderedNext = nextPts;
+    if (minD === dEndEnd) {
+      orderedNext = [...nextPts].reverse().map((p) => ({ ...p, inHandle: p.outHandle, outHandle: p.inHandle }));
+    } else if (minD === dStartStart) {
+      orderedAcc = [...acc].reverse().map((p) => ({ ...p, inHandle: p.outHandle, outHandle: p.inHandle }));
+    } else if (minD === dStartEnd) {
+      orderedAcc = [...acc].reverse().map((p) => ({ ...p, inHandle: p.outHandle, outHandle: p.inHandle }));
+      orderedNext = [...nextPts].reverse().map((p) => ({ ...p, inHandle: p.outHandle, outHandle: p.inHandle }));
+    }
+    acc = [...orderedAcc, ...orderedNext];
+  }
+
+  const norm = normalizePathToOrigin({ closed: false, points: acc });
+  return {
+    joinedPath: norm.normalized,
+    x: norm.offsetX,
+    y: norm.offsetY,
+    width: norm.width,
+    height: norm.height,
+  };
+}
+
+/**
+ * Averages selected anchor point coordinates horizontally, vertically, or both (Ctrl+Alt+J).
+ */
+export function averageAnchorPointsOnPath(
+  pd: PathData,
+  indices: number[],
+  axis: 'both' | 'horizontal' | 'vertical' = 'both'
+): PathData {
+  const valid = indices.filter((i) => i >= 0 && i < pd.points.length);
+  if (valid.length < 2) return pd;
+  let sx = 0;
+  let sy = 0;
+  for (const idx of valid) {
+    sx += pd.points[idx].x;
+    sy += pd.points[idx].y;
+  }
+  const avgX = sx / valid.length;
+  const avgY = sy / valid.length;
+  const set = new Set(valid);
+  return {
+    ...pd,
+    points: pd.points.map((p, idx) =>
+      set.has(idx)
+        ? {
+            ...p,
+            x: axis === 'vertical' ? p.x : avgX,
+            y: axis === 'horizontal' ? p.y : avgY,
+          }
+        : p
+    ),
+  };
+}
+
+/**
+ * Inserts an anchor point at the midpoint (t = 0.5) of every segment of a PathData.
+ */
+export function addMidpointAnchorsToPath(pd: PathData): PathData {
+  if (pd.points.length < 2) return pd;
+  const out: AnchorPoint[] = [];
+  const segs = pd.closed ? pd.points.length : pd.points.length - 1;
+  for (let i = 0; i < segs; i++) {
+    const a = pd.points[i];
+    const b = pd.points[(i + 1) % pd.points.length];
+    const split = addAnchorAtSegment({ closed: false, points: [a, b] }, 0, 0.5);
+    out.push(split.points[0], split.points[1]);
+  }
+  if (!pd.closed) {
+    out.push(pd.points[pd.points.length - 1]);
+  }
+  return { closed: pd.closed, points: out };
+}
+
+/**
+ * Splits a rectangular bounding box into a grid of rows × cols VectorObjects (Object -> Path -> Split Into Grid).
+ */
+export function splitObjectBoundsIntoGrid(
+  obj: VectorObject,
+  rows: number,
+  cols: number,
+  gutter = 8
+): VectorObject[] {
+  const rCount = Math.max(1, Math.min(12, Math.round(rows)));
+  const cCount = Math.max(1, Math.min(12, Math.round(cols)));
+  const g = Math.max(0, gutter);
+  const cellW = Math.max(4, (obj.width - g * (cCount - 1)) / cCount);
+  const cellH = Math.max(4, (obj.height - g * (rCount - 1)) / rCount);
+  const out: VectorObject[] = [];
+  for (let r = 0; r < rCount; r++) {
+    for (let c = 0; c < cCount; c++) {
+      out.push({
+        ...structuredClone(obj),
+        id: nextId('grid'),
+        name: `${obj.name} (${r + 1},${c + 1})`,
+        type: 'rect',
+        pathData: undefined,
+        x: Math.round((obj.x + c * (cellW + g)) * 100) / 100,
+        y: Math.round((obj.y + r * (cellH + g)) * 100) / 100,
+        width: Math.round(cellW * 100) / 100,
+        height: Math.round(cellH * 100) / 100,
+      });
+    }
+  }
+  return out;
+}
+

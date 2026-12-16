@@ -1181,6 +1181,12 @@ export function readImageFileAsVectorObject(file: File, layerId: string): Promis
             height: Math.max(40, Math.round(img.height * scale)),
             src,
             mimeType: file.type || 'image/png',
+            linkInfo: {
+              filename: file.name,
+              status: 'embedded',
+              updatedAt: new Date().toISOString(),
+              dimensions: { width: img.width, height: img.height },
+            },
             fill: createDefaultFill({ type: 'none' }),
             stroke: createDefaultStroke({ type: 'none', width: 0 }),
           })
@@ -1192,3 +1198,83 @@ export function readImageFileAsVectorObject(file: File, layerId: string): Promis
     reader.readAsDataURL(file);
   });
 }
+
+/**
+ * Parses PostScript / EPS vector commands (moveto, lineto, closepath, setrgbcolor, fill, stroke) into editable VectorObjects.
+ */
+export function importEpsToObjects(epsContent: string, layerId: string): VectorObject[] {
+  const results: VectorObject[] = [];
+  let pageH = 600;
+  const bbMatch = epsContent.match(/%%BoundingBox:\s*(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)/i);
+  if (bbMatch) {
+    pageH = Math.max(100, Number(bbMatch[4]) - Number(bbMatch[2]));
+  }
+  const tokens = epsContent
+    .replace(/%.*$/gm, '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  const stack: number[] = [];
+  let pts: AnchorPoint[] = [];
+  let closed = false;
+  let color = '#0F172A';
+  let lineWidth = 2;
+
+  const flush = (filled: boolean, stroked: boolean) => {
+    if (pts.length < 2) {
+      pts = [];
+      closed = false;
+      return;
+    }
+    const norm = normalizePathToOrigin({ closed, points: pts });
+    results.push(
+      createVectorObject('path', layerId, {
+        name: 'EPS Path',
+        x: norm.offsetX,
+        y: norm.offsetY,
+        width: norm.width,
+        height: norm.height,
+        pathData: norm.normalized,
+        fill: filled ? createDefaultFill({ color }) : createDefaultFill({ type: 'none' }),
+        stroke: stroked ? createDefaultStroke({ color, width: lineWidth }) : createDefaultStroke({ type: 'none', width: 0 }),
+      })
+    );
+    pts = [];
+    closed = false;
+  };
+
+  for (const tok of tokens) {
+    const num = Number(tok);
+    if (Number.isFinite(num)) {
+      stack.push(num);
+      continue;
+    }
+    if (tok === 'newpath') {
+      pts = [];
+      closed = false;
+    } else if (tok === 'moveto' && stack.length >= 2) {
+      const y = pageH - stack.pop()!;
+      const x = stack.pop()!;
+      pts.push({ id: nextId(), x, y, pointType: 'corner' });
+    } else if (tok === 'lineto' && stack.length >= 2) {
+      const y = pageH - stack.pop()!;
+      const x = stack.pop()!;
+      pts.push({ id: nextId(), x, y, pointType: 'corner' });
+    } else if (tok === 'closepath') {
+      closed = true;
+    } else if (tok === 'setrgbcolor' && stack.length >= 3) {
+      const b = Math.round(stack.pop()! * 255);
+      const g = Math.round(stack.pop()! * 255);
+      const r = Math.round(stack.pop()! * 255);
+      color = rgbToHex({ r, g, b });
+    } else if (tok === 'setlinewidth' && stack.length >= 1) {
+      lineWidth = Math.max(0.5, stack.pop()!);
+    } else if (tok === 'fill') {
+      flush(true, false);
+    } else if (tok === 'stroke') {
+      flush(false, true);
+    }
+  }
+  return results;
+}
+

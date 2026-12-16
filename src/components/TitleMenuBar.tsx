@@ -239,7 +239,7 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
     ],
     Edit: [
       { label: 'Undo', shortcut: 'Ctrl+Z', disabled: !canUndo, action: onUndo },
-      { label: 'Redo', shortcut: 'Ctrl+Y', disabled: !canRedo, action: onRedo, divider: true },
+      { label: 'Redo', shortcut: 'Ctrl+Shift+Z', disabled: !canRedo, action: onRedo, divider: true },
       { label: 'Cut', shortcut: 'Ctrl+X', disabled: !hasSelection, action: () => onAction('edit:cut') },
       { label: 'Copy', shortcut: 'Ctrl+C', disabled: !hasSelection, action: () => onAction('edit:copy') },
       { label: 'Paste', shortcut: 'Ctrl+V', action: () => onAction('edit:paste') },
@@ -250,6 +250,7 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
       { label: 'Clear Unlocked on Active Layer', action: () => onAction('edit:clear-layer') },
       { label: 'Select All', shortcut: 'Ctrl+A', action: () => onAction('select:all') },
       { label: 'Deselect', shortcut: 'Ctrl+Shift+A', action: () => onAction('select:none'), divider: true },
+      { label: 'Recolor Artwork...', action: () => onAction('edit:recolor') },
       { label: 'Preferences...', action: () => onAction('edit:preferences') },
       { label: 'Keyboard Shortcuts...', action: () => onAction('help:shortcuts') },
     ],
@@ -276,6 +277,13 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
       { label: 'Hide Selection', disabled: !hasSelection, action: () => onAction('obj:hide') },
       { label: 'Show All', action: () => onAction('obj:show-all'), divider: true },
       { label: 'Expand to Paths', disabled: !hasSelection, action: () => onAction('obj:expand') },
+      { label: 'Expand Appearance', disabled: !hasSelection, action: () => onAction('obj:expand-appearance') },
+      { label: 'Make Live Paint Group', disabled: !hasSelection, action: () => onAction('obj:live-paint') },
+      { label: 'Join Paths', shortcut: 'Ctrl+J', disabled: !multiSelection, action: () => onAction('obj:join') },
+      { label: 'Average Anchors', shortcut: 'Ctrl+Alt+J', disabled: !hasSelection, action: () => onAction('obj:average') },
+      { label: 'Add Anchor Points', disabled: !hasSelection, action: () => onAction('obj:add-anchors') },
+      { label: 'Split Into Grid (2×2)', disabled: !hasSelection, action: () => onAction('obj:split-grid') },
+      { label: 'Clean Up Stray Paths', action: () => onAction('obj:cleanup'), divider: true },
       { label: 'Offset Path (+8px)', disabled: !hasSelection, action: () => onAction('obj:offset-pos') },
       { label: 'Offset Path (-8px)', disabled: !hasSelection, action: () => onAction('obj:offset-neg') },
       { label: 'Outline Stroke', disabled: !hasSelection, action: () => onAction('obj:outline-stroke') },
@@ -323,6 +331,11 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
         disabled: !selectedObjects.some((o) => o.type !== 'group' && o.type !== 'image'),
         action: () => onAction('obj:expand'),
       },
+      {
+        label: 'Thread Text Frames',
+        disabled: selectedObjects.filter((o) => o.type === 'text').length < 2,
+        action: () => onAction('type:thread'),
+      },
       { label: 'Create Text on Path', action: () => onAction('type:on-path') },
     ],
     Select: [
@@ -331,6 +344,9 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
       { label: 'Inverse Selection', action: () => onAction('select:inverse'), divider: true },
       { label: 'Same Fill Color', disabled: !hasSelection, action: () => onAction('select:same-fill') },
       { label: 'Same Stroke Color', disabled: !hasSelection, action: () => onAction('select:same-stroke') },
+      { label: 'Same Stroke Weight', disabled: !hasSelection, action: () => onAction('select:same-weight') },
+      { label: 'Same Opacity', disabled: !hasSelection, action: () => onAction('select:same-opacity') },
+      { label: 'Same Blend Mode', disabled: !hasSelection, action: () => onAction('select:same-blend') },
       { label: 'Same Appearance', disabled: !hasSelection, action: () => onAction('select:same-appearance'), divider: true },
       { label: 'Select All Text Objects', action: () => onAction('select:type-text') },
       { label: 'Select All Vector Paths', action: () => onAction('select:type-path') },
@@ -387,6 +403,9 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
       { label: 'Perspective: 2-Point Grid', checked: view.perspective?.mode === '2-point', action: () => setView((v) => ({ ...v, perspective: { ...(v.perspective ?? DEFAULT_PERSPECTIVE_SETTINGS), mode: '2-point' } })) },
       { label: 'Perspective: 3-Point Grid', checked: view.perspective?.mode === '3-point', action: () => setView((v) => ({ ...v, perspective: { ...(v.perspective ?? DEFAULT_PERSPECTIVE_SETTINGS), mode: '3-point' } })) },
       { label: 'Perspective Plane Snapping', checked: view.perspective?.snapToPlane ?? true, action: () => setView((v) => ({ ...v, perspective: { ...(v.perspective ?? DEFAULT_PERSPECTIVE_SETTINGS), snapToPlane: !(v.perspective?.snapToPlane ?? true) } })), divider: true },
+      { label: 'Outline Mode (Wireframe)', shortcut: 'Ctrl+Y', checked: view.viewMode === 'outline', action: () => setView((v) => ({ ...v, viewMode: v.viewMode === 'outline' ? 'preview' : 'outline' })) },
+      { label: 'Pixel Preview', checked: view.viewMode === 'pixel', action: () => setView((v) => ({ ...v, viewMode: v.viewMode === 'pixel' ? 'preview' : 'pixel' })) },
+      { label: 'Overprint Preview', checked: view.viewMode === 'overprint', action: () => setView((v) => ({ ...v, viewMode: v.viewMode === 'overprint' ? 'preview' : 'overprint' })), divider: true },
       { label: 'Show / Hide Selection Edges', checked: view.showEdges, action: () => setView((v) => ({ ...v, showEdges: !v.showEdges })) },
       { label: 'Presentation Mode', checked: view.presentationMode, action: () => setView((v) => ({ ...v, presentationMode: !v.presentationMode })) },
     ],
@@ -397,9 +416,16 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
       { label: 'Dock Panels on Left Side', checked: panelDockSide === 'left', action: () => onAction('dock:side-left') },
       { label: 'Dock Panels on Right Side', checked: panelDockSide === 'right', action: () => onAction('dock:side-right') },
       { label: panelFloating ? 'Re-Dock Active Panel' : 'Float Active Panel Window', checked: panelFloating, action: () => onAction('dock:toggle-float'), divider: true },
-      ...(['properties', 'layers', 'color', 'swatches', 'stroke', 'appearance', 'align', 'pathfinder', 'gradient', 'transform', 'character', 'paragraph', 'artboards', 'history', 'assets', 'export', 'doc-info', 'ai-assistant'] as PanelId[]).map(
+      ...(['properties', 'layers', 'color', 'swatches', 'stroke', 'appearance', 'graphic-styles', 'align', 'pathfinder', 'gradient', 'transform', 'character', 'paragraph', 'artboards', 'actions', 'links', 'history', 'assets', 'export', 'doc-info', 'ai-assistant'] as PanelId[]).map(
         (pid) => ({
-          label: pid === 'doc-info' ? 'Document Information' : pid === 'ai-assistant' ? 'AI Design Assistant' : pid.charAt(0).toUpperCase() + pid.slice(1),
+          label:
+            pid === 'doc-info'
+              ? 'Document Information'
+              : pid === 'ai-assistant'
+                ? 'AI Design Assistant'
+                : pid === 'graphic-styles'
+                  ? 'Graphic Styles'
+                  : pid.charAt(0).toUpperCase() + pid.slice(1),
           checked: openPanels.includes(pid),
           action: () => onTogglePanel(pid),
         })
@@ -575,7 +601,7 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
             type="button"
             onClick={onRedo}
             disabled={!canRedo}
-            title="Redo (Ctrl+Y)"
+            title="Redo (Ctrl+Shift+Z)"
             className="p-1 rounded text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)] disabled:opacity-30"
           >
             <Redo2 className="w-3.5 h-3.5" />

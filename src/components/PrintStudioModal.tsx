@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronLeft, ChevronRight, FileDown, Printer, X } from 'lucide-react';
+import { analyzeDocumentInkSeparations, ICC_PROFILES, normalizeHex } from '../engine/colorEngine';
 import {
   buildPrintableSheetSvg,
   computePrintSheetLayouts,
@@ -18,7 +19,7 @@ import {
   saveUniversalPrintPdf,
   SystemPrinterInfo,
 } from '../engine/printEngine';
-import { VectorDocument } from '../engine/types';
+import { IccProfileId, VectorDocument } from '../engine/types';
 import { PrintMarksOptions, runPrintPreflight } from '../export/exportEngine';
 
 interface PrintStudioModalProps {
@@ -527,6 +528,58 @@ export const PrintStudioModal: React.FC<PrintStudioModalProps> = ({
                   ))}
                 </div>
               )}
+
+              {/* ICC Color Profile & Ink Separations Preview */}
+              {(() => {
+                const activeIcc = (doc.iccProfile ?? 'swop-v2') as IccProfileId;
+                const iccSpec = ICC_PROFILES.find((p) => p.id === activeIcc) ?? ICC_PROFILES[1];
+                const spotLookup = new Map(
+                  doc.swatches.filter((s) => s.isSpot).map((s) => [normalizeHex(s.color), s.name])
+                );
+                const inks: Array<{ hex: string; isSpot?: boolean; spotName?: string }> = [];
+                for (const o of Object.values(doc.objects)) {
+                  if (o.fill.type === 'solid' && o.fill.color) {
+                    const hex = normalizeHex(o.fill.color);
+                    const sn = spotLookup.get(hex);
+                    inks.push({ hex, isSpot: Boolean(sn), spotName: sn });
+                  }
+                  if (o.stroke.type === 'solid' && o.stroke.width > 0 && o.stroke.color) {
+                    const hex = normalizeHex(o.stroke.color);
+                    const sn = spotLookup.get(hex);
+                    inks.push({ hex, isSpot: Boolean(sn), spotName: sn });
+                  }
+                }
+                const sep = analyzeDocumentInkSeparations(inks, activeIcc);
+                return (
+                  <div className="pt-2 border-t border-[var(--vm-border-subtle)] space-y-1.5">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="font-medium text-[var(--vm-text-secondary)]">ICC &amp; Ink Separations</span>
+                      <span
+                        className={`font-mono-tabular ${
+                          sep.tacWarning ? 'text-amber-400 font-semibold' : 'text-[var(--vm-text-muted)]'
+                        }`}
+                      >
+                        TAC {sep.maxTacPct}% / {iccSpec.tacLimit}%
+                      </span>
+                    </div>
+                    <div className="text-[10px] text-[var(--vm-text-muted)] truncate">{iccSpec.name}</div>
+                    <div className="grid grid-cols-2 gap-1 text-[10px]">
+                      {sep.plates.map((pl) => (
+                        <div
+                          key={pl.plateName}
+                          className="flex items-center justify-between px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border-subtle)]"
+                        >
+                          <span className="flex items-center gap-1 truncate">
+                            <span className="w-2 h-2 rounded-xs shrink-0" style={{ backgroundColor: pl.color }} />
+                            <span className="truncate">{pl.isSpot ? pl.plateName : pl.plateName.replace('Process ', '')}</span>
+                          </span>
+                          <span className="font-mono-tabular text-[var(--vm-text-secondary)]">{pl.maxCoveragePct}%</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           </div>
 

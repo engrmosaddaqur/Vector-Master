@@ -1,6 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Download, Layers, Plus, Printer, Trash2 } from 'lucide-react';
-import { normalizeHex } from '../engine/colorEngine';
+import { Check, Download, Layers, Link2, Play, Plus, Printer, Trash2 } from 'lucide-react';
+import {
+  analyzeDocumentInkSeparations,
+  ICC_PROFILES,
+  normalizeHex,
+} from '../engine/colorEngine';
+import { BUILTIN_ACTIONS, executeActionMacroOnDoc } from '../engine/actionsEngine';
+import { BUILTIN_GRAPHIC_STYLES } from '../engine/appearanceStackEngine';
 import { createDefaultFill, createDefaultStroke, createVectorObject } from '../engine/documentFactory';
 import {
   DEFAULT_DROP_SHADOW,
@@ -14,7 +20,18 @@ import {
 import { getRegisteredCustomFonts, registerCustomFontBuffer } from '../engine/fontOutlineEngine';
 import { nextId, normalizePathToOrigin, svgDToPathData } from '../engine/pathEngine';
 import { PathDistortEffectType, PathDistortOptions } from '../engine/pathEffectsEngine';
-import { Artboard, DocumentCheckpoint, HistoryEntry, VectorDocument, VectorObject, WarpPresetId } from '../engine/types';
+import {
+  Artboard,
+  DocumentCheckpoint,
+  HistoryEntry,
+  IccProfileId,
+  LiveAppearanceEffect,
+  LiveEffectType,
+  TextListStyle,
+  VectorDocument,
+  VectorObject,
+  WarpPresetId,
+} from '../engine/types';
 import {
   arrayBufferToBase64,
   deleteCustomFont,
@@ -75,6 +92,12 @@ interface AdvancedPanelProps {
   onReplaceDoc?: (doc: VectorDocument, label?: string) => void;
   liveSyncEnabled?: boolean;
   onToggleLiveSync?: () => void;
+  onExpandAppearance?: () => void;
+  onApplyGraphicStyle?: (styleId: string) => void;
+  onSaveGraphicStyle?: (name?: string) => void;
+  onLinkTextFrames?: () => void;
+  setSelectedIds?: (ids: string[]) => void;
+  onStatus?: (msg: string) => void;
 }
 
 export const TransformPanel: React.FC<AdvancedPanelProps> = ({ selectedObjects, onUpdateSelected }) => {
@@ -319,6 +342,7 @@ export const AppearancePanel: React.FC<AdvancedPanelProps> = ({
   onChangeDefaultStrokeWidth,
   onApplyWarpPreset,
   onApplyPathDistortEffect,
+  onExpandAppearance,
 }) => {
   const [showFx, setShowFx] = useState(false);
   const [rememberedShadowAngle, setRememberedShadowAngle] = useState(63);
@@ -532,6 +556,172 @@ export const AppearancePanel: React.FC<AdvancedPanelProps> = ({
             )}
           </div>
         </div>
+
+        {/* Non-Destructive Live Effects Stack */}
+        {obj && (
+          <div className="px-2.5 py-2 space-y-1.5 bg-[var(--vm-bg-app)]/35">
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[10px] font-semibold uppercase tracking-wide text-[var(--vm-text-muted)]">
+                Live Effects ({obj.liveEffects?.length ?? 0})
+              </span>
+              <div className="flex items-center gap-1">
+                <select
+                  aria-label="Add Live Effect"
+                  value=""
+                  onChange={(e) => {
+                    const effType = e.target.value as LiveEffectType;
+                    if (!effType) return;
+                    const id = nextId('lfx');
+                    let newEff: LiveAppearanceEffect;
+                    switch (effType) {
+                      case 'offset-path':
+                        newEff = { id, enabled: true, type: 'offset-path', offset: 12 };
+                        break;
+                      case 'zigzag':
+                        newEff = { id, enabled: true, type: 'zigzag', amount: 8, detail: 4, smooth: false };
+                        break;
+                      case 'roughen':
+                        newEff = { id, enabled: true, type: 'roughen', amount: 6, detail: 4, smooth: false, seed: 42 };
+                        break;
+                      case 'pucker-bloat':
+                        newEff = { id, enabled: true, type: 'pucker-bloat', amount: 0.35 };
+                        break;
+                      case 'twist':
+                        newEff = { id, enabled: true, type: 'twist', amount: 60 };
+                        break;
+                      case 'warp':
+                        newEff = { id, enabled: true, type: 'warp', preset: 'arc', bend: 0.35 };
+                        break;
+                      case 'transform':
+                        newEff = { id, enabled: true, type: 'transform', copies: 3, dx: 24, dy: 0, scaleX: 0.95, scaleY: 0.95, rotate: 15 };
+                        break;
+                      case '3d-extrude':
+                        newEff = { id, enabled: true, type: '3d-extrude', depth: 28, bevel: 2, angleDeg: -45, pitchDeg: 35, shadeIntensity: 0.8 };
+                        break;
+                    }
+                    onUpdateSelected(
+                      (o) => ({ liveEffects: [...(o.liveEffects ?? []), newEff] }),
+                      `Add Live ${effType}`
+                    );
+                  }}
+                  className="px-1.5 py-0.5 rounded-xs bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] text-[10px] text-[var(--vm-text-primary)]"
+                >
+                  <option value="">+ Live Effect</option>
+                  <option value="offset-path">Offset Path</option>
+                  <option value="zigzag">Zig-Zag</option>
+                  <option value="roughen">Roughen</option>
+                  <option value="pucker-bloat">Pucker &amp; Bloat</option>
+                  <option value="twist">Twist</option>
+                  <option value="warp">Warp Envelope</option>
+                  <option value="transform">Transform Copies</option>
+                  <option value="3d-extrude">3D Extrude &amp; Bevel</option>
+                </select>
+                {onExpandAppearance && (obj.liveEffects?.length ?? 0) > 0 && (
+                  <button
+                    type="button"
+                    onClick={onExpandAppearance}
+                    title="Bake Live Effects into Editable Vector Paths"
+                    className="px-1.5 py-0.5 rounded-xs bg-sky-600/20 border border-sky-500/40 text-sky-300 text-[10px]"
+                  >
+                    Expand
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {(obj.liveEffects ?? []).map((eff) => {
+              const primaryLabel =
+                eff.type === 'offset-path'
+                  ? 'offset'
+                  : eff.type === '3d-extrude'
+                    ? 'depth'
+                    : eff.type === 'transform'
+                      ? 'copies'
+                      : eff.type === 'warp'
+                        ? 'bend'
+                        : 'amount';
+              const val =
+                eff.type === 'offset-path'
+                  ? eff.offset
+                  : eff.type === '3d-extrude'
+                    ? eff.depth
+                    : eff.type === 'transform'
+                      ? (eff.copies ?? 1)
+                      : eff.type === 'warp'
+                        ? eff.bend
+                        : eff.amount;
+              return (
+                <div
+                  key={eff.id}
+                  className="px-2 py-1 rounded-xs bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] flex items-center justify-between gap-1.5"
+                >
+                  <label className="flex items-center gap-1.5 min-w-0 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={eff.enabled}
+                      onChange={(e) =>
+                        onUpdateSelected(
+                          (o) => ({
+                            liveEffects: (o.liveEffects ?? []).map((item) =>
+                              item.id === eff.id ? { ...item, enabled: e.target.checked } : item
+                            ),
+                          }),
+                          'Toggle Live Effect'
+                        )
+                      }
+                    />
+                    <span className="text-[10px] capitalize truncate">{eff.type.replace('-', ' ')}</span>
+                  </label>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <input
+                      type="number"
+                      step={eff.type === 'pucker-bloat' || eff.type === 'warp' ? 0.05 : 1}
+                      value={val}
+                      onChange={(e) => {
+                        const nextVal = Number(e.target.value) || 0;
+                        onUpdateSelected(
+                          (o) => ({
+                            liveEffects: (o.liveEffects ?? []).map((item): LiveAppearanceEffect => {
+                              if (item.id !== eff.id) return item;
+                              switch (item.type) {
+                                case 'offset-path':
+                                  return { ...item, offset: nextVal };
+                                case '3d-extrude':
+                                  return { ...item, depth: nextVal };
+                                case 'transform':
+                                  return { ...item, copies: Math.max(1, Math.round(nextVal)) };
+                                case 'warp':
+                                  return { ...item, bend: nextVal };
+                                default:
+                                  return { ...item, amount: nextVal };
+                              }
+                            }),
+                          }),
+                          'Adjust Live Effect'
+                        );
+                      }}
+                      className="w-12 px-1 py-0.5 rounded-xs bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-right font-mono-tabular text-[10px]"
+                      title={primaryLabel}
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateSelected(
+                          (o) => ({ liveEffects: (o.liveEffects ?? []).filter((item) => item.id !== eff.id) }),
+                          'Remove Live Effect'
+                        )
+                      }
+                      className="text-rose-400 hover:text-rose-300"
+                      title="Remove Effect"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
 
         {/* FX Expandable Section (Drop Shadow, Glow, Inner Shadow, Gaussian Blur & Warp Envelope) */}
         {(showFx || (obj && hasActiveObjectEffects(obj.effects))) && obj && (() => {
@@ -1209,14 +1399,18 @@ export const AppearancePanel: React.FC<AdvancedPanelProps> = ({
 };
 
 export const CharacterParagraphPanel: React.FC<AdvancedPanelProps> = ({
+  doc,
   selectedObjects,
+  onCommitDoc,
   onUpdateSelected,
   onExpandToPaths,
+  onLinkTextFrames,
   customFontFamilies = [],
   onRefreshCustomFonts,
 }) => {
   const [fontMsg, setFontMsg] = useState<string | null>(null);
   const obj = selectedObjects.find((o) => o.type === 'text');
+  const selectedTextFrames = selectedObjects.filter((o) => o.type === 'text');
   const allFontFamilies = useMemo(
     () => Array.from(new Set([...AVAILABLE_FONTS, ...customFontFamilies])),
     [customFontFamilies]
@@ -1488,6 +1682,43 @@ export const CharacterParagraphPanel: React.FC<AdvancedPanelProps> = ({
         </label>
       )}
 
+      <div className="grid grid-cols-2 gap-2">
+        <label className="space-y-1">
+          <span className="text-[10px] text-[var(--vm-text-muted)]">Baseline Shift (px)</span>
+          <input
+            type="number"
+            min={-40}
+            max={40}
+            value={obj.baselineShift ?? 0}
+            onChange={(e) => onUpdateSelected({ baselineShift: Number(e.target.value) || 0 }, 'Baseline Shift')}
+            className="w-full px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] font-mono-tabular"
+          />
+        </label>
+        <label className="space-y-1">
+          <span className="text-[10px] text-[var(--vm-text-muted)]">List Style</span>
+          <select
+            value={obj.listStyle ?? 'none'}
+            onChange={(e) =>
+              onUpdateSelected({ listStyle: e.target.value as TextListStyle }, 'Text List Style')
+            }
+            className="w-full px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)]"
+          >
+            <option value="none">None</option>
+            <option value="bullet">Bulleted (•)</option>
+            <option value="numbered">Numbered (1.)</option>
+          </select>
+        </label>
+      </div>
+
+      <label className="flex items-center justify-between px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] cursor-pointer">
+        <span className="text-[11px] text-[var(--vm-text-secondary)]">Optical Kerning</span>
+        <input
+          type="checkbox"
+          checked={obj.opticalKerning !== false}
+          onChange={(e) => onUpdateSelected({ opticalKerning: e.target.checked }, 'Optical Kerning')}
+        />
+      </label>
+
       <div className="flex items-center gap-1">
         <button
           type="button"
@@ -1503,7 +1734,7 @@ export const CharacterParagraphPanel: React.FC<AdvancedPanelProps> = ({
         >
           U
         </button>
-        {(['left', 'center', 'right'] as const).map((al) => (
+        {(['left', 'center', 'right', 'justify'] as const).map((al) => (
           <button
             key={al}
             type="button"
@@ -1513,6 +1744,98 @@ export const CharacterParagraphPanel: React.FC<AdvancedPanelProps> = ({
             {al[0].toUpperCase()}
           </button>
         ))}
+      </div>
+
+      {/* Editorial Threading & Character/Paragraph Text Styles */}
+      <div className="pt-2 border-t border-[var(--vm-border-subtle)] space-y-1.5">
+        <div className="flex items-center justify-between gap-1">
+          <span className="text-[11px] font-semibold text-[var(--vm-text-secondary)]">Text Styles &amp; Threading</span>
+          <button
+            type="button"
+            onClick={() => {
+              const name = `Style ${(doc.textStyles?.length ?? 0) + 1}`;
+              onCommitDoc((d) => {
+                if (!d.textStyles) d.textStyles = [];
+                d.textStyles.push({
+                  id: nextId('ts'),
+                  name,
+                  fontFamily: obj.fontFamily ?? 'Plus Jakarta Sans',
+                  fontSize: obj.fontSize ?? 24,
+                  fontWeight: obj.fontWeight ?? 600,
+                  fontStyle: obj.fontStyle ?? 'normal',
+                  lineHeight: obj.lineHeight ?? 1.3,
+                  letterSpacing: obj.letterSpacing ?? 0,
+                  color: obj.fill.color ?? '#0F172A',
+                  fillColor: obj.fill.color ?? '#0F172A',
+                  textAlign: obj.textAlign ?? 'left',
+                  listStyle: obj.listStyle ?? 'none',
+                });
+              }, 'Save Text Style');
+            }}
+            className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500 text-[10px]"
+          >
+            + Save Style
+          </button>
+        </div>
+
+        {(doc.textStyles?.length ?? 0) > 0 && (
+          <div className="flex flex-wrap gap-1">
+            {doc.textStyles!.map((ts) => (
+              <button
+                key={ts.id}
+                type="button"
+                onClick={() =>
+                  onUpdateSelected(
+                    {
+                      fontFamily: ts.fontFamily,
+                      fontSize: ts.fontSize,
+                      fontWeight: ts.fontWeight,
+                      lineHeight: ts.lineHeight,
+                      letterSpacing: ts.letterSpacing,
+                      textAlign: ts.textAlign ?? 'left',
+                      listStyle: ts.listStyle ?? 'none',
+                      fill: { ...obj.fill, type: 'solid', color: ts.fillColor ?? ts.color },
+                    },
+                    `Apply Text Style: ${ts.name}`
+                  )
+                }
+                className="px-2 py-0.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500 text-[10px]"
+              >
+                {ts.name} ({ts.fontSize}px)
+              </button>
+            ))}
+          </div>
+        )}
+
+        <div className="flex items-center gap-1">
+          {onLinkTextFrames && (
+            <button
+              type="button"
+              disabled={selectedTextFrames.length < 2}
+              onClick={onLinkTextFrames}
+              className="flex-1 py-1 px-2 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500 disabled:opacity-40 text-[10px]"
+            >
+              Thread Text Frames ({selectedTextFrames.length})
+            </button>
+          )}
+          {obj.threadedNextId && (
+            <button
+              type="button"
+              onClick={() =>
+                onCommitDoc((d) => {
+                  const cur = d.objects[obj.id];
+                  if (cur?.threadedNextId && d.objects[cur.threadedNextId]) {
+                    d.objects[cur.threadedNextId].threadedPrevId = undefined;
+                  }
+                  if (cur) cur.threadedNextId = undefined;
+                }, 'Unlink Text Thread')
+              }
+              className="py-1 px-2 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-rose-400 text-[10px]"
+            >
+              Unthread
+            </button>
+          )}
+        </div>
       </div>
 
       <button
@@ -1993,9 +2316,10 @@ export const AssetLibraryPanel: React.FC<AdvancedPanelProps> = ({
 export const ExportPanel: React.FC<{
   doc: VectorDocument;
   selectedIds: string[];
+  onCommitDoc?: (updater: (draft: VectorDocument) => void, label?: string) => void;
   onStatus?: (msg: string) => void;
   onOpenPrint?: () => void;
-}> = ({ doc, selectedIds, onStatus, onOpenPrint }) => {
+}> = ({ doc, selectedIds, onCommitDoc, onStatus, onOpenPrint }) => {
   const toSlug = (name: string) => name.toLowerCase().replace(/\s+/g, '-') || 'vector-master-design';
   const [opts, setOpts] = useState<ExportOptions>({
     format: 'svg',
@@ -2155,6 +2479,8 @@ export const ExportPanel: React.FC<{
           >
             <option value="svg">SVG (Vector)</option>
             <option value="pdf">PDF (Print)</option>
+            <option value="eps">EPS (PostScript)</option>
+            <option value="ai">AI (Illustrator EPS)</option>
             <option value="png">PNG</option>
             <option value="jpg">JPG</option>
             <option value="webp">WebP</option>
@@ -2247,6 +2573,66 @@ export const ExportPanel: React.FC<{
           </label>
         </div>
       )}
+
+      {/* ICC Color Profile & Ink Separations */}
+      {(() => {
+        const activeIcc = (doc.iccProfile ?? 'swop-v2') as IccProfileId;
+        const spotLookup = new Map(doc.swatches.filter((s) => s.isSpot).map((s) => [normalizeHex(s.color), s.name]));
+        const inkList: Array<{ hex: string; isSpot?: boolean; spotName?: string }> = [];
+        for (const o of Object.values(doc.objects)) {
+          if (o.fill.type === 'solid' && o.fill.color) {
+            const hex = normalizeHex(o.fill.color);
+            const sn = spotLookup.get(hex);
+            inkList.push({ hex, isSpot: Boolean(sn), spotName: sn });
+          }
+          if (o.stroke.type === 'solid' && o.stroke.width > 0 && o.stroke.color) {
+            const hex = normalizeHex(o.stroke.color);
+            const sn = spotLookup.get(hex);
+            inkList.push({ hex, isSpot: Boolean(sn), spotName: sn });
+          }
+        }
+        const sep = analyzeDocumentInkSeparations(inkList, activeIcc);
+        return (
+          <div className="p-2 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10px] font-semibold uppercase tracking-wide text-[var(--vm-text-muted)]">
+                ICC &amp; Ink Plates
+              </span>
+              <span className={`text-[10px] font-mono-tabular ${sep.tacWarning ? 'text-amber-400 font-semibold' : 'text-[var(--vm-text-muted)]'}`}>
+                Max TAC {sep.maxTacPct}%
+              </span>
+            </div>
+            {onCommitDoc && (
+              <select
+                value={activeIcc}
+                onChange={(e) =>
+                  onCommitDoc((d) => {
+                    d.iccProfile = e.target.value as IccProfileId;
+                  }, 'Change ICC Profile')
+                }
+                className="w-full px-1.5 py-1 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-[10px]"
+              >
+                {ICC_PROFILES.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} (TAC ≤ {p.tacLimit}%)
+                  </option>
+                ))}
+              </select>
+            )}
+            <div className="grid grid-cols-2 gap-1 text-[10px]">
+              {sep.plates.map((pl) => (
+                <div key={pl.plateName} className="flex items-center justify-between gap-1 px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border-subtle)]">
+                  <span className="flex items-center gap-1 truncate">
+                    <span className="w-2 h-2 rounded-xs shrink-0" style={{ backgroundColor: pl.color }} />
+                    <span className="truncate">{pl.isSpot ? pl.plateName : pl.plateName.replace('Process ', '')}</span>
+                  </span>
+                  <span className="font-mono-tabular text-[var(--vm-text-secondary)] shrink-0">{pl.maxCoveragePct}%</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        );
+      })()}
 
       {preflightIssues.length > 0 && (
         <div className="p-2 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] space-y-1">
@@ -2398,6 +2784,7 @@ export const DocumentInfoPanel: React.FC<{ doc: VectorDocument; activeArtboard: 
         ['Document', doc.name],
         ['Format Version', `.vmp v${doc.version}`],
         ['Color Mode', doc.colorMode],
+        ['ICC Profile', (doc.iccProfile ?? 'swop-v2').toUpperCase()],
         ['Resolution', `${doc.resolution} PPI`],
         ['Units', doc.units],
         ['Artboards', `${doc.artboards.length} (${activeArtboard.width}×${activeArtboard.height})`],
@@ -2413,3 +2800,238 @@ export const DocumentInfoPanel: React.FC<{ doc: VectorDocument; activeArtboard: 
     </div>
   );
 };
+
+export const GraphicStylesPanel: React.FC<AdvancedPanelProps> = ({
+  doc,
+  selectedObjects,
+  onApplyGraphicStyle,
+  onSaveGraphicStyle,
+}) => {
+  const [styleName, setStyleName] = useState('');
+  const styles = (doc.graphicStyles && doc.graphicStyles.length > 0 ? doc.graphicStyles : BUILTIN_GRAPHIC_STYLES);
+
+  return (
+    <div className="p-2.5 space-y-2.5 text-xs">
+      <div className="flex items-center gap-1">
+        <input
+          type="text"
+          value={styleName}
+          onChange={(e) => setStyleName(e.target.value)}
+          placeholder="Style name..."
+          className="flex-1 min-w-0 px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] text-[11px]"
+        />
+        <button
+          type="button"
+          disabled={selectedObjects.length === 0 || !onSaveGraphicStyle}
+          onClick={() => {
+            onSaveGraphicStyle?.(styleName.trim() || undefined);
+            setStyleName('');
+          }}
+          className="px-2 py-1 rounded bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white text-[11px] shrink-0"
+        >
+          + Save
+        </button>
+      </div>
+
+      <div className="grid grid-cols-2 gap-1.5 max-h-80 overflow-y-auto">
+        {styles.map((gs) => (
+          <button
+            key={gs.id}
+            type="button"
+            disabled={selectedObjects.length === 0 || !onApplyGraphicStyle}
+            onClick={() => onApplyGraphicStyle?.(gs.id)}
+            className="p-2 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500 disabled:opacity-45 text-left space-y-1.5"
+          >
+            <div
+              className="h-6 rounded-sm flex items-center justify-center text-[9px] font-mono-tabular"
+              style={{
+                backgroundColor: gs.fill.type === 'none' ? 'transparent' : gs.fill.color,
+                border: gs.stroke.type !== 'none' && gs.stroke.width > 0 ? `${Math.min(3, gs.stroke.width)}px solid ${gs.stroke.color}` : '1px dashed var(--vm-border)',
+                opacity: gs.opacity ?? 1,
+              }}
+            >
+              {(gs.liveEffects?.length ?? 0) > 0 ? `${gs.liveEffects!.length} FX` : ''}
+            </div>
+            <div className="text-[10px] font-medium truncate">{gs.name}</div>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+};
+
+export const ActionsPanel: React.FC<AdvancedPanelProps> = ({
+  doc,
+  selectedIds,
+  onCommitDoc,
+  onStatus,
+}) => {
+  const [newActionName, setNewActionName] = useState('');
+  const [selectedCmd, setSelectedCmd] = useState('round-corners');
+  const actions = doc.actions && doc.actions.length > 0 ? doc.actions : BUILTIN_ACTIONS;
+
+  return (
+    <div className="p-2.5 space-y-2.5 text-xs">
+      <div className="flex items-center gap-1">
+        <input
+          type="text"
+          value={newActionName}
+          onChange={(e) => setNewActionName(e.target.value)}
+          placeholder="New macro name..."
+          className="flex-1 min-w-0 px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] text-[11px]"
+        />
+        <select
+          value={selectedCmd}
+          onChange={(e) => setSelectedCmd(e.target.value)}
+          className="px-1.5 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] text-[10px]"
+        >
+          <option value="round-corners">Round 12px</option>
+          <option value="offset-path">Offset +10px</option>
+          <option value="scale">Scale 125%</option>
+          <option value="rotate">Rotate +45°</option>
+          <option value="add-shadow">Add Shadow</option>
+          <option value="center-artboard">Center</option>
+        </select>
+        <button
+          type="button"
+          onClick={() => {
+            const name = newActionName.trim() || `Action ${actions.length + 1}`;
+            onCommitDoc((d) => {
+              if (!d.actions) d.actions = [...BUILTIN_ACTIONS];
+              d.actions.unshift({
+                id: nextId('act'),
+                name,
+                createdAt: new Date().toISOString(),
+                steps: [{ id: nextId('step'), commandId: selectedCmd, label: selectedCmd, params: {} }],
+              });
+            }, `Create Action: ${name}`);
+            setNewActionName('');
+          }}
+          className="px-2 py-1 rounded bg-sky-600 hover:bg-sky-500 text-white text-[11px] shrink-0"
+        >
+          + Add
+        </button>
+      </div>
+
+      <div className="space-y-1.5 max-h-80 overflow-y-auto">
+        {actions.map((act) => (
+          <div
+            key={act.id}
+            className="p-2 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] space-y-1.5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-medium text-[11px] truncate">{act.name}</span>
+              <button
+                type="button"
+                onClick={() => {
+                  let count = 0;
+                  onCommitDoc((d) => {
+                    count = executeActionMacroOnDoc(d, act, selectedIds);
+                  }, `Run Action: ${act.name}`);
+                  onStatus?.(`Executed "${act.name}" on ${count} object(s)`);
+                }}
+                className="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] flex items-center gap-1 shrink-0"
+              >
+                <Play className="w-2.5 h-2.5" /> Play
+              </button>
+            </div>
+            <div className="text-[10px] text-[var(--vm-text-muted)]">
+              {act.steps.map((s) => s.label).join(' → ')}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+};
+
+export const LinksPanel: React.FC<AdvancedPanelProps> = ({
+  doc,
+  onCommitDoc,
+  setSelectedIds,
+  onStatus,
+}) => {
+  const linkedImages = useMemo(
+    () => Object.values(doc.objects).filter((o) => o.type === 'image' || Boolean(o.linkInfo)),
+    [doc.objects]
+  );
+
+  return (
+    <div className="p-2.5 space-y-2 text-xs">
+      <div className="flex items-center justify-between text-[11px] text-[var(--vm-text-secondary)]">
+        <span className="font-semibold">Placed &amp; Linked Assets</span>
+        <span className="font-mono-tabular text-[var(--vm-text-muted)]">{linkedImages.length}</span>
+      </div>
+
+      {linkedImages.length === 0 ? (
+        <div className="p-3 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] text-[11px] text-[var(--vm-text-muted)]">
+          No raster or linked external assets in this document. Import PNG/JPG/WebP images to inspect links and embedding status.
+        </div>
+      ) : (
+        <div className="space-y-1.5 max-h-80 overflow-y-auto">
+          {linkedImages.map((img) => {
+            const info = img.linkInfo;
+            const status = info?.status ?? 'embedded';
+            return (
+              <div
+                key={img.id}
+                onClick={() => setSelectedIds?.([img.id])}
+                className="p-2 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500 cursor-pointer space-y-1"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-1.5 font-medium truncate">
+                    <Link2 className="w-3 h-3 text-sky-400 shrink-0" />
+                    <span className="truncate">{info?.filename ?? img.name}</span>
+                  </span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded text-[9px] font-mono-tabular uppercase shrink-0 ${
+                      status === 'embedded'
+                        ? 'bg-emerald-500/20 text-emerald-300'
+                        : status === 'linked'
+                          ? 'bg-sky-500/20 text-sky-300'
+                          : 'bg-rose-500/20 text-rose-300'
+                    }`}
+                  >
+                    {status}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-[10px] text-[var(--vm-text-muted)] font-mono-tabular">
+                  <span>
+                    {info?.dimensions?.width ?? Math.round(img.width)}×{info?.dimensions?.height ?? Math.round(img.height)}px
+                  </span>
+                  {status !== 'embedded' && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onCommitDoc((d) => {
+                          const target = d.objects[img.id];
+                          if (target?.linkInfo) {
+                            target.linkInfo.status = 'embedded';
+                            target.linkInfo.updatedAt = new Date().toISOString();
+                          } else if (target) {
+                            target.linkInfo = {
+                              filename: target.name,
+                              status: 'embedded',
+                              updatedAt: new Date().toISOString(),
+                              dimensions: { width: Math.round(target.width), height: Math.round(target.height) },
+                            };
+                          }
+                        }, 'Embed Asset');
+                        onStatus?.(`Embedded ${info?.filename ?? img.name}`);
+                      }}
+                      className="text-sky-400 hover:underline"
+                    >
+                      Embed Asset
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+};
+
