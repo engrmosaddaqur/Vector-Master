@@ -4,12 +4,11 @@ import { getSelectionBounds } from '../engine/documentFactory';
 import { createDefaultFill, createDefaultStroke, createVectorObject } from '../engine/documentFactory';
 import { hasActiveObjectEffects } from '../engine/effectsEngine';
 import { applyEraserStrokeToDoc } from '../engine/eraserEngine';
-import { convertTextObjectToGlyphOutlines, wrapTextLines } from '../engine/fontOutlineEngine';
+import { convertTextObjectToGlyphOutlines, buildFontFeatureStyleStrings, wrapTextLines } from '../engine/fontOutlineEngine';
 import { exportDocument } from '../export/exportEngine';
 import {
   computeCatmullRomHandles,
   computeReflectedTransform,
-  createGraphChartObjects,
   createMeshGridNodes,
   createSymbolStampObject,
   findMagicWandMatches,
@@ -17,6 +16,14 @@ import {
   layoutMultiColumnAreaText,
   sliceObjectAlongWorldLine,
 } from '../engine/advancedToolsEngine';
+import {
+  applyLiquifyBrushToPath,
+  computeRepeatInstanceTransforms,
+  createLiveDimensionObject,
+  createRichDataGraphObjects,
+  formatDimensionMeasurement,
+  parseDelimitedGraphData,
+} from '../engine/universalStudioEngine';
 import {
   evaluateObjectAppearanceStack,
 } from '../engine/appearanceStackEngine';
@@ -293,12 +300,17 @@ const MemoVectorObject: React.FC<MemoVectorObjectProps> = React.memo(
       return { results, fallbackStyle: first };
     })();
 
+    const isKnockoutIsolated = Boolean(obj.knockoutGroup || obj.isolateBlending);
+    const hasOpacityMask = !isOutline && Boolean(obj.opacityMask?.enabled);
+
     return (
       <g
         transform={transformParts.join(' ')}
         opacity={isOutline ? (isDimmedByIsolation ? 0.25 : 1) : isDimmedByIsolation ? (obj.opacity ?? 1) * 0.18 : obj.opacity}
+        mask={hasOpacityMask ? `url(#opmask_${obj.id})` : undefined}
         style={{
           mixBlendMode: isOutline ? 'normal' : isOverprint && obj.overprintFill ? 'multiply' : obj.blendMode,
+          isolation: isKnockoutIsolated ? 'isolate' : undefined,
           pointerEvents: isDimmedByIsolation ? 'none' : undefined,
         }}
         filter={filterAttr}
@@ -445,32 +457,135 @@ const MemoVectorObject: React.FC<MemoVectorObjectProps> = React.memo(
                     />
                   ) : null
                 )}
-              {obj.childrenIds
-                .map((cid) => objectsMap[cid])
-                .filter(Boolean)
-                .map((child) => (
-                  <MemoVectorObject
-                    key={child.id}
-                    obj={child}
-                    objectsMap={objectsMap}
-                    gradients={gradients}
-                    patterns={patterns}
-                    viewMode={viewMode}
-                    threadedLinesMap={threadedLinesMap}
-                    wrapObstructions={wrapObstructions}
-                    isolatedGroupId={isolatedGroupId}
-                    visibleCulledSet={visibleCulledSet}
-                    insideIsolatedTree={isNowInIsolatedSubtree}
-                    onEditText={onEditText}
-                    onEnterIsolation={onEnterIsolation}
-                  />
-                ))}
+              {obj.repeatMode && obj.repeatMode !== 'none' && !(obj.id === isolatedGroupId || insideIsolatedTree) ? (
+                computeRepeatInstanceTransforms(obj).map((inst) => (
+                  <g
+                    key={`rep_${obj.id}_${inst.index}`}
+                    transform={`translate(${inst.translateX}, ${inst.translateY}) translate(${inst.pivotX}, ${inst.pivotY}) rotate(${inst.rotateDeg}) scale(${inst.scaleX}, ${inst.scaleY}) translate(${-inst.pivotX}, ${-inst.pivotY})`}
+                  >
+                    {obj.childrenIds
+                      .map((cid) => objectsMap[cid])
+                      .filter(Boolean)
+                      .map((child) => (
+                        <MemoVectorObject
+                          key={`${inst.index}_${child.id}`}
+                          obj={child}
+                          objectsMap={objectsMap}
+                          gradients={gradients}
+                          patterns={patterns}
+                          viewMode={viewMode}
+                          threadedLinesMap={threadedLinesMap}
+                          wrapObstructions={wrapObstructions}
+                          isolatedGroupId={isolatedGroupId}
+                          visibleCulledSet={visibleCulledSet}
+                          insideIsolatedTree={isNowInIsolatedSubtree}
+                          onEditText={onEditText}
+                          onEnterIsolation={onEnterIsolation}
+                        />
+                      ))}
+                  </g>
+                ))
+              ) : (
+                <>
+                  {obj.childrenIds
+                    .map((cid) => objectsMap[cid])
+                    .filter(Boolean)
+                    .map((child) => (
+                      <MemoVectorObject
+                        key={child.id}
+                        obj={child}
+                        objectsMap={objectsMap}
+                        gradients={gradients}
+                        patterns={patterns}
+                        viewMode={viewMode}
+                        threadedLinesMap={threadedLinesMap}
+                        wrapObstructions={wrapObstructions}
+                        isolatedGroupId={isolatedGroupId}
+                        visibleCulledSet={visibleCulledSet}
+                        insideIsolatedTree={isNowInIsolatedSubtree}
+                        onEditText={onEditText}
+                        onEnterIsolation={onEnterIsolation}
+                      />
+                    ))}
+                  {!isOutline &&
+                    obj.intertwineCrossings &&
+                    obj.intertwineCrossings.length > 0 &&
+                    obj.intertwineCrossings.map((cr) => {
+                      const frontChild = objectsMap[cr.frontChildId];
+                      if (!frontChild) return null;
+                      const clipId = `iw_${obj.id}_${cr.id}`;
+                      return (
+                        <React.Fragment key={clipId}>
+                          <defs>
+                            <clipPath id={clipId}>
+                              <circle cx={cr.x} cy={cr.y} r={Math.max(6, cr.radius)} />
+                            </clipPath>
+                          </defs>
+                          <g clipPath={`url(#${clipId})`} pointerEvents="none">
+                            <MemoVectorObject
+                              obj={frontChild}
+                              objectsMap={objectsMap}
+                              gradients={gradients}
+                              patterns={patterns}
+                              viewMode={viewMode}
+                              threadedLinesMap={threadedLinesMap}
+                              wrapObstructions={wrapObstructions}
+                              isolatedGroupId={isolatedGroupId}
+                              visibleCulledSet={visibleCulledSet}
+                              insideIsolatedTree={isNowInIsolatedSubtree}
+                              onEditText={onEditText}
+                              onEnterIsolation={onEnterIsolation}
+                            />
+                          </g>
+                        </React.Fragment>
+                      );
+                    })}
+                </>
+              )}
             </g>
           ))
         )}
 
         {evaluatedAppearance && shapePathD ? (
           <path d={shapePathD} fillRule={obj.isCompoundPath ? 'evenodd' : 'nonzero'} {...commonProps} />
+        ) : obj.dimensionData ? (
+          (() => {
+            const d = obj.dimensionData;
+            const lax = d.ax - obj.x;
+            const lay = d.ay - obj.y;
+            const lbx = d.bx - obj.x;
+            const lby = d.by - obj.y;
+            const mx = (lax + lbx) / 2;
+            const my = (lay + lby) / 2;
+            const meas = formatDimensionMeasurement(d.ax, d.ay, d.bx, d.by, d.unit);
+            const dx = lbx - lax;
+            const dy = lby - lay;
+            const len = Math.max(1, Math.hypot(dx, dy));
+            const nx = (-dy / len) * 9;
+            const ny = (dx / len) * 9;
+            const labelW = Math.max(46, meas.label.length * 6.8 + 14);
+            const dimCol = strokeVal !== 'none' ? strokeVal : '#0EA5E9';
+            return (
+              <g>
+                <line x1={lax - nx} y1={lay - ny} x2={lax + nx} y2={lay + ny} stroke={dimCol} strokeWidth={1.2} />
+                <line x1={lbx - nx} y1={lby - ny} x2={lbx + nx} y2={lby + ny} stroke={dimCol} strokeWidth={1.2} />
+                <line
+                  x1={lax}
+                  y1={lay}
+                  x2={lbx}
+                  y2={lby}
+                  stroke={dimCol}
+                  strokeWidth={Math.max(1.2, obj.stroke.width || 1.5)}
+                  markerStart="url(#mk_arrow)"
+                  markerEnd="url(#mk_arrow)"
+                />
+                <rect x={mx - labelW / 2} y={my - 10} width={labelW} height={19} rx={3} fill="#0F172A" stroke={dimCol} strokeWidth={1} />
+                <text x={mx} y={my + 3.5} textAnchor="middle" fill="#E0F2FE" fontSize={10.5} fontFamily="JetBrains Mono, monospace" fontWeight={600}>
+                  {meas.label}
+                </text>
+              </g>
+            );
+          })()
         ) : (
           <>
             {obj.type === 'rect' && (
@@ -542,15 +657,32 @@ const MemoVectorObject: React.FC<MemoVectorObjectProps> = React.memo(
           )
         )}
 
-        {obj.type === 'text' && !obj.textOnPathData && (
+        {obj.type === 'text' && !obj.textOnPathData && (() => {
+          const otStyles = buildFontFeatureStyleStrings(obj);
+          const inset = obj.textBoxMode === 'area' ? (obj.textInset ?? 0) : 0;
+          const innerW = Math.max(16, obj.width - inset * 2);
+          const fs = obj.fontSize ?? 24;
+          const lh = fs * (obj.lineHeight ?? 1.3);
+          const approxLines = Math.max(1, (obj.text ?? '').split('\n').length);
+          const contentH = approxLines * lh;
+          const vOffset =
+            obj.textBoxMode === 'area'
+              ? obj.textVerticalAlign === 'middle'
+                ? Math.max(inset, (obj.height - contentH) / 2)
+                : obj.textVerticalAlign === 'bottom'
+                  ? Math.max(inset, obj.height - inset - contentH)
+                  : inset
+              : 0;
+          return (
           <text
-            y={obj.baselineShift ?? 0}
+            x={inset}
+            y={(obj.baselineShift ?? 0) + vOffset}
             fill={isOutline ? 'none' : fillVal}
             stroke={isOutline ? strokeVal : strokeVal}
             strokeWidth={isOutline ? 0.8 : strokeVal === 'none' ? 0 : obj.stroke.width}
             fontFamily={obj.fontFamily ?? 'Plus Jakarta Sans'}
-            fontSize={obj.fontSize ?? 24}
-            fontWeight={obj.fontWeight ?? 400}
+            fontSize={fs}
+            fontWeight={obj.fontVariationAxes?.wght ?? obj.fontWeight ?? 400}
             fontStyle={obj.fontStyle ?? 'normal'}
             textDecoration={obj.textDecoration ?? 'none'}
             letterSpacing={obj.letterSpacing ?? 0}
@@ -558,18 +690,19 @@ const MemoVectorObject: React.FC<MemoVectorObjectProps> = React.memo(
             style={{
               writingMode: obj.verticalText ? 'vertical-rl' : 'horizontal-tb',
               fontKerning: obj.opticalKerning ? 'normal' : 'none',
+              fontVariationSettings: otStyles.fontVariationSettings,
+              fontFeatureSettings: otStyles.fontFeatureSettings,
+              fontVariantCaps: obj.openTypeFeatures?.smallCaps ? 'small-caps' : undefined,
               userSelect: 'none',
             }}
           >
             {(() => {
-              const fs = obj.fontSize ?? 24;
-              const lh = fs * (obj.lineHeight ?? 1.3);
-              const isArea = obj.textBoxMode === 'area' && obj.width > 12;
+              const isArea = obj.textBoxMode === 'area' && innerW > 12;
               const cols = Math.max(1, Math.min(4, obj.textColumns ?? 1));
               const threadedLines = threadedLinesMap?.[obj.id];
 
               if (threadedLines) {
-                const tx = obj.textAlign === 'center' ? obj.width / 2 : obj.textAlign === 'right' ? obj.width : 0;
+                const tx = inset + (obj.textAlign === 'center' ? innerW / 2 : obj.textAlign === 'right' ? innerW : 0);
                 return threadedLines.map((line, lIdx) => (
                   <tspan
                     key={`th_${lIdx}`}
@@ -640,9 +773,9 @@ const MemoVectorObject: React.FC<MemoVectorObjectProps> = React.memo(
                 });
               }
 
-              const tx = obj.textAlign === 'center' ? obj.width / 2 : obj.textAlign === 'right' ? obj.width : 0;
+              const tx = inset + (obj.textAlign === 'center' ? innerW / 2 : obj.textAlign === 'right' ? innerW : 0);
               const renderedLines = isArea
-                ? wrapTextLines(formattedRaw, obj.width, fs, obj.letterSpacing ?? 0)
+                ? wrapTextLines(formattedRaw, innerW, fs, obj.letterSpacing ?? 0)
                 : formattedRaw.split('\n');
               let offsetCursor = 0;
               const fullText = formattedRaw;
@@ -652,7 +785,7 @@ const MemoVectorObject: React.FC<MemoVectorObjectProps> = React.memo(
                 offsetCursor = lineStart + line.length;
                 const justifyW =
                   isArea && obj.textAlign === 'justify' && idx < renderedLines.length - 1 && line.trim().includes(' ')
-                    ? Math.max(20, obj.width - 4)
+                    ? Math.max(20, innerW - 4)
                     : undefined;
                 return (
                   <tspan key={idx} x={tx} dy={idx === 0 ? fs : lh} textLength={justifyW} lengthAdjust={justifyW ? 'spacing' : undefined}>
@@ -662,7 +795,8 @@ const MemoVectorObject: React.FC<MemoVectorObjectProps> = React.memo(
               });
             })()}
           </text>
-        )}
+          );
+        })()}
 
         {obj.type === 'text' && obj.textOnPathData && (
           <>
@@ -918,7 +1052,9 @@ type DragMode =
   | { kind: 'puppet-pin'; objId: string; pinId: string }
   | { kind: 'freeform-point'; gradientId: string; pointId: string; objId: string }
   | { kind: 'mesh-tangent'; objId: string; nodeId: string; tangent: 'in' | 'out' }
-  | { kind: 'touch-type-drag'; objId: string; charIndex: number; startWorld: Point2D; origDx: number; origDy: number };
+  | { kind: 'touch-type-drag'; objId: string; charIndex: number; startWorld: Point2D; origDx: number; origDy: number }
+  | { kind: 'liquify'; targetIds: string[]; lastWorld: Point2D; changed: boolean }
+  | { kind: 'dimension'; startWorld: Point2D; currWorld: Point2D };
 
 export const VectorCanvas: React.FC<VectorCanvasProps> = ({
   doc,
@@ -1721,6 +1857,51 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     if (activeTool === 'measure') {
       setLastMeasure(null);
       setDrag({ kind: 'measure', startWorld: snapped, currWorld: snapped });
+      return;
+    }
+
+    if (activeTool === 'dimension') {
+      setDrag({ kind: 'dimension', startWorld: snapped, currWorld: snapped });
+      return;
+    }
+
+    if (activeTool === 'liquify') {
+      const hitObj = hitTestWorld(world);
+      const targets =
+        selectedObjects.filter((o) => o.type !== 'group' && o.type !== 'image' && o.type !== 'text').length > 0
+          ? selectedObjects.filter((o) => o.type !== 'group' && o.type !== 'image' && o.type !== 'text' && !o.locked)
+          : hitObj && hitObj.type !== 'group' && hitObj.type !== 'image' && hitObj.type !== 'text' && !hitObj.locked
+            ? [hitObj]
+            : [];
+      if (targets.length === 0) {
+        onSetStatus('Click or select a vector shape to sculpt with Liquify Brush');
+        return;
+      }
+      const targetIds = targets.map((t) => t.id);
+      if (selectedIds.length === 0) setSelectedIds(targetIds);
+      onMutateSilent((draft) => {
+        for (const tid of targetIds) {
+          const obj = draft.objects[tid];
+          if (!obj || obj.locked) continue;
+          const localCenter = worldToObjectLocal(obj, world);
+          const pd = obj.pathData ?? shapeToPathData(obj);
+          const nextPd = applyLiquifyBrushToPath(
+            pd,
+            localCenter,
+            toolOptions.liquifyRadius,
+            toolOptions.liquifyMode,
+            toolOptions.liquifyStrength
+          );
+          const norm = normalizePathToOrigin(nextPd);
+          obj.type = 'path';
+          obj.x += norm.offsetX;
+          obj.y += norm.offsetY;
+          obj.width = Math.max(2, norm.width);
+          obj.height = Math.max(2, norm.height);
+          obj.pathData = norm.normalized;
+        }
+      });
+      setDrag({ kind: 'liquify', targetIds, lastWorld: world, changed: true });
       return;
     }
 
@@ -2528,6 +2709,8 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
           'area-type',
           'symbol',
           'artboard',
+          'dimension',
+          'liquify',
         ];
         if (hoverPrecisionTools.includes(activeTool)) {
           const origin = (activeTool === 'pen' || activeTool === 'curvature') && penPoints.length > 0 ? penPoints[penPoints.length - 1] : null;
@@ -3580,6 +3763,44 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       return;
     }
 
+    if (drag.kind === 'dimension') {
+      const res = snapWorldPoint(world, drag.startWorld, shiftHeld);
+      setActiveSnap(res.candidate);
+      setActivePolarRay(res.polarRay);
+      setSnapRefLines(res.referenceLines);
+      setDrag({ ...drag, currWorld: res.point });
+      return;
+    }
+
+    if (drag.kind === 'liquify') {
+      if (Math.hypot(world.x - drag.lastWorld.x, world.y - drag.lastWorld.y) >= 3 / Math.max(0.1, view.zoom)) {
+        onMutateSilent((draft) => {
+          for (const tid of drag.targetIds) {
+            const obj = draft.objects[tid];
+            if (!obj || obj.locked) continue;
+            const localCenter = worldToObjectLocal(obj, world);
+            const pd = obj.pathData ?? shapeToPathData(obj);
+            const nextPd = applyLiquifyBrushToPath(
+              pd,
+              localCenter,
+              toolOptions.liquifyRadius,
+              toolOptions.liquifyMode,
+              toolOptions.liquifyStrength
+            );
+            const norm = normalizePathToOrigin(nextPd);
+            obj.type = 'path';
+            obj.x += norm.offsetX;
+            obj.y += norm.offsetY;
+            obj.width = Math.max(2, norm.width);
+            obj.height = Math.max(2, norm.height);
+            obj.pathData = norm.normalized;
+          }
+        });
+        setDrag({ ...drag, lastWorld: world, changed: true });
+      }
+      return;
+    }
+
     if (drag.kind === 'perspective-handle') {
       const rx = (world.x - activeArtboard.x) / Math.max(1, activeArtboard.width);
       const ry = (world.y - activeArtboard.y) / Math.max(1, activeArtboard.height);
@@ -3869,6 +4090,34 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       return;
     }
 
+    if (drag.kind === 'dimension') {
+      const dist = Math.hypot(drag.currWorld.x - drag.startWorld.x, drag.currWorld.y - drag.startWorld.y);
+      if (dist >= 4) {
+        const layer = doc.layers.find((l) => l.id === doc.activeLayerId) ?? doc.layers[0];
+        const dimObj = createLiveDimensionObject(
+          layer.id,
+          drag.startWorld.x,
+          drag.startWorld.y,
+          drag.currWorld.x,
+          drag.currWorld.y,
+          doc.units
+        );
+        onAddObjects([dimObj], true, `Add ${dimObj.name}`);
+        onSetStatus(`Placed live ${dimObj.name}`);
+      }
+      setDrag({ kind: 'none' });
+      return;
+    }
+
+    if (drag.kind === 'liquify') {
+      if (drag.changed) {
+        onPushSnapshot(`Liquify (${toolOptions.liquifyMode})`);
+        onSetStatus(`Sculpted path with ${toolOptions.liquifyMode} brush`);
+      }
+      setDrag({ kind: 'none' });
+      return;
+    }
+
     if (drag.kind === 'perspective-handle') {
       onSetStatus('Updated perspective grid vanishing point');
       setDrag({ kind: 'none' });
@@ -4085,19 +4334,23 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         onAddObjects(gridRes.objects, true, `Create ${gridRes.rootGroup.name}`);
         onSetStatus(`Created ${gridRes.rootGroup.name} (${gridRes.elementCount} vector elements)`);
       } else if (drag.tool === 'graph') {
-        const parsedValues = (toolOptions.graphValues || '42, 72, 56, 94')
-          .split(/[\s,;]+/)
-          .map((s) => Number(s))
-          .filter((n) => Number.isFinite(n) && n > 0);
-        const chartObjects = createGraphChartObjects(
-          toolOptions.graphType,
-          parsedValues.length >= 2 ? parsedValues : [42, 72, 56, 94],
+        const parsed = parseDelimitedGraphData(toolOptions.graphValues || '42, 72, 56, 94');
+        const chartObjects = createRichDataGraphObjects(
+          {
+            chartType: toolOptions.graphType,
+            labels: parsed.labels,
+            values: parsed.values,
+            multiSeries: parsed.multiSeries,
+            seriesNames: parsed.seriesNames,
+            showLegend: parsed.seriesNames.length > 1 || toolOptions.graphType === 'pie' || toolOptions.graphType === 'donut',
+            showGrid: true,
+          },
           layer.id,
-          { x: Math.round(x), y: Math.round(y), width: Math.max(80, Math.round(w)), height: Math.max(60, Math.round(h)) },
+          { x: Math.round(x), y: Math.round(y), width: Math.max(140, Math.round(w)), height: Math.max(110, Math.round(h)) },
           defaultOpacity
         );
         onAddObjects(chartObjects, true, `Insert ${toolOptions.graphType.toUpperCase()} Chart`);
-        onSetStatus(`Inserted ${toolOptions.graphType} chart`);
+        onSetStatus(`Inserted ${toolOptions.graphType} chart (${parsed.values.length} items)`);
       } else if (drag.tool === 'line' || drag.tool === 'callout') {
         const norm = normalizePathToOrigin({
           closed: false,
@@ -5043,6 +5296,34 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                       />
                     )}
                   </clipPath>
+                );
+              })}
+
+              {/* Opacity Mask Definitions (Luminance / Alpha Gradient Masks) */}
+              {Object.values(doc.objects).map((obj) => {
+                if (!obj.opacityMask?.enabled) return null;
+                if (visibleCulledSet && !obj.parentId && !visibleCulledSet.has(obj.id)) return null;
+                const om = obj.opacityMask;
+                const rad = ((om.maskAngleDeg ?? 0) * Math.PI) / 180;
+                const x1 = 50 - Math.cos(rad) * 50;
+                const y1 = 50 - Math.sin(rad) * 50;
+                const x2 = 50 + Math.cos(rad) * 50;
+                const y2 = 50 + Math.sin(rad) * 50;
+                const s0 = om.maskInverted ? om.maskEndOpacity : om.maskStartOpacity;
+                const s1 = om.maskInverted ? om.maskStartOpacity : om.maskEndOpacity;
+                return (
+                  <mask
+                    key={`opmask_${obj.id}`}
+                    id={`opmask_${obj.id}`}
+                    maskContentUnits="objectBoundingBox"
+                    style={{ maskType: om.mode === 'alpha' ? 'alpha' : 'luminance' }}
+                  >
+                    <linearGradient id={`opm_g_${obj.id}`} x1={`${x1}%`} y1={`${y1}%`} x2={`${x2}%`} y2={`${y2}%`}>
+                      <stop offset="0%" stopColor={om.mode === 'alpha' ? '#ffffff' : `rgb(${Math.round(s0 * 255)},${Math.round(s0 * 255)},${Math.round(s0 * 255)})`} stopOpacity={om.mode === 'alpha' ? s0 : 1} />
+                      <stop offset="100%" stopColor={om.mode === 'alpha' ? '#ffffff' : `rgb(${Math.round(s1 * 255)},${Math.round(s1 * 255)},${Math.round(s1 * 255)})`} stopOpacity={om.mode === 'alpha' ? s1 : 1} />
+                    </linearGradient>
+                    <rect x={0} y={0} width={1} height={1} fill={`url(#opm_g_${obj.id})`} />
+                  </mask>
                 );
               })}
             </defs>
@@ -6233,7 +6514,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
             {/* Live Measure & Dimension Overlay */}
             {(() => {
               const m =
-                drag.kind === 'measure'
+                drag.kind === 'measure' || drag.kind === 'dimension'
                   ? { start: drag.startWorld, end: drag.currWorld }
                   : activeTool === 'measure'
                     ? lastMeasure
@@ -6246,6 +6527,9 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
               const midX = (m.start.x + m.end.x) / 2;
               const midY = (m.start.y + m.end.y) / 2;
               const sw = 1.6 / view.zoom;
+              const isDim = drag.kind === 'dimension';
+              const accent = isDim ? '#0EA5E9' : '#F59E0B';
+              const measLabel = isDim ? formatDimensionMeasurement(m.start.x, m.start.y, m.end.x, m.end.y, doc.units).label : `${Math.round(dist)} px`;
               return (
                 <g pointerEvents="none">
                   {/* Delta X / Delta Y right-triangle guides */}
@@ -6261,7 +6545,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                     y1={m.start.y}
                     x2={m.end.x}
                     y2={m.end.y}
-                    stroke="#F59E0B"
+                    stroke={accent}
                     strokeWidth={sw}
                     markerStart="url(#mk_circle)"
                     markerEnd="url(#mk_circle)"
@@ -6273,23 +6557,79 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                     height={16 / view.zoom}
                     rx={3 / view.zoom}
                     fill="#0F172A"
-                    stroke="#F59E0B"
+                    stroke={accent}
                     strokeWidth={1 / view.zoom}
                   />
                   <text
                     x={midX}
                     y={midY - 11 / view.zoom}
                     textAnchor="middle"
-                    fill="#FDE68A"
+                    fill={isDim ? '#E0F2FE' : '#FDE68A'}
                     fontSize={10 / view.zoom}
                     fontFamily="JetBrains Mono, monospace"
                     fontWeight={600}
                   >
-                    {Math.round(dist)} px
+                    {measLabel}
                   </text>
                 </g>
               );
             })()}
+
+            {/* Liquify Brush Cursor Ring */}
+            {activeTool === 'liquify' && !view.presentationMode && (
+              <circle
+                cx={drag.kind === 'liquify' ? drag.lastWorld.x : cursorWorld.x}
+                cy={drag.kind === 'liquify' ? drag.lastWorld.y : cursorWorld.y}
+                r={Math.max(12, toolOptions.liquifyRadius)}
+                fill="rgba(168, 85, 247, 0.1)"
+                stroke="#A855F7"
+                strokeWidth={1.4 / view.zoom}
+                strokeDasharray={`${4 / view.zoom} ${3 / view.zoom}`}
+                pointerEvents="none"
+              />
+            )}
+
+            {/* Live Repeat Radial/Mirror Guides on Selected Repeat Groups */}
+            {!view.presentationMode &&
+              selectedObjects.map((so) => {
+                if (so.type !== 'group' || !so.repeatMode || so.repeatMode === 'none') return null;
+                if (so.repeatMode === 'radial') {
+                  const r = so.repeatRadius ?? 120;
+                  const rcx = so.x + so.width / 2;
+                  const rcy = so.y + so.height / 2;
+                  return (
+                    <circle
+                      key={`rep_g_${so.id}`}
+                      cx={rcx}
+                      cy={rcy}
+                      r={r}
+                      fill="none"
+                      stroke="#38BDF8"
+                      strokeOpacity={0.65}
+                      strokeWidth={1.25 / view.zoom}
+                      strokeDasharray={`${5 / view.zoom} ${3 / view.zoom}`}
+                      pointerEvents="none"
+                    />
+                  );
+                }
+                if (so.repeatMode === 'mirror') {
+                  const axisX = so.x + so.width + (so.repeatMirrorGap ?? 24) / 2;
+                  return (
+                    <line
+                      key={`rep_m_${so.id}`}
+                      x1={axisX}
+                      y1={so.y - 24}
+                      x2={axisX}
+                      y2={so.y + so.height + 24}
+                      stroke="#EC4899"
+                      strokeWidth={1.4 / view.zoom}
+                      strokeDasharray={`${5 / view.zoom} ${3 / view.zoom}`}
+                      pointerEvents="none"
+                    />
+                  );
+                }
+                return null;
+              })}
 
             {drag.kind === 'freehand' && drag.points.length > 1 && (
               <polyline

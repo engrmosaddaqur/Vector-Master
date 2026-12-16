@@ -43,6 +43,7 @@ import {
 import { base64ToArrayBuffer, listCustomFonts } from './storage/projectStorage';
 import { exportDocument } from './export/exportEngine';
 import {
+  extractEmbeddedVmpFromAiBuffer,
   importDxfToObjects,
   importEpsToObjects,
   importPdfToObjects,
@@ -1391,6 +1392,51 @@ export default function App() {
         case 'obj:clip':
           editor.createClippingMask();
           break;
+        case 'obj:repeat-radial':
+          editor.setRepeatModeOnSelection('radial');
+          break;
+        case 'obj:repeat-mirror':
+          editor.setRepeatModeOnSelection('mirror');
+          break;
+        case 'obj:repeat-grid':
+          editor.setRepeatModeOnSelection('grid');
+          break;
+        case 'obj:repeat-expand':
+          editor.expandSelectedRepeatGroup();
+          break;
+        case 'obj:intertwine':
+          editor.detectIntertwineOnSelection();
+          break;
+        case 'obj:blend-replace-spine':
+          editor.replaceBlendSpineWithSelection();
+          break;
+        case 'obj:blend-reverse':
+          editor.reverseBlendOrder();
+          break;
+        case 'obj:envelope-arc':
+          editor.updateSelectedObjects(
+            { envelopeDistort: { enabled: true, preset: 'arc', bend: 0.35, horizontalDistort: 0, verticalDistort: 0 } },
+            'Envelope Distort: Arc'
+          );
+          break;
+        case 'obj:envelope-flag':
+          editor.updateSelectedObjects(
+            { envelopeDistort: { enabled: true, preset: 'flag', bend: 0.35, horizontalDistort: 0, verticalDistort: 0 } },
+            'Envelope Distort: Flag'
+          );
+          break;
+        case 'obj:knockout-group':
+          editor.updateSelectedObjects(
+            (o) => ({ knockoutGroup: !o.knockoutGroup }),
+            'Toggle Knockout Group'
+          );
+          break;
+        case 'obj:isolate-blending':
+          editor.updateSelectedObjects(
+            (o) => ({ isolateBlending: !o.isolateBlending }),
+            'Toggle Isolate Blending'
+          );
+          break;
         case 'obj:compound':
           editor.makeCompoundPath();
           break;
@@ -1695,6 +1741,26 @@ export default function App() {
           setIsHomeView(false);
           editor.setStatusMessage(`Imported ${pdfObjs.length} editable vector path(s) from PDF`);
         } else if (ext === 'eps' || ext === 'ai') {
+          if (ext === 'ai') {
+            const buf = await file.arrayBuffer();
+            const embeddedDoc = extractEmbeddedVmpFromAiBuffer(buf);
+            if (embeddedDoc) {
+              openDocumentInTab(embeddedDoc, `Open ${file.name}`);
+              setIsHomeView(false);
+              editor.setStatusMessage(`Restored lossless VECTOR MASTER project from ${file.name}`);
+              return;
+            }
+            const epsText = new TextDecoder().decode(buf);
+            const epsObjs = importEpsToObjects(epsText, layer.id);
+            if (epsObjs.length === 0) {
+              editor.setStatusMessage('No PostScript paths detected in .ai file.');
+              return;
+            }
+            editor.addObjects(epsObjs, true, `Import AI (${epsObjs.length} paths)`);
+            setIsHomeView(false);
+            editor.setStatusMessage(`Imported ${epsObjs.length} editable vector path(s) from .AI`);
+            return;
+          }
           const epsObjs = importEpsToObjects(await file.text(), layer.id);
           if (epsObjs.length === 0) {
             editor.setStatusMessage(`No PostScript paths detected in .${ext} file.`);
@@ -1837,6 +1903,7 @@ export default function App() {
         <ExportPanel
           doc={editor.doc}
           selectedIds={editor.selectedIds}
+          onCommitDoc={editor.commitDoc}
           onStatus={editor.setStatusMessage}
           onOpenPrint={() => setPrintModalOpen(true)}
         />
@@ -2196,6 +2263,10 @@ export default function App() {
                     onApplyGraphicStyle={editor.applyGraphicStyle}
                     onSaveGraphicStyle={editor.saveGraphicStyleFromSelection}
                     onLinkTextFrames={editor.linkThreadedTextFrames}
+                    onExpandRepeatGroup={editor.expandSelectedRepeatGroup}
+                    onFlipIntertwineCrossing={editor.flipIntertwineCrossing}
+                    onUpdateGraphObjectData={editor.updateGraphObjectData}
+                    onRunScript={editor.runScriptOnDocument}
                   />
                 ) : null;
 

@@ -617,14 +617,50 @@ export function createGraphChartObjects(
   bounds: { x: number; y: number; width: number; height: number },
   opacity = 1
 ): VectorObject[] {
+  const safeVals = (values.length >= 2 ? values : [42, 72, 56, 94]).map((v) => Math.max(0.5, Number(v) || 0.5));
   const grpId = nextId('grp');
+  const labels = safeVals.map((_, idx) => `Q${idx + 1}`);
+  // Reuse core rich data graph builder while preserving exact group+children structure
+  const multiSeries =
+    chartType === 'stacked-bar'
+      ? [safeVals, safeVals.map((v) => Math.round(v * 0.65))]
+      : [safeVals];
+  return createRichDataGraphObjectsFallback(
+    {
+      chartType,
+      labels,
+      values: safeVals,
+      seriesNames: chartType === 'stacked-bar' ? ['Series A', 'Series B'] : ['Series A'],
+      multiSeries,
+    },
+    layerId,
+    bounds,
+    opacity,
+    grpId
+  );
+}
+
+function createRichDataGraphObjectsFallback(
+  data: {
+    chartType: GraphChartType;
+    labels: string[];
+    values: number[];
+    seriesNames: string[];
+    multiSeries: number[][];
+  },
+  layerId: string,
+  bounds: { x: number; y: number; width: number; height: number },
+  opacity: number,
+  grpId: string
+): VectorObject[] {
   const gx = Math.round(bounds.x);
   const gy = Math.round(bounds.y);
   const gw = Math.max(80, Math.round(bounds.width));
   const gh = Math.max(60, Math.round(bounds.height));
-  const safeVals = (values.length >= 2 ? values : [42, 72, 56, 94]).map((v) => Math.max(1, v));
+  const chartType = data.chartType;
+  const safeVals = data.values;
   const maxVal = Math.max(...safeVals);
-  const palette = ['#94A3B8', '#38BDF8', '#2563EB', '#4F46E5', '#EC4899', '#10B981'];
+  const palette = ['#94A3B8', '#38BDF8', '#2563EB', '#4F46E5', '#EC4899', '#10B981', '#F59E0B'];
   const children: VectorObject[] = [];
 
   if (chartType === 'bar') {
@@ -647,7 +683,34 @@ export function createGraphChartObjects(
         })
       );
     });
-  } else if (chartType === 'line') {
+  } else if (chartType === 'stacked-bar') {
+    const totals = safeVals.map((_, idx) =>
+      Math.max(1, data.multiSeries.reduce((s, ser) => s + (ser[idx] ?? 0), 0))
+    );
+    const maxTot = Math.max(...totals);
+    const slotW = gw / safeVals.length;
+    safeVals.forEach((_, idx) => {
+      let cy = gh;
+      data.multiSeries.forEach((ser, sIdx) => {
+        const val = ser[idx] ?? 0;
+        const h = Math.max(4, Math.round((val / maxTot) * gh));
+        cy -= h;
+        children.push(
+          createVectorObject('rect', layerId, {
+            name: `${data.labels[idx]} · S${sIdx + 1} (${val})`,
+            parentId: grpId,
+            x: Math.round(idx * slotW + slotW * 0.14),
+            y: Math.max(0, cy),
+            width: Math.max(8, Math.round(slotW * 0.72)),
+            height: h,
+            opacity,
+            fill: createDefaultFill({ color: palette[(sIdx + 1) % palette.length] }),
+            stroke: createDefaultStroke({ color: '#0F172A', width: 1 }),
+          })
+        );
+      });
+    });
+  } else if (chartType === 'line' || chartType === 'area') {
     const pts: AnchorPoint[] = safeVals.map((v, idx) => ({
       id: nextId(),
       x: Number(((idx / Math.max(1, safeVals.length - 1)) * gw).toFixed(1)),
@@ -655,6 +718,25 @@ export function createGraphChartObjects(
       pointType: 'smooth',
     }));
     const smoothLine = computeCatmullRomHandles(pts, false, 0.2);
+    if (chartType === 'area') {
+      children.push(
+        createVectorObject('path', layerId, {
+          name: 'Area Fill',
+          parentId: grpId,
+          x: 0,
+          y: 0,
+          width: gw,
+          height: gh,
+          pathData: {
+            closed: true,
+            points: [...smoothLine.map((p) => ({ ...p })), { id: nextId(), x: gw, y: gh, pointType: 'corner' }, { id: nextId(), x: 0, y: gh, pointType: 'corner' }],
+          },
+          opacity: opacity * 0.28,
+          fill: createDefaultFill({ color: '#38BDF8' }),
+          stroke: createDefaultStroke({ type: 'none', width: 0 }),
+        })
+      );
+    }
     children.push(
       createVectorObject('path', layerId, {
         name: 'Trend Line',
@@ -684,12 +766,30 @@ export function createGraphChartObjects(
         })
       );
     });
+  } else if (chartType === 'scatter') {
+    safeVals.forEach((v, idx) => {
+      const px = ((idx + 0.5) / safeVals.length) * gw;
+      const py = gh - (v / maxVal) * (gh * 0.84) - gh * 0.08;
+      const r = 8 + (v / maxVal) * 14;
+      children.push(
+        createVectorObject('ellipse', layerId, {
+          name: `${data.labels[idx]} (${v})`,
+          parentId: grpId,
+          x: Math.round(px - r / 2),
+          y: Math.round(py - r / 2),
+          width: Math.round(r),
+          height: Math.round(r),
+          opacity: opacity * 0.88,
+          fill: createDefaultFill({ color: palette[(idx + 1) % palette.length] }),
+          stroke: createDefaultStroke({ color: '#FFFFFF', width: 1.5 }),
+        })
+      );
+    });
   } else {
-    // Donut / radial ring chart built from vector wedge paths
     const total = safeVals.reduce((s, n) => s + n, 0);
     const side = Math.min(gw, gh);
     const rOuter = side / 2;
-    const rInner = rOuter * 0.54;
+    const rInner = chartType === 'pie' ? 0 : rOuter * 0.54;
     const cx = gw / 2;
     const cy = gh / 2;
     let angle = -Math.PI / 2;
@@ -704,9 +804,13 @@ export function createGraphChartObjects(
         const a = a0 + (span * s) / steps;
         wedgePts.push({ x: cx + Math.cos(a) * rOuter, y: cy + Math.sin(a) * rOuter });
       }
-      for (let s = steps; s >= 0; s--) {
-        const a = a0 + (span * s) / steps;
-        wedgePts.push({ x: cx + Math.cos(a) * rInner, y: cy + Math.sin(a) * rInner });
+      if (rInner > 0) {
+        for (let s = steps; s >= 0; s--) {
+          const a = a0 + (span * s) / steps;
+          wedgePts.push({ x: cx + Math.cos(a) * rInner, y: cy + Math.sin(a) * rInner });
+        }
+      } else {
+        wedgePts.push({ x: cx, y: cy });
       }
       const norm = normalizePathToOrigin({
         closed: true,
@@ -740,6 +844,7 @@ export function createGraphChartObjects(
     fill: createDefaultFill({ type: 'none' }),
     stroke: createDefaultStroke({ type: 'none', width: 0 }),
     childrenIds: children.map((c) => c.id),
+    graphData: data,
   });
 
   return [group, ...children];

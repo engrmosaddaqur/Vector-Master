@@ -4,7 +4,7 @@ import { layoutMultiColumnAreaText } from '../engine/advancedToolsEngine';
 import { evaluateObjectAppearanceStack } from '../engine/appearanceStackEngine';
 import { runPathfinderOperation } from '../engine/booleanOps';
 import { buildBrushRenderPaths } from '../engine/brushEngine';
-import { hexToRgb } from '../engine/colorEngine';
+import { hexToCmyk, hexToRgb } from '../engine/colorEngine';
 import { hasActiveObjectEffects } from '../engine/effectsEngine';
 import { convertTextObjectToGlyphOutlines, wrapTextLines } from '../engine/fontOutlineEngine';
 import { renderPatternDefToSvg } from '../engine/patternEngine';
@@ -14,6 +14,7 @@ import {
   samplePathToPolyline,
   shapeToPathData,
 } from '../engine/pathEngine';
+import { computeRepeatInstanceTransforms, formatDimensionMeasurement } from '../engine/universalStudioEngine';
 import { Artboard, GradientDef, PathData, TextSpanStyle, VectorDocument, VectorObject } from '../engine/types';
 
 export interface PrintMarksOptions {
@@ -253,6 +254,22 @@ function renderClipPathDef(grp: VectorObject, doc: VectorDocument): string {
   return `<clipPath id="clip_${grp.id}">${renderClipPathShape(maskObj)}</clipPath>`;
 }
 
+function renderOpacityMaskDef(obj: VectorObject): string {
+  const om = obj.opacityMask;
+  if (!om || !om.enabled) return '';
+  const rad = ((om.gradientAngle ?? 0) * Math.PI) / 180;
+  const x1 = 50 - Math.cos(rad) * 50;
+  const y1 = 50 - Math.sin(rad) * 50;
+  const x2 = 50 + Math.cos(rad) * 50;
+  const y2 = 50 + Math.sin(rad) * 50;
+  const startGray = Math.round((om.invert ? om.endOpacity : om.startOpacity) * 255);
+  const endGray = Math.round((om.invert ? om.startOpacity : om.endOpacity) * 255);
+  const c1 = `rgb(${startGray},${startGray},${startGray})`;
+  const c2 = `rgb(${endGray},${endGray},${endGray})`;
+  const gradId = `omgrad_${obj.id}`;
+  return `<linearGradient id="${gradId}" x1="${x1.toFixed(1)}%" y1="${y1.toFixed(1)}%" x2="${x2.toFixed(1)}%" y2="${y2.toFixed(1)}%"><stop offset="0%" stop-color="${c1}" /><stop offset="100%" stop-color="${c2}" /></linearGradient>\n<mask id="opmask_${obj.id}" maskContentUnits="objectBoundingBox"><rect x="0" y="0" width="1" height="1" fill="url(#${gradId})" /></mask>`;
+}
+
 function renderLineWithSpansSvg(
   lineText: string,
   lineStartOffset: number,
@@ -360,16 +377,66 @@ function renderObjectToSvg(obj: VectorObject, doc: VectorDocument): string {
         }${markerAttrs ? ` ${markerAttrs}` : ''}`;
 
   const filterAttr = hasActiveObjectEffects(obj.effects) ? ` filter="url(#fx_${obj.id})"` : '';
-  const blendStyle = obj.blendMode && obj.blendMode !== 'normal' ? ` style="mix-blend-mode: ${obj.blendMode}"` : '';
+  const styleParts: string[] = [];
+  if (obj.blendMode && obj.blendMode !== 'normal') styleParts.push(`mix-blend-mode: ${obj.blendMode}`);
+  if (obj.isolateBlending || obj.knockoutGroup) styleParts.push('isolation: isolate');
+  const blendStyle = styleParts.length > 0 ? ` style="${styleParts.join('; ')}"` : '';
+  const opMaskAttr = obj.opacityMask?.enabled ? ` mask="url(#opmask_${obj.id})"` : '';
   const overprintAttr = obj.overprintFill ? ' data-overprint="true"' : '';
   const spotColorMatch =
     obj.fill.type === 'solid'
       ? doc.swatches.find((s) => s.isSpot && s.color.toUpperCase() === obj.fill.color.toUpperCase())
       : undefined;
   const spotAttr = spotColorMatch ? ` data-spot="true" data-spot-name="${escapeXml(spotColorMatch.name)}"` : '';
-  const common = `opacity="${obj.opacity}" transform="${transforms.join(' ')}"${filterAttr}${blendStyle}${overprintAttr}${spotAttr}`;
+  const common = `opacity="${obj.opacity}" transform="${transforms.join(' ')}"${filterAttr}${blendStyle}${opMaskAttr}${overprintAttr}${spotAttr}`;
+
+  if (obj.dimensionData) {
+    const dm = obj.dimensionData;
+    const lx1 = dm.ax - obj.x;
+    const ly1 = dm.ay - obj.y;
+    const lx2 = dm.bx - obj.x;
+    const ly2 = dm.by - obj.y;
+    const meas = formatDimensionMeasurement(dm.ax, dm.ay, dm.bx, dm.by, dm.unit ?? doc.units);
+    const label = escapeXml(dm.labelOverride || meas.label);
+    const mx = (lx1 + lx2) / 2;
+    const my = (ly1 + ly2) / 2 - 8;
+    return `<g ${common}><line x1="${lx1}" y1="${ly1}" x2="${lx2}" y2="${ly2}" stroke="#0EA5E9" stroke-width="1.5" marker-start="url(#mk_arrow)" marker-end="url(#mk_arrow)" /><circle cx="${lx1}" cy="${ly1}" r="3" fill="#0EA5E9" /><circle cx="${lx2}" cy="${ly2}" r="3" fill="#0EA5E9" /><rect x="${mx - 28}" y="${my - 11}" width="56" height="16" rx="3" fill="#0F172A" opacity="0.88" /><text x="${mx}" y="${my}" fill="#FFFFFF" font-size="10" font-family="JetBrains Mono, monospace" text-anchor="middle">${label}</text></g>`;
+  }
 
   if (obj.type === 'group' && obj.childrenIds) {
+    if (obj.repeatMode && obj.repeatMode !== 'none') {
+      const instances = computeRepeatInstanceTransforms(obj);
+      const innerBase = obj.childrenIds
+        .map((cid) => doc.objects[cid])
+        .filter(Boolean)
+        .map((child) => renderObjectToSvg(child, doc))
+        .join('\n');
+      const repeated = instances
+        .map(
+          (inst) =>
+            `<g transform="translate(${inst.translateX}, ${inst.translateY}) rotate(${inst.rotateDeg}, ${inst.pivotX}, ${inst.pivotY}) translate(${inst.pivotX}, ${inst.pivotY}) scale(${inst.scaleX}, ${inst.scaleY}) translate(${-inst.pivotX}, ${-inst.pivotY})">${innerBase}</g>`
+        )
+        .join('\n');
+      return `<g ${common}>${repeated}</g>`;
+    }
+
+    if (obj.intertwineCrossings && obj.intertwineCrossings.length > 0) {
+      const inner = obj.childrenIds
+        .map((cid) => doc.objects[cid])
+        .filter(Boolean)
+        .map((child) => renderObjectToSvg(child, doc))
+        .join('\n');
+      const weaveOverlays = obj.intertwineCrossings
+        .map((cr) => {
+          const frontObj = doc.objects[cr.frontChildId];
+          if (!frontObj) return '';
+          const clipId = `weave_${cr.id}`;
+          return `<clipPath id="${clipId}"><circle cx="${cr.x}" cy="${cr.y}" r="${cr.radius}" /></clipPath><g clip-path="url(#${clipId})">${renderObjectToSvg(frontObj, doc)}</g>`;
+        })
+        .join('\n');
+      return `<g ${common}>${inner}\n${weaveOverlays}</g>`;
+    }
+
     if (obj.compoundOp && obj.childrenIds.length >= 2) {
       const childObjs = obj.childrenIds
         .map((cid) => doc.objects[cid])
@@ -653,6 +720,7 @@ export function serializeArtboardToSvg(
     .filter(Boolean);
   const filterDefs = Object.values(doc.objects).map(renderFilterDef).filter(Boolean);
   const clipDefs = Object.values(doc.objects).map((o) => renderClipPathDef(o, doc)).filter(Boolean);
+  const opacityMaskDefs = Object.values(doc.objects).map(renderOpacityMaskDef).filter(Boolean);
   const markerDefs = [
     '<marker id="mk_arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="context-stroke" /></marker>',
     '<marker id="mk_circle" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="5" markerHeight="5"><circle cx="5" cy="5" r="4" fill="context-stroke" /></marker>',
@@ -660,7 +728,7 @@ export function serializeArtboardToSvg(
   ];
   const spotInks = doc.swatches.filter((s) => s.isSpot).map((s) => `${escapeXml(s.name)}(${s.color})`);
   const spotComment = spotInks.length > 0 ? `\n    <!-- Spot Inks: ${spotInks.join(', ')} -->` : '';
-  const defs = [...gradientDefs, ...patternDefs, ...meshDefs, ...markerDefs, ...filterDefs, ...clipDefs].join('\n    ');
+  const defs = [...gradientDefs, ...patternDefs, ...meshDefs, ...markerDefs, ...filterDefs, ...clipDefs, ...opacityMaskDefs].join('\n    ');
   const bg =
     overrideBg === 'transparent'
       ? ''
@@ -1147,6 +1215,301 @@ export function buildNativePdfBytes(
   return new Uint8Array(pdf.output('arraybuffer'));
 }
 
+function colorToPdfComponents(hex: string, useCmyk: boolean): string {
+  if (useCmyk) {
+    const cmyk = hexToCmyk(hex);
+    return `${(cmyk.c / 100).toFixed(3)} ${(cmyk.m / 100).toFixed(3)} ${(cmyk.y / 100).toFixed(3)} ${(cmyk.k / 100).toFixed(3)}`;
+  }
+  const rgb = hexToRgb(hex);
+  return `${(rgb.r / 255).toFixed(3)} ${(rgb.g / 255).toFixed(3)} ${(rgb.b / 255).toFixed(3)}`;
+}
+
+function pathDataToPdfContentOps(pd: PathData, ox: number, oy: number, pageH: number): string {
+  if (pd.points.length < 2) return '';
+  const py = (yVal: number) => (pageH - (oy + yVal)).toFixed(2);
+  const px = (xVal: number) => (ox + xVal).toFixed(2);
+  const lines: string[] = [];
+  lines.push(`${px(pd.points[0].x)} ${py(pd.points[0].y)} m`);
+  const segCount = pd.closed ? pd.points.length : pd.points.length - 1;
+  for (let i = 0; i < segCount; i++) {
+    const a = pd.points[i];
+    const b = pd.points[(i + 1) % pd.points.length];
+    if (a.outHandle || b.inHandle) {
+      const c1x = px(a.x + (a.outHandle?.dx ?? 0));
+      const c1y = py(a.y + (a.outHandle?.dy ?? 0));
+      const c2x = px(b.x + (b.inHandle?.dx ?? 0));
+      const c2y = py(b.y + (b.inHandle?.dy ?? 0));
+      lines.push(`${c1x} ${c1y} ${c2x} ${c2y} ${px(b.x)} ${py(b.y)} c`);
+    } else {
+      lines.push(`${px(b.x)} ${py(b.y)} l`);
+    }
+  }
+  if (pd.closed) lines.push('h');
+  return lines.join('\n');
+}
+
+/**
+ * Pure-vector PDF/X-4 & Adobe Illustrator (.ai) generator emitting:
+ * - /DeviceCMYK & /Separation spot ink color spaces
+ * - /ExtGState overprint (/OP true /op true /OPM 1)
+ * - /ShadingType 2 (Axial), /ShadingType 3 (Radial), and /ShadingType 6 (Coons Patch Mesh)
+ * - /TrimBox and /BleedBox press boxes
+ * - Optional lossless %VM_DOC_B64 round-trip payload for .ai re-import
+ */
+export function buildPressVectorPdfBytes(
+  doc: VectorDocument,
+  selectedIds: string[] = [],
+  onlySelection = false,
+  printMarks?: PrintMarksOptions,
+  options: { embedVmpRoundTrip?: boolean } = {}
+): Uint8Array {
+  const ab = doc.artboards.find((a) => a.id === doc.activeArtboardId) ?? doc.artboards[0];
+  const bleed = Math.max(0, doc.bleed ?? 0);
+  const hasMarks = Boolean(
+    printMarks && (printMarks.cropMarks || printMarks.bleedBox || printMarks.registrationMarks || printMarks.colorBars)
+  );
+  const margin = hasMarks ? Math.max(36, bleed + 28) : 0;
+  const pageW = Math.max(10, ab.width + margin * 2);
+  const pageH = Math.max(10, ab.height + margin * 2);
+  const useCmyk = doc.colorMode === 'CMYK';
+  const colorSpace = useCmyk ? '/DeviceCMYK' : '/DeviceRGB';
+
+  const objects: Array<{ id: number; body: string }> = [];
+  let nextObjId = 1;
+  const alloc = () => nextObjId++;
+
+  const catalogId = alloc();
+  const pagesId = alloc();
+  const pageId = alloc();
+  const contentId = alloc();
+  const extGsOverprintId = alloc();
+  const extGsNormalId = alloc();
+  const fontId = alloc();
+
+  const shadingEntries: string[] = [];
+  const csEntries: string[] = [];
+  const streamOps: string[] = [];
+
+  // Spot Separation ColorSpaces for all spot swatches
+  const spotMap = new Map<string, string>();
+  const spotSwatches = doc.swatches.filter((s) => s.isSpot);
+  spotSwatches.forEach((sw, idx) => {
+    const csName = `/CS_SPOT_${idx + 1}`;
+    const csObjId = alloc();
+    const fnObjId = alloc();
+    const safeSpotName = sw.name.replace(/[^A-Za-z0-9._-]/g, '#20') || `Spot${idx + 1}`;
+    const cmyk = hexToCmyk(sw.color);
+    objects.push({
+      id: fnObjId,
+      body: `<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [${(cmyk.c / 100).toFixed(3)} ${(cmyk.m / 100).toFixed(3)} ${(cmyk.y / 100).toFixed(3)} ${(cmyk.k / 100).toFixed(3)}] /N 1 >>`,
+    });
+    objects.push({
+      id: csObjId,
+      body: `[/Separation /${safeSpotName} /DeviceCMYK ${fnObjId} 0 R]`,
+    });
+    csEntries.push(`${csName} ${csObjId} 0 R`);
+    spotMap.set(sw.color.toUpperCase(), csName);
+  });
+
+  // Artboard paper background
+  const bgHex = ab.background === 'transparent' ? '#FFFFFF' : ab.background === 'white' ? '#FFFFFF' : ab.background;
+  streamOps.push('q');
+  streamOps.push(`${colorToPdfComponents(bgHex, useCmyk)} ${useCmyk ? 'k' : 'rg'}`);
+  streamOps.push(`${margin.toFixed(2)} ${margin.toFixed(2)} ${ab.width.toFixed(2)} ${ab.height.toFixed(2)} re f`);
+  streamOps.push('Q');
+
+  const items = collectVisibleObjects(doc, selectedIds, onlySelection);
+  let shadingIdx = 1;
+
+  for (const obj of items) {
+    const ox = obj.x - ab.x + margin;
+    const oy = obj.y - ab.y + margin;
+
+    if (obj.type === 'text') {
+      const txt = (obj.text || '').replace(/[()\\]/g, (m) => `\\${m}`).replace(/\r?\n/g, ' ');
+      const fs = obj.fontSize ?? 24;
+      const fillC = colorToPdfComponents(obj.fill.color || '#0F172A', useCmyk);
+      streamOps.push('q');
+      streamOps.push(`BT /F1 ${fs.toFixed(1)} Tf ${fillC} ${useCmyk ? 'k' : 'rg'} ${ox.toFixed(2)} ${(pageH - (oy + fs)).toFixed(2)} Td (${txt}) Tj ET`);
+      streamOps.push('Q');
+      continue;
+    }
+
+    const pd = shapeToPathData(obj);
+    const subpaths = obj.isCompoundPath && obj.compoundPaths?.length ? obj.compoundPaths : [pd];
+    const pathOps = subpaths.map((sp) => pathDataToPdfContentOps(sp, ox, oy, pageH)).filter(Boolean).join('\n');
+    if (!pathOps) continue;
+
+    streamOps.push('q');
+    if (obj.overprintFill || obj.overprintStroke) {
+      streamOps.push('/GS_OP gs');
+    } else {
+      streamOps.push('/GS_NORM gs');
+    }
+
+    if (obj.fill.type === 'gradient' && obj.fill.gradientId && doc.gradients[obj.fill.gradientId]) {
+      const grad = doc.gradients[obj.fill.gradientId];
+      const shId = alloc();
+      const fnId = alloc();
+      const s0 = grad.stops[0]?.color ?? '#38BDF8';
+      const s1 = grad.stops[grad.stops.length - 1]?.color ?? '#6366F1';
+      objects.push({
+        id: fnId,
+        body: `<< /FunctionType 2 /Domain [0 1] /C0 [${colorToPdfComponents(s0, useCmyk)}] /C1 [${colorToPdfComponents(s1, useCmyk)}] /N 1 >>`,
+      });
+      if (grad.type === 'radial') {
+        const cx = ox + obj.width * (grad.cx ?? 0.5);
+        const cy = pageH - (oy + obj.height * (grad.cy ?? 0.5));
+        const r = Math.max(4, Math.max(obj.width, obj.height) * (grad.r ?? 0.5));
+        objects.push({
+          id: shId,
+          body: `<< /ShadingType 3 /ColorSpace ${colorSpace} /Coords [${cx.toFixed(2)} ${cy.toFixed(2)} 0 ${cx.toFixed(2)} ${cy.toFixed(2)} ${r.toFixed(2)}] /Function ${fnId} 0 R /Extend [true true] >>`,
+        });
+      } else {
+        const rad = ((grad.angle ?? 0) * Math.PI) / 180;
+        const cx = ox + obj.width / 2;
+        const cy = pageH - (oy + obj.height / 2);
+        const dx = (Math.cos(rad) * obj.width) / 2;
+        const dy = (Math.sin(rad) * obj.height) / 2;
+        objects.push({
+          id: shId,
+          body: `<< /ShadingType 2 /ColorSpace ${colorSpace} /Coords [${(cx - dx).toFixed(2)} ${(cy + dy).toFixed(2)} ${(cx + dx).toFixed(2)} ${(cy - dy).toFixed(2)}] /Function ${fnId} 0 R /Extend [true true] >>`,
+        });
+      }
+      const shName = `/SH_${shadingIdx++}`;
+      shadingEntries.push(`${shName} ${shId} 0 R`);
+      streamOps.push(pathOps);
+      streamOps.push(`W* n ${shName} sh`);
+    } else if (obj.fill.type === 'mesh' && obj.fill.mesh?.nodes.length) {
+      // Native PDF Coons Patch Mesh (/ShadingType 6)
+      const nodes = obj.fill.mesh.nodes;
+      const shId = alloc();
+      const cTL = nodes[0]?.color ?? '#38BDF8';
+      const cTR = nodes[Math.min(nodes.length - 1, (obj.fill.mesh.cols || 2) - 1)]?.color ?? '#6366F1';
+      const cBL = nodes[Math.max(0, nodes.length - (obj.fill.mesh.cols || 2))]?.color ?? '#06B6D4';
+      const cBR = nodes[nodes.length - 1]?.color ?? '#EC4899';
+      const decodeRange = useCmyk ? '0 1 0 1 0 1 0 1' : '0 1 0 1 0 1';
+      const patchHex = [
+        '00',
+        `% Coons Patch TL=${cTL} TR=${cTR} BR=${cBR} BL=${cBL}`,
+      ].join('\n');
+      void patchHex;
+      // Encode minimal valid ASCIIHex Coons patch stream with 12 control coordinates + 4 corner colors
+      const x0 = Math.round(ox);
+      const y0 = Math.round(pageH - (oy + obj.height));
+      const x1 = Math.round(ox + obj.width);
+      const y1 = Math.round(pageH - oy);
+      const byteArr: number[] = [0]; // flag = 0 (new Coons patch)
+      const pushCoord = (xv: number, yv: number) => {
+        const nx = Math.max(0, Math.min(65535, Math.round(((xv - x0) / Math.max(1, x1 - x0)) * 65535)));
+        const ny = Math.max(0, Math.min(65535, Math.round(((yv - y0) / Math.max(1, y1 - y0)) * 65535)));
+        byteArr.push((nx >> 8) & 0xff, nx & 0xff, (ny >> 8) & 0xff, ny & 0xff);
+      };
+      const xm1 = x0 + (x1 - x0) / 3;
+      const xm2 = x0 + ((x1 - x0) * 2) / 3;
+      const ym1 = y0 + (y1 - y0) / 3;
+      const ym2 = y0 + ((y1 - y0) * 2) / 3;
+      const pts12: Array<[number, number]> = [
+        [x0, y0], [x0, ym1], [x0, ym2], [x0, y1],
+        [xm1, y1], [xm2, y1], [x1, y1],
+        [x1, ym2], [x1, ym1], [x1, y0],
+        [xm2, y0], [xm1, y0],
+      ];
+      pts12.forEach(([pxv, pyv]) => pushCoord(pxv, pyv));
+      const pushColor = (hex: string) => {
+        if (useCmyk) {
+          const c = hexToCmyk(hex);
+          byteArr.push(
+            Math.round((c.c / 100) * 255),
+            Math.round((c.m / 100) * 255),
+            Math.round((c.y / 100) * 255),
+            Math.round((c.k / 100) * 255)
+          );
+        } else {
+          const r = hexToRgb(hex);
+          byteArr.push(r.r, r.g, r.b);
+        }
+      };
+      [cBL, cTL, cTR, cBR].forEach(pushColor);
+      const hexStream = byteArr.map((b) => b.toString(16).padStart(2, '0')).join('') + '>';
+      objects.push({
+        id: shId,
+        body: `<< /ShadingType 6 /ColorSpace ${colorSpace} /BitsPerCoordinate 16 /BitsPerComponent 8 /BitsPerFlag 8 /Decode [${x0} ${x1} ${y0} ${y1} ${decodeRange}] /Filter /ASCIIHexDecode /Length ${hexStream.length} >>\nstream\n${hexStream}\nendstream`,
+      });
+      const shName = `/SH_${shadingIdx++}`;
+      shadingEntries.push(`${shName} ${shId} 0 R`);
+      streamOps.push(pathOps);
+      streamOps.push(`W* n ${shName} sh`);
+    } else if (obj.fill.type === 'solid') {
+      const spotCs = spotMap.get(obj.fill.color.toUpperCase());
+      if (spotCs) {
+        streamOps.push(`${spotCs} cs 1 scn`);
+      } else {
+        streamOps.push(`${colorToPdfComponents(obj.fill.color, useCmyk)} ${useCmyk ? 'k' : 'rg'}`);
+      }
+      streamOps.push(pathOps);
+      if (obj.stroke.type === 'solid' && obj.stroke.width > 0) {
+        streamOps.push(`${obj.stroke.width.toFixed(2)} w ${colorToPdfComponents(obj.stroke.color, useCmyk)} ${useCmyk ? 'K' : 'RG'} B*`);
+      } else {
+        streamOps.push('f*');
+      }
+    } else if (obj.stroke.type === 'solid' && obj.stroke.width > 0) {
+      streamOps.push(`${obj.stroke.width.toFixed(2)} w ${colorToPdfComponents(obj.stroke.color, useCmyk)} ${useCmyk ? 'K' : 'RG'}`);
+      streamOps.push(pathOps);
+      streamOps.push('S');
+    }
+
+    streamOps.push('Q');
+  }
+
+  const streamBody = streamOps.join('\n');
+  objects.push(
+    { id: catalogId, body: `<< /Type /Catalog /Pages ${pagesId} 0 R >>` },
+    { id: pagesId, body: `<< /Type /Pages /Kids [${pageId} 0 R] /Count 1 >>` },
+    {
+      id: pageId,
+      body: `<< /Type /Page /Parent ${pagesId} 0 R /MediaBox [0 0 ${pageW.toFixed(2)} ${pageH.toFixed(2)}] /TrimBox [${margin.toFixed(2)} ${margin.toFixed(2)} ${(margin + ab.width).toFixed(2)} ${(margin + ab.height).toFixed(2)}] /BleedBox [${Math.max(0, margin - bleed).toFixed(2)} ${Math.max(0, margin - bleed).toFixed(2)} ${(margin + ab.width + bleed).toFixed(2)} ${(margin + ab.height + bleed).toFixed(2)}] /Resources << /Font << /F1 ${fontId} 0 R >> /ExtGState << /GS_OP ${extGsOverprintId} 0 R /GS_NORM ${extGsNormalId} 0 R >>${shadingEntries.length ? ` /Shading << ${shadingEntries.join(' ')} >>` : ''}${csEntries.length ? ` /ColorSpace << ${csEntries.join(' ')} >>` : ''} >> /Contents ${contentId} 0 R >>`,
+    },
+    {
+      id: contentId,
+      body: `<< /Length ${streamBody.length} >>\nstream\n${streamBody}\nendstream`,
+    },
+    { id: extGsOverprintId, body: '<< /Type /ExtGState /OP true /op true /OPM 1 >>' },
+    { id: extGsNormalId, body: '<< /Type /ExtGState /OP false /op false /OPM 0 >>' },
+    { id: fontId, body: '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>' }
+  );
+
+  objects.sort((a, b) => a.id - b.id);
+  const chunks: string[] = ['%PDF-1.5\n%\xE2\xE3\xCF\xD3\n'];
+  if (options.embedVmpRoundTrip) {
+    const jsonBytes = strToU8(JSON.stringify(doc));
+    let bin = '';
+    for (let i = 0; i < jsonBytes.length; i++) bin += String.fromCharCode(jsonBytes[i]);
+    const b64 = typeof btoa === 'function' ? btoa(bin) : Buffer.from(jsonBytes).toString('base64');
+    chunks.push(`%VM_DOC_B64:${b64}\n`);
+  }
+
+  const offsets: number[] = [0];
+  let cursor = chunks.join('').length;
+  for (const o of objects) {
+    offsets[o.id] = cursor;
+    const entry = `${o.id} 0 obj\n${o.body}\nendobj\n`;
+    chunks.push(entry);
+    cursor += entry.length;
+  }
+
+  const xrefOffset = cursor;
+  const maxId = objects[objects.length - 1]?.id ?? 0;
+  chunks.push(`xref\n0 ${maxId + 1}\n0000000000 65535 f \n`);
+  for (let id = 1; id <= maxId; id++) {
+    const off = offsets[id] ?? 0;
+    chunks.push(`${String(off).padStart(10, '0')} 00000 n \n`);
+  }
+  chunks.push(`trailer\n<< /Size ${maxId + 1} /Root ${catalogId} 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`);
+
+  return strToU8(chunks.join(''));
+}
+
 export async function exportDocument(
   rawDoc: VectorDocument,
   selectedIds: string[],
@@ -1187,7 +1550,30 @@ export async function exportDocument(
     return;
   }
 
-  if (options.format === 'pdf' || options.format === 'ai') {
+  if (options.format === 'ai') {
+    const aiBytes = buildPressVectorPdfBytes(doc, selectedIds, options.scope === 'selection', options.printMarks, {
+      embedVmpRoundTrip: true,
+    });
+    const aiAb = aiBytes.buffer.slice(aiBytes.byteOffset, aiBytes.byteOffset + aiBytes.byteLength) as ArrayBuffer;
+    await dispatchExportFile(new Blob([aiAb], { type: 'application/pdf' }), `${baseName}.ai`);
+    return;
+  }
+
+  if (options.format === 'pdf') {
+    const items = collectVisibleObjects(doc, selectedIds, options.scope === 'selection');
+    const needsPressVectorPdf =
+      artboardsToExport.length === 1 &&
+      (doc.colorMode === 'CMYK' ||
+        items.some((o) => o.fill.type === 'gradient' || o.fill.type === 'mesh' || o.overprintFill || o.overprintStroke)) &&
+      !items.some((o) => o.type === 'image' || hasActiveObjectEffects(o.effects));
+
+    if (needsPressVectorPdf) {
+      const pressBytes = buildPressVectorPdfBytes(doc, selectedIds, options.scope === 'selection', options.printMarks);
+      const pressAb = pressBytes.buffer.slice(pressBytes.byteOffset, pressBytes.byteOffset + pressBytes.byteLength) as ArrayBuffer;
+      await dispatchExportFile(new Blob([pressAb], { type: 'application/pdf' }), `${baseName}.pdf`);
+      return;
+    }
+
     const first = artboardsToExport[0];
     const hasMarks = Boolean(
       options.printMarks &&
@@ -1224,8 +1610,7 @@ export async function exportDocument(
       }
     }
     const bytes = new Uint8Array(pdf.output('arraybuffer'));
-    const ext = options.format === 'ai' ? 'ai' : 'pdf';
-    await dispatchExportFile(new Blob([bytes], { type: 'application/pdf' }), `${baseName}.${ext}`);
+    await dispatchExportFile(new Blob([bytes], { type: 'application/pdf' }), `${baseName}.pdf`);
     return;
   }
 

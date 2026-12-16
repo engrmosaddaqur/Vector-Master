@@ -57,14 +57,23 @@ import {
   applyPathDistortEffectToObject,
 } from '../engine/pathEffectsEngine';
 import {
+  createRichDataGraphObjects,
+  detectGroupPathCrossings,
+  expandRepeatGroupToObjects,
+  generateBlendObjectsAlongSpine,
+  runVectorMasterScript,
+} from '../engine/universalStudioEngine';
+import {
   ArrowHeadType,
   Artboard,
   EditorPreferences,
   GradientDef,
   GraphChartType,
+  GraphChartData,
   GraphicStyleDef,
   HistoryEntry,
   Layer,
+  LiquifyMode,
   PanelId,
   PatternTileMode,
   SymbolDef,
@@ -130,6 +139,9 @@ export interface ToolOptions {
   vectorGridRows: number;
   vectorGridDotRadius: number;
   vectorGridIncludeBorder: boolean;
+  liquifyMode: LiquifyMode;
+  liquifyRadius: number;
+  liquifyStrength: number;
 }
 
 interface ClipboardTree {
@@ -276,6 +288,9 @@ export function useVectorEditor() {
     vectorGridRows: 6,
     vectorGridDotRadius: 4,
     vectorGridIncludeBorder: true,
+    liquifyMode: 'twirl',
+    liquifyRadius: 36,
+    liquifyStrength: 0.4,
   });
   const drawModeRef = useRef<DrawMode>('normal');
   drawModeRef.current = toolOptions.drawMode;
@@ -1902,14 +1917,25 @@ export function useVectorEditor() {
   }, [commitDoc, selectedObjects]);
 
   const updateBlendSteps = useCallback(
-    (sourceAId: string, sourceBId: string, steps: number) => {
-      const a = docRef.current.objects[sourceAId];
-      const b = docRef.current.objects[sourceBId];
+    (sourceAId: string, sourceBId: string, steps: number, overrides?: { spinePathId?: string | null; alignToPath?: boolean; reverseOrder?: boolean }) => {
+      const curDoc = docRef.current;
+      const a = curDoc.objects[sourceAId];
+      const b = curDoc.objects[sourceBId];
       if (!a || !b) {
         setStatusMessage('Original blend source objects were removed.');
         return;
       }
-      const nextBlends = generateBlendObjects(a, b, steps, a.layerId);
+      const existingFirst = Object.values(curDoc.objects).find(
+        (o) => o.blendGroup?.sourceAId === sourceAId && o.blendGroup?.sourceBId === sourceBId
+      );
+      const spineId = overrides?.spinePathId !== undefined ? overrides.spinePathId : existingFirst?.blendGroup?.spinePathId;
+      const spineObj = spineId ? curDoc.objects[spineId] ?? null : null;
+      const alignToPath = overrides?.alignToPath ?? existingFirst?.blendGroup?.alignToPath ?? false;
+      const reverseOrder = overrides?.reverseOrder ?? existingFirst?.blendGroup?.reverseOrder ?? false;
+
+      const nextBlends = spineObj || alignToPath || reverseOrder
+        ? generateBlendObjectsAlongSpine(a, b, spineObj, steps, a.layerId, { alignToPath, reverseOrder })
+        : generateBlendObjects(a, b, steps, a.layerId);
       const newIds = nextBlends.map((o) => o.id);
       commitDoc((draft) => {
         const oldIds = Object.values(draft.objects)
@@ -1928,6 +1954,244 @@ export function useVectorEditor() {
       }, `Update Blend (${steps} steps)`);
       setSelectedIds(newIds);
       setStatusMessage(`Updated blend to ${steps} step(s)`);
+    },
+    [commitDoc]
+  );
+
+  const setRepeatModeOnSelection = useCallback(
+    (mode: 'none' | 'radial' | 'mirror' | 'grid') => {
+      if (selectedObjects.length === 0) {
+        setStatusMessage('Select one or more objects to apply Live Repeat.');
+        return;
+      }
+      let targetGroupId: string | null = null;
+      commitDoc((draft) => {
+        const layer = draft.layers.find((l) => l.id === draft.activeLayerId) ?? draft.layers[0];
+        const firstGrp = selectedObjects.find((o) => o.type === 'group' && !o.isClippingMask && !o.compoundOp);
+        if (firstGrp && selectedObjects.length === 1) {
+          const grp = draft.objects[firstGrp.id];
+          if (grp) {
+            grp.repeatMode = mode;
+            if (mode === 'radial') {
+              grp.repeatCount = grp.repeatCount ?? 8;
+              grp.repeatRadius = grp.repeatRadius ?? 120;
+            } else if (mode === 'mirror') {
+              grp.repeatMirrorAngle = grp.repeatMirrorAngle ?? 0;
+              grp.repeatMirrorGap = grp.repeatMirrorGap ?? 24;
+            } else if (mode === 'grid') {
+              grp.repeatGridRows = grp.repeatGridRows ?? 2;
+              grp.repeatGridCols = grp.repeatGridCols ?? 3;
+              grp.repeatGridGapX = grp.repeatGridGapX ?? 24;
+              grp.repeatGridGapY = grp.repeatGridGapY ?? 24;
+            }
+            targetGroupId = grp.id;
+          }
+          return;
+        }
+        if (mode === 'none') return;
+        const targets = selectedObjects.map((s) => draft.objects[s.id]).filter(Boolean);
+        const box = getSelectionBounds(targets) ?? { x: 0, y: 0, width: 100, height: 100 };
+        const grpId = nextId('grp');
+        const grp = createVectorObject('group', layer.id, {
+          id: grpId,
+          name: `${mode.charAt(0).toUpperCase() + mode.slice(1)} Repeat`,
+          x: box.x,
+          y: box.y,
+          width: Math.max(1, box.width),
+          height: Math.max(1, box.height),
+          childrenIds: targets.map((t) => t.id),
+          repeatMode: mode,
+          repeatCount: 8,
+          repeatRadius: 120,
+          repeatAngleOffset: 0,
+          repeatMirrorAngle: 0,
+          repeatMirrorGap: 24,
+          repeatGridRows: 2,
+          repeatGridCols: 3,
+          repeatGridGapX: 24,
+          repeatGridGapY: 24,
+        });
+        const removeSet = new Set(targets.map((t) => t.id));
+        for (const t of targets) {
+          t.parentId = grpId;
+          t.x = Number((t.x - box.x).toFixed(2));
+          t.y = Number((t.y - box.y).toFixed(2));
+        }
+        for (const l of draft.layers) {
+          l.objectIds = l.objectIds.filter((oid) => !removeSet.has(oid));
+        }
+        draft.objects[grpId] = grp;
+        layer.objectIds.push(grpId);
+        targetGroupId = grpId;
+      }, `Live Repeat: ${mode}`);
+      if (targetGroupId) setSelectedIds([targetGroupId]);
+      setStatusMessage(`Applied ${mode === 'none' ? 'No Repeat' : `${mode} Live Repeat`}`);
+    },
+    [commitDoc, selectedObjects]
+  );
+
+  const expandSelectedRepeatGroup = useCallback(
+    (groupId?: string) => {
+      const curDoc = docRef.current;
+      const target = groupId
+        ? curDoc.objects[groupId]
+        : selectedObjects.find((o) => o.type === 'group' && o.repeatMode && o.repeatMode !== 'none');
+      if (!target || target.type !== 'group') {
+        setStatusMessage('Select a Live Repeat group to expand.');
+        return;
+      }
+      const created = expandRepeatGroupToObjects(curDoc, target);
+      if (created.length === 0) return;
+      commitDoc((draft) => {
+        const layer = draft.layers.find((l) => l.id === target.layerId) ?? draft.layers[0];
+        const grp = draft.objects[target.id];
+        if (grp) {
+          const rmIds = new Set([grp.id, ...(grp.childrenIds ?? [])]);
+          for (const id of rmIds) delete draft.objects[id];
+          for (const l of draft.layers) l.objectIds = l.objectIds.filter((oid) => !rmIds.has(oid));
+        }
+        for (const c of created) {
+          draft.objects[c.id] = c;
+          layer.objectIds.push(c.id);
+        }
+      }, 'Expand Live Repeat');
+      setSelectedIds(created.map((c) => c.id));
+      setStatusMessage(`Expanded repeat into ${created.length} editable object(s)`);
+    },
+    [commitDoc, selectedObjects]
+  );
+
+  const detectIntertwineOnSelection = useCallback(() => {
+    if (selectedObjects.length === 0) {
+      setStatusMessage('Select a group or multiple overlapping shapes to Intertwine.');
+      return;
+    }
+    let grpId: string | null = null;
+    let crossingsCount = 0;
+    commitDoc((draft) => {
+      const layer = draft.layers.find((l) => l.id === draft.activeLayerId) ?? draft.layers[0];
+      let grp = selectedObjects.length === 1 && selectedObjects[0].type === 'group' ? draft.objects[selectedObjects[0].id] : undefined;
+      if (!grp && selectedObjects.length >= 2) {
+        const targets = selectedObjects.map((s) => draft.objects[s.id]).filter(Boolean);
+        const box = getSelectionBounds(targets) ?? { x: 0, y: 0, width: 100, height: 100 };
+        const id = nextId('grp');
+        grp = createVectorObject('group', layer.id, {
+          id,
+          name: 'Intertwine Group',
+          x: box.x,
+          y: box.y,
+          width: Math.max(1, box.width),
+          height: Math.max(1, box.height),
+          childrenIds: targets.map((t) => t.id),
+        });
+        const removeSet = new Set(targets.map((t) => t.id));
+        for (const t of targets) {
+          t.parentId = id;
+          t.x = Number((t.x - box.x).toFixed(2));
+          t.y = Number((t.y - box.y).toFixed(2));
+        }
+        for (const l of draft.layers) l.objectIds = l.objectIds.filter((oid) => !removeSet.has(oid));
+        draft.objects[id] = grp;
+        layer.objectIds.push(id);
+      }
+      if (!grp) return;
+      const crossings = detectGroupPathCrossings(draft, grp);
+      grp.intertwineCrossings = crossings;
+      grpId = grp.id;
+      crossingsCount = crossings.length;
+    }, 'Vector Intertwine');
+    if (grpId) setSelectedIds([grpId]);
+    setStatusMessage(
+      crossingsCount > 0
+        ? `Intertwined ${crossingsCount} path crossing(s) — flip crossings in Appearance`
+        : 'Created Intertwine group (no segment crossings detected yet)'
+    );
+  }, [commitDoc, selectedObjects]);
+
+  const flipIntertwineCrossing = useCallback(
+    (groupId: string, crossingId: string) => {
+      commitDoc((draft) => {
+        const grp = draft.objects[groupId];
+        if (!grp || !grp.intertwineCrossings || !grp.childrenIds?.length) return;
+        const cids = grp.childrenIds;
+        grp.intertwineCrossings = grp.intertwineCrossings.map((cr) => {
+          if (cr.id !== crossingId) return cr;
+          const idx = cids.indexOf(cr.frontChildId);
+          const nextCid = cids[(idx + 1) % cids.length] ?? cids[0];
+          return { ...cr, frontChildId: nextCid };
+        });
+      }, 'Flip Intertwine Weave');
+      setStatusMessage('Flipped over/under intertwine crossing');
+    },
+    [commitDoc]
+  );
+
+  const replaceBlendSpineWithSelection = useCallback(() => {
+    const curDoc = docRef.current;
+    const blendStep = selectedObjects.find((o) => Boolean(o.blendGroup));
+    const spineObj = selectedObjects.find((o) => !o.blendGroup && o.type !== 'group' && o.type !== 'text' && o.type !== 'image');
+    if (!blendStep?.blendGroup || !spineObj) {
+      setStatusMessage('Select any existing Blend step plus a path to replace the Blend spine.');
+      return;
+    }
+    const { sourceAId, sourceBId } = blendStep.blendGroup;
+    const steps = blendStep.blendGroup.steps;
+    if (!curDoc.objects[sourceAId] || !curDoc.objects[sourceBId]) {
+      setStatusMessage('Blend source endpoints not found.');
+      return;
+    }
+    updateBlendSteps(sourceAId, sourceBId, steps, { spinePathId: spineObj.id });
+    setStatusMessage(`Replaced blend spine with "${spineObj.name}"`);
+  }, [selectedObjects, updateBlendSteps]);
+
+  const reverseBlendOrder = useCallback(() => {
+    const blendStep = selectedObjects.find((o) => Boolean(o.blendGroup));
+    if (!blendStep?.blendGroup) {
+      setStatusMessage('Select a blended object step to reverse blend direction.');
+      return;
+    }
+    const { sourceAId, sourceBId, steps, reverseOrder } = blendStep.blendGroup;
+    updateBlendSteps(sourceAId, sourceBId, steps, { reverseOrder: !reverseOrder });
+  }, [selectedObjects, updateBlendSteps]);
+
+  const updateGraphObjectData = useCallback(
+    (groupId: string, nextData: GraphChartData) => {
+      const curDoc = docRef.current;
+      const grp = curDoc.objects[groupId];
+      if (!grp) return;
+      const created = createRichDataGraphObjects(
+        nextData,
+        grp.layerId,
+        { x: grp.x, y: grp.y, width: Math.max(120, grp.width), height: Math.max(90, grp.height) },
+        grp.opacity ?? 1,
+        grp.id
+      );
+      commitDoc((draft) => {
+        const old = draft.objects[groupId];
+        const rmIds = new Set<string>(old?.childrenIds ?? []);
+        for (const id of rmIds) delete draft.objects[id];
+        for (const obj of created) {
+          draft.objects[obj.id] = obj;
+        }
+      }, `Update Graph (${nextData.chartType})`);
+      setSelectedIds([groupId]);
+      setStatusMessage(`Updated ${nextData.chartType} chart`);
+    },
+    [commitDoc]
+  );
+
+  const runScriptOnDocument = useCallback(
+    (code: string) => {
+      const preview = runVectorMasterScript(code, docRef.current, selectedIdsRef.current);
+      if (preview.error) {
+        setStatusMessage(`Script error: ${preview.error}`);
+        return preview;
+      }
+      commitDoc((draft) => {
+        runVectorMasterScript(code, draft, selectedIdsRef.current);
+      }, 'Run JS Macro Script');
+      setStatusMessage(preview.logs[0] ?? 'Executed script macro');
+      return preview;
     },
     [commitDoc]
   );
@@ -2466,6 +2730,14 @@ export function useVectorEditor() {
       syncSymbolInstances,
       unlinkSymbolInstance,
       updateBlendSteps,
+      setRepeatModeOnSelection,
+      expandSelectedRepeatGroup,
+      detectIntertwineOnSelection,
+      flipIntertwineCrossing,
+      replaceBlendSpineWithSelection,
+      reverseBlendOrder,
+      updateGraphObjectData,
+      runScriptOnDocument,
       addArtboard,
       saveCurrentProject,
       zoomToFit,
@@ -2561,6 +2833,14 @@ export function useVectorEditor() {
       syncSymbolInstances,
       unlinkSymbolInstance,
       updateBlendSteps,
+      setRepeatModeOnSelection,
+      expandSelectedRepeatGroup,
+      detectIntertwineOnSelection,
+      flipIntertwineCrossing,
+      replaceBlendSpineWithSelection,
+      reverseBlendOrder,
+      updateGraphObjectData,
+      runScriptOnDocument,
       addArtboard,
       saveCurrentProject,
       zoomToFit,

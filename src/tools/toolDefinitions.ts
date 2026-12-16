@@ -451,6 +451,14 @@ export const TOOL_GROUPS: ToolGroup[] = [
         beginnerTip: 'Click to drop anchor pins on a shape, then drag pins to bend and pose artwork naturally.',
         standardVisible: true,
       },
+      {
+        id: 'liquify',
+        name: 'Liquify Brush Tool',
+        shortcut: 'Shift+F',
+        description: 'Sculpt vector paths fluidly with Twirl, Pucker, Bloat, Scallop, Crystallize, and Wrinkle brushes.',
+        beginnerTip: 'Drag across any vector shape to twirl, bloat, pucker, or crystallize its outline.',
+        standardVisible: true,
+      },
     ],
   },
   {
@@ -555,6 +563,14 @@ export const TOOL_GROUPS: ToolGroup[] = [
         beginnerTip: 'Drag between any two points to inspect exact dimensions and angles.',
         standardVisible: true,
       },
+      {
+        id: 'dimension',
+        name: 'Dimension Annotation Tool',
+        shortcut: 'Alt+M',
+        description: 'Drag between any two points with OSNAP to create persistent live technical dimension callouts.',
+        beginnerTip: 'Drag from corner to corner to stamp an editable distance annotation on your artboard.',
+        standardVisible: true,
+      },
     ],
   },
   {
@@ -591,10 +607,10 @@ export const TOOL_GROUPS: ToolGroup[] = [
     tools: [
       {
         id: 'graph',
-        name: 'Column Graph Tool',
+        name: 'Data Graph Tool',
         shortcut: 'J',
-        description: 'Drag to insert an editable vector column bar chart group.',
-        beginnerTip: 'Drag on the canvas to drop a ready-made vector bar chart.',
+        description: 'Drag to create editable Bar, Stacked, Line, Area, Donut, Pie, or Scatter data visualizations from CSV/TSV.',
+        beginnerTip: 'Drag on the canvas to insert a data-driven chart editable anytime in Appearance.',
         standardVisible: true,
       },
     ],

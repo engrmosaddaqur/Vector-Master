@@ -160,6 +160,12 @@ export const TOOL_ICONS: Record<ToolId, React.ReactNode> = {
   ),
   'repeat-grid': <Grid3x3 className="w-4 h-4" />,
   'puppet-warp': <Pin className="w-4 h-4" />,
+  liquify: (
+    <svg viewBox="0 0 18 18" className="w-4 h-4" fill="none">
+      <circle cx="9" cy="9" r="6" stroke="currentColor" strokeWidth="1.25" strokeDasharray="2 1.4" />
+      <path d="M9 5.2C11.4 5.2 12.6 7.4 11.4 9.2C10.2 11 7.6 10.6 7.2 8.8C6.9 7.5 8 6.6 9.1 7.1" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+    </svg>
+  ),
 
   // Row 9: Shape Builder & Live Paint | Perspective Grid
   'shape-builder': (
@@ -209,6 +215,11 @@ export const TOOL_ICONS: Record<ToolId, React.ReactNode> = {
   // Row 11: Eyedropper | Blend
   eyedropper: <Pipette className="w-4 h-4" />,
   measure: <Ruler className="w-4 h-4" />,
+  dimension: (
+    <svg viewBox="0 0 18 18" className="w-4 h-4" fill="none">
+      <path d="M3 4V14M15 4V14M3 9H15M5.5 6.8L3 9L5.5 11.2M12.5 6.8L15 9L12.5 11.2" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  ),
   blend: (
     <svg viewBox="0 0 18 18" className="w-4 h-4" fill="none">
       <rect x="2.6" y="3" width="6.2" height="6.2" stroke="currentColor" strokeWidth="1.25" />

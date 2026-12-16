@@ -413,3 +413,100 @@ export async function convertTextObjectToGlyphOutlines(obj: VectorObject): Promi
     shapedGlyphCount,
   };
 }
+
+export interface FontGlyphEntry {
+  glyphIndex: number;
+  unicode: number;
+  char: string;
+  name: string;
+}
+
+export interface FontVariableAxis {
+  tag: string;
+  name: string;
+  min: number;
+  defaultVal: number;
+  max: number;
+}
+
+export async function inspectOpenTypeFontMetadata(
+  fontFamily?: string,
+  weight?: number | string,
+  maxGlyphs = 120
+): Promise<{
+  fontName: string;
+  totalGlyphs: number;
+  glyphs: FontGlyphEntry[];
+  axes: FontVariableAxis[];
+}> {
+  const font = await loadOpentypeFont(fontFamily, weight);
+  const glyphs: FontGlyphEntry[] = [];
+  const total = font.numGlyphs || 0;
+
+  for (let i = 0; i < total && glyphs.length < maxGlyphs; i++) {
+    const g = font.glyphs.get(i);
+    const uni = g?.unicode;
+    if (uni && uni >= 33 && uni !== 127) {
+      try {
+        const ch = String.fromCodePoint(uni);
+        glyphs.push({
+          glyphIndex: i,
+          unicode: uni,
+          char: ch,
+          name: g.name || `U+${uni.toString(16).toUpperCase().padStart(4, '0')}`,
+        });
+      } catch {
+        // skip invalid surrogate
+      }
+    }
+  }
+
+  const axes: FontVariableAxis[] = [];
+  const fvar = (font as unknown as { tables?: { fvar?: { axes?: Array<{ tag: string; name?: { en?: string }; minValue: number; defaultValue: number; maxValue: number }> } } }).tables?.fvar;
+  if (fvar?.axes) {
+    for (const ax of fvar.axes) {
+      axes.push({
+        tag: ax.tag,
+        name: ax.name?.en || ax.tag,
+        min: ax.minValue,
+        defaultVal: ax.defaultValue,
+        max: ax.maxValue,
+      });
+    }
+  }
+
+  return {
+    fontName: font.names?.fullName?.en || fontFamily || 'Font',
+    totalGlyphs: total,
+    glyphs,
+    axes,
+  };
+}
+
+export function buildFontFeatureStyleStrings(obj: VectorObject): {
+  fontVariationSettings?: string;
+  fontFeatureSettings?: string;
+  fontVariantCaps?: 'normal' | 'small-caps';
+} {
+  const axes = obj.fontVariationAxes;
+  const fvsParts: string[] = [];
+  if (axes?.wght !== undefined) fvsParts.push(`"wght" ${axes.wght}`);
+  if (axes?.wdth !== undefined) fvsParts.push(`"wdth" ${axes.wdth}`);
+  if (axes?.slnt !== undefined) fvsParts.push(`"slnt" ${axes.slnt}`);
+  if (axes?.opsz !== undefined) fvsParts.push(`"opsz" ${axes.opsz}`);
+
+  const ot = obj.openTypeFeatures;
+  const ffsParts: string[] = [];
+  if (ot?.ligatures !== undefined) ffsParts.push(`"liga" ${ot.ligatures ? 1 : 0}`);
+  if (ot?.oldstyleNums) ffsParts.push('"onum" 1');
+  if (ot?.stylisticSet && ot.stylisticSet >= 1 && ot.stylisticSet <= 20) {
+    ffsParts.push(`"ss${String(ot.stylisticSet).padStart(2, '0')}" 1`);
+  }
+
+  return {
+    fontVariationSettings: fvsParts.length > 0 ? fvsParts.join(', ') : undefined,
+    fontFeatureSettings: ffsParts.length > 0 ? ffsParts.join(', ') : undefined,
+    fontVariantCaps: ot?.smallCaps ? 'small-caps' : 'normal',
+  };
+}
+

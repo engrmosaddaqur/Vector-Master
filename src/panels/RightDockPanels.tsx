@@ -112,7 +112,7 @@ interface RightDockPanelsProps {
   onOffsetPath?: (offsetPx: number) => void;
   onOutlineStroke?: () => void;
   onSimplifyPath?: (tolerance?: number) => void;
-  onUpdateBlendSteps?: (sourceAId: string, sourceBId: string, steps: number) => void;
+  onUpdateBlendSteps?: (sourceAId: string, sourceBId: string, steps: number, overrides?: { spinePathId?: string | null; alignToPath?: boolean; reverseOrder?: boolean }) => void;
   onCreateSymbol?: (name?: string) => void;
   onInsertSymbol?: (symbolId: string) => void;
   onSyncSymbol?: (symbolId: string) => void;
@@ -138,6 +138,10 @@ interface RightDockPanelsProps {
   onApplyGraphicStyle?: (styleId: string) => void;
   onSaveGraphicStyle?: (name?: string) => void;
   onLinkTextFrames?: () => void;
+  onExpandRepeatGroup?: (groupId?: string) => void;
+  onFlipIntertwineCrossing?: (groupId: string, crossingId: string) => void;
+  onUpdateGraphObjectData?: (groupId: string, data: import('../engine/types').GraphChartData) => void;
+  onRunScript?: (code: string) => { logs: string[]; mutatedCount: number; error?: string };
 }
 
 const PANEL_META: Record<PanelId, { label: string; icon: React.ReactNode }> = {

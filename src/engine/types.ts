@@ -59,7 +59,9 @@ export type ToolId =
   | 'type-on-path'
   | 'live-paint'
   | 'touch-type'
-  | 'puppet-warp';
+  | 'puppet-warp'
+  | 'liquify'
+  | 'dimension';
 
 export type PanelId =
   | 'properties'
@@ -285,6 +287,27 @@ export type LiveAppearanceEffect =
       angleDeg: number;
       pitchDeg: number;
       shadeIntensity: number;
+      mapArtSymbolId?: string;
+    }
+  | {
+      id: string;
+      enabled: boolean;
+      type: '3d-revolve';
+      angleDeg: number;
+      axisOffset: number;
+      segments: number;
+      shadeIntensity: number;
+      mapArtSymbolId?: string;
+    }
+  | {
+      id: string;
+      enabled: boolean;
+      type: '3d-inflate';
+      depth: number;
+      volume: number;
+      angleDeg: number;
+      shadeIntensity: number;
+      bothSides?: boolean;
     };
 
 export type LiveEffectType = LiveAppearanceEffect['type'];
@@ -389,8 +412,75 @@ export interface ActionMacroDef {
 export type IccProfileId = 'srgb' | 'swop-v2' | 'fogra39' | 'japan-2001';
 
 export type WarpPresetId = 'arc' | 'arch' | 'bulge' | 'flag' | 'wave' | 'fisheye';
-export type GraphChartType = 'bar' | 'line' | 'donut';
+export type LiquifyMode = 'twirl' | 'pucker' | 'bloat' | 'scallop' | 'crystallize' | 'wrinkle';
+export type GraphChartType = 'bar' | 'stacked-bar' | 'line' | 'area' | 'donut' | 'pie' | 'scatter';
 export type SymbolStampPreset = 'star' | 'sparkle' | 'heart' | 'badge' | 'hexagon' | 'bolt';
+
+export interface OpacityMaskConfig {
+  enabled: boolean;
+  mode: 'luminance' | 'alpha';
+  invert: boolean;
+  clip: boolean;
+  gradientAngle: number;
+  startOpacity: number; // 0..1
+  endOpacity: number; // 0..1
+  maskObjectId?: string;
+}
+
+export interface IntertwineCrossing {
+  id: string;
+  x: number;
+  y: number;
+  radius: number;
+  frontChildId: string;
+}
+
+export interface EnvelopeDistortConfig {
+  enabled: boolean;
+  mode: 'warp' | 'mesh' | 'top-object';
+  preset: WarpPresetId;
+  bend: number;
+  horizontalDistort?: number;
+  verticalDistort?: number;
+  topObjectId?: string;
+}
+
+export interface GraphChartData {
+  chartType: GraphChartType;
+  title?: string;
+  labels: string[];
+  values: number[];
+  seriesNames?: string[];
+  multiSeries?: number[][];
+}
+
+export interface DimensionAnnotationData {
+  kind: 'linear' | 'radius' | 'angle';
+  targetObjectId?: string;
+  ax: number;
+  ay: number;
+  bx: number;
+  by: number;
+  cx?: number;
+  cy?: number;
+  unit?: UnitType;
+  labelOverride?: string;
+}
+
+export interface AssetExportItem {
+  id: string;
+  objectId: string;
+  name: string;
+  format: 'svg' | 'png' | 'webp' | 'pdf';
+  scales: number[]; // e.g. [1, 2, 3]
+}
+
+export interface ScriptMacroDef {
+  id: string;
+  name: string;
+  code: string;
+  updatedAt: string;
+}
 
 export type BlendModeType = 'normal' | 'multiply' | 'screen' | 'overlay' | 'darken' | 'lighten';
 
@@ -474,13 +564,17 @@ export interface VectorObject {
   threadedPrevId?: string;
   textStyleId?: string;
   textWrap?: { enabled: boolean; offset: number };
+  textInset?: number;
+  textVerticalAlign?: 'top' | 'middle' | 'bottom';
+  fontVariationAxes?: { wght?: number; wdth?: number; slnt?: number; opsz?: number };
+  openTypeFeatures?: { smallCaps?: boolean; oldstyleNums?: boolean; ligatures?: boolean; stylisticSet?: number };
 
   // Image / Linked Asset
   src?: string;
   mimeType?: string;
   linkInfo?: LinkAssetInfo;
 
-  // Group / Clipping / Symbols / Blend / Live Boolean / Live Paint / Print
+  // Group / Clipping / Symbols / Blend / Live Boolean / Live Paint / Repeat / Intertwine / Masking / Print
   childrenIds?: string[];
   isClippingMask?: boolean;
   compoundOp?: 'unite' | 'subtract' | 'intersect' | 'exclude';
@@ -490,7 +584,27 @@ export interface VectorObject {
     steps: number;
     sourceAId?: string;
     sourceBId?: string;
+    spinePathId?: string;
+    alignToPath?: boolean;
+    reverseOrder?: boolean;
   };
+  repeatMode?: 'none' | 'radial' | 'mirror' | 'grid';
+  repeatCount?: number;
+  repeatRadius?: number;
+  repeatAngleOffset?: number;
+  repeatMirrorAngle?: number;
+  repeatMirrorGap?: number;
+  repeatGridRows?: number;
+  repeatGridCols?: number;
+  repeatGridGapX?: number;
+  repeatGridGapY?: number;
+  intertwineCrossings?: IntertwineCrossing[];
+  opacityMask?: OpacityMaskConfig;
+  knockoutGroup?: boolean;
+  isolateBlending?: boolean;
+  envelopeDistort?: EnvelopeDistortConfig;
+  graphData?: GraphChartData;
+  dimensionData?: DimensionAnnotationData;
   overprintFill?: boolean;
   overprintStroke?: boolean;
 }
@@ -565,6 +679,8 @@ export interface VectorDocument {
   gridSize: number;
   gridSubdivisions: number;
   symbols?: Record<string, SymbolDef>;
+  exportAssets?: AssetExportItem[];
+  scripts?: ScriptMacroDef[];
 }
 
 export type SnapPointType =

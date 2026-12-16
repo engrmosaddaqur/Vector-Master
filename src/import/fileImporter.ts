@@ -868,6 +868,39 @@ function parsePdfRgbArgs(args: unknown[]): string {
 }
 
 /**
+ * Detects lossless embedded Vector Master project payload inside exported .ai / PDF streams.
+ */
+export function extractEmbeddedVmpFromAiBuffer(arrayBuffer: ArrayBuffer): VectorDocument | null {
+  try {
+    const bytes = new Uint8Array(arrayBuffer);
+    const headLen = Math.min(bytes.length, 4_000_000);
+    let headStr = '';
+    for (let i = 0; i < headLen; i++) {
+      headStr += String.fromCharCode(bytes[i]);
+    }
+    const marker = '%VM_DOC_B64:';
+    const startIdx = headStr.indexOf(marker);
+    if (startIdx === -1) return null;
+    const after = headStr.slice(startIdx + marker.length);
+    const endIdx = after.search(/[\r\n]/);
+    const b64 = (endIdx === -1 ? after : after.slice(0, endIdx)).trim();
+    if (!b64) return null;
+    let decodedBytes: Uint8Array;
+    if (typeof atob === 'function') {
+      const bin = atob(b64);
+      decodedBytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) decodedBytes[i] = bin.charCodeAt(i);
+    } else {
+      decodedBytes = new Uint8Array(Buffer.from(b64, 'base64'));
+    }
+    const jsonStr = new TextDecoder().decode(decodedBytes);
+    return validateVmpProject(jsonStr);
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Extract real vector paths (lines, rectangles, cubic Beziers, fill & stroke)
  * from a PDF ArrayBuffer using pdfjs-dist operator lists.
  */

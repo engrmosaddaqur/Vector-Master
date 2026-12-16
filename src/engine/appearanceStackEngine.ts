@@ -1,4 +1,9 @@
 import { applyWarpEnvelopeToPath } from './advancedToolsEngine';
+import {
+  applyEnvelopeDistortToPath,
+  compute3DInflateLayers,
+  compute3DRevolveFacets,
+} from './universalStudioEngine';
 import { createDefaultFill, createDefaultStroke, createVectorObject } from './documentFactory';
 import {
   applyPuckerBloatToPath,
@@ -109,6 +114,9 @@ export function compute3DExtrudeFacets(
  */
 export function evaluateObjectAppearanceStack(obj: VectorObject): EvaluatedAppearanceResult {
   let currentPath = shapeToPathData(obj);
+  if (obj.envelopeDistort?.enabled) {
+    currentPath = applyEnvelopeDistortToPath(currentPath, obj.envelopeDistort);
+  }
   const transformCopies: EvaluatedAppearanceResult['transformCopies'] = [];
   let extrudeFacets: ExtrudedFacet[] = [];
   let extrudeFrontOffset: Point2D = { x: 0, y: 0 };
@@ -116,6 +124,7 @@ export function evaluateObjectAppearanceStack(obj: VectorObject): EvaluatedAppea
   const stack = obj.liveEffects ?? [];
   for (const eff of stack) {
     if (!eff.enabled) continue;
+    const baseShadeColor = obj.fill.type === 'none' ? obj.stroke.color || '#38BDF8' : obj.fill.color;
     if (eff.type === 'transform') {
       const copies = Math.max(1, Math.min(24, Math.round(eff.copies ?? 1)));
       for (let c = 1; c <= copies; c++) {
@@ -131,14 +140,34 @@ export function evaluateObjectAppearanceStack(obj: VectorObject): EvaluatedAppea
     } else if (eff.type === '3d-extrude') {
       const res = compute3DExtrudeFacets(
         currentPath,
-        obj.fill.type === 'none' ? obj.stroke.color || '#38BDF8' : obj.fill.color,
+        baseShadeColor,
         eff.depth,
         eff.angleDeg,
         eff.pitchDeg,
         eff.shadeIntensity
       );
-      extrudeFacets = res.facets;
+      extrudeFacets = [...extrudeFacets, ...res.facets];
       extrudeFrontOffset = res.frontOffset;
+    } else if (eff.type === '3d-revolve') {
+      const facets = compute3DRevolveFacets(
+        currentPath,
+        baseShadeColor,
+        eff.angleDeg,
+        eff.axisOffset,
+        eff.segments,
+        eff.shadeIntensity
+      );
+      extrudeFacets = [...extrudeFacets, ...facets];
+    } else if (eff.type === '3d-inflate') {
+      const facets = compute3DInflateLayers(
+        currentPath,
+        baseShadeColor,
+        eff.depth,
+        eff.volume,
+        eff.angleDeg,
+        eff.shadeIntensity
+      );
+      extrudeFacets = [...extrudeFacets, ...facets];
     } else {
       currentPath = applySingleLiveEffectToPath(currentPath, eff);
     }
