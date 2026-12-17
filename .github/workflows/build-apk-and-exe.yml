@@ -70,7 +70,7 @@ jobs:
     env:
       CI: 'true'
       CAPACITOR_TELEMETRY: 'false'
-      GRADLE_OPTS: '-Dorg.gradle.jvmargs=-Xmx3072m -XX:+HeapDumpOnOutOfMemoryError'
+      GRADLE_OPTS: '-Dorg.gradle.jvmargs=-Xmx3072m -XX:MaxMetaspaceSize=768m -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8'
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -86,30 +86,53 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          packages: |
-            platform-tools
-            build-tools;35.0.0
-            platforms;android-35
-
-      - name: Ensure Android SDK Licenses Accepted
+      - name: Configure Android SDK 35 & Licenses
         shell: bash
         run: |
-          if [ -x "${ANDROID_HOME:-}/cmdline-tools/latest/bin/sdkmanager" ]; then
-            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          set -euo pipefail
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$SDK_DIR" ]; then
+            SDK_DIR="$HOME/android-sdk"
+            mkdir -p "$SDK_DIR"
+          fi
+          if [ ! -w "$SDK_DIR" ]; then
+            sudo chown -R "$(id -u):$(id -g)" "$SDK_DIR" || true
+          fi
+          mkdir -p "$SDK_DIR/licenses"
+          printf "\n24333f8a63b6825ea9c5514f83c2829b004d1fee\n8933bad161af4178b1185d1a37fbf41ea5269c55\nd56f5187479451eabf01fb78af6dfcb131a6481e\n" > "$SDK_DIR/licenses/android-sdk-license"
+          printf "\n84831b9409646a918e30573bab4c9c91346d8abd\n" > "$SDK_DIR/licenses/android-sdk-preview-license"
+          printf "\n8403addf88ab4874007e1c1e80a0025de2550a37\n" > "$SDK_DIR/licenses/android-sdk-arm-dbt-license"
+          printf "\n33b6a2b64607f11b759f320ef9dff4ae5c47d97a\n" > "$SDK_DIR/licenses/google-gdk-license"
+
+          SDKMANAGER="$(find "$SDK_DIR" -path "*cmdline-tools*" -name sdkmanager \( -type f -o -type l \) 2>/dev/null | head -n 1 || true)"
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER="$(command -v sdkmanager 2>/dev/null || true)"
+          fi
+          if [ -n "$SDKMANAGER" ] && ! "$SDKMANAGER" --version >/dev/null 2>&1; then
+            SDKMANAGER=""
+          fi
+          if [ -z "$SDKMANAGER" ]; then
+            curl -fsSL -o /tmp/cmdline-tools.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+            mkdir -p "$SDK_DIR/cmdline-tools"
+            rm -rf "$SDK_DIR/cmdline-tools/latest" "$SDK_DIR/cmdline-tools/cmdline-tools"
+            unzip -qo /tmp/cmdline-tools.zip -d "$SDK_DIR/cmdline-tools"
+            mv "$SDK_DIR/cmdline-tools/cmdline-tools" "$SDK_DIR/cmdline-tools/latest"
+            SDKMANAGER="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
           fi
 
-      - name: Cache Gradle Packages
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: gradle-android-${{ runner.os }}-${{ hashFiles('package.json', 'capacitor.config.json') }}
-          restore-keys: |
-            gradle-android-${{ runner.os }}-
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "$SDK_DIR/platform-tools" >> "$GITHUB_PATH"
+          export ANDROID_HOME="$SDK_DIR"
+          export ANDROID_SDK_ROOT="$SDK_DIR"
+
+          (yes || true) | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses >/dev/null 2>&1 || true
+          if [ ! -d "$SDK_DIR/platforms/android-35" ] || [ ! -d "$SDK_DIR/build-tools/35.0.0" ] || [ ! -d "$SDK_DIR/platform-tools" ]; then
+            (yes || true) | "$SDKMANAGER" --sdk_root="$SDK_DIR" --install "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+          fi
+
+      - name: Setup Gradle Cache
+        uses: gradle/actions/setup-gradle@v4
 
       - name: Install Dependencies & Capacitor Android
         run: |
@@ -121,14 +144,17 @@ jobs:
         run: |
           node scripts/generate-assets.mjs
           npm run build
+          test -s dist/index.html
 
       - name: Sync & Configure Capacitor Android Project
         run: |
           if [ ! -d "android" ]; then npx cap add android; fi
+          printf 'sdk.dir=%s\n' "${ANDROID_HOME:-$ANDROID_SDK_ROOT}" > android/local.properties
           npx cap sync android
           node scripts/configure-android.mjs
+          test -s android/app/src/main/assets/public/index.html
 
-      - name: Build Android APK
+      - name: Build & Sign Android APK
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -138,28 +164,60 @@ jobs:
           set -euo pipefail
           cd android
           chmod +x gradlew
-          CLEAN_B64="$(printf '%s' "${KEYSTORE_BASE64:-}" | tr -d '[:space:]')"
-          CLEAN_ALIAS="$(printf '%s' "${KEY_ALIAS:-}" | tr -d '[:space:]')"
-          if [ -n "$CLEAN_B64" ] && [ -n "$CLEAN_ALIAS" ]; then
-            echo "Building signed release APK..."
-            printf '%s' "$CLEAN_B64" | base64 --decode > app/release.keystore
-            ./gradlew assembleRelease --no-daemon --stacktrace \
-              -Pandroid.injected.signing.store.file="$(pwd)/app/release.keystore" \
-              -Pandroid.injected.signing.store.password="${KEYSTORE_PASSWORD:-}" \
-              -Pandroid.injected.signing.key.alias="$CLEAN_ALIAS" \
-              -Pandroid.injected.signing.key.password="${KEY_PASSWORD:-}"
-            rm -f app/release.keystore
-            APK_PATH="$(find app/build/outputs/apk/release -name '*.apk' -type f | head -n 1)"
-          else
-            echo "Building debug APK (no release keystore secrets configured)..."
-            ./gradlew assembleDebug --no-daemon --stacktrace
-            APK_PATH="$(find app/build/outputs/apk/debug -name '*.apk' -type f | head -n 1)"
+          ./gradlew assembleRelease --no-daemon --stacktrace --max-workers=2
+
+          APK_SRC="$(find app/build/outputs/apk/release -name '*.apk' -type f | head -n 1 || true)"
+          if [ -z "$APK_SRC" ] || [ ! -f "$APK_SRC" ]; then
+            echo "Release APK not found, falling back to assembleDebug..."
+            ./gradlew assembleDebug --no-daemon --stacktrace --max-workers=2
+            APK_SRC="$(find app/build/outputs/apk/debug -name '*.apk' -type f | head -n 1 || true)"
           fi
-          if [ -z "${APK_PATH:-}" ] || [ ! -f "$APK_PATH" ]; then
+          if [ -z "$APK_SRC" ] || [ ! -f "$APK_SRC" ]; then
             echo "ERROR: APK output file was not produced!"
             exit 1
           fi
-          cp "$APK_PATH" ../VECTOR-MASTER.apk
+
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          ZIPALIGN_BIN="$(find "$SDK_DIR/build-tools" -name zipalign \( -type f -o -type l \) 2>/dev/null | grep -v -- "-rc" | sort -V | tail -n 1 || true)"
+          APKSIGNER_BIN="$(find "$SDK_DIR/build-tools" -name apksigner \( -type f -o -type l \) 2>/dev/null | grep -v -- "-rc" | sort -V | tail -n 1 || true)"
+
+          ALIGNED_APK="app-aligned.apk"
+          if [ -n "$ZIPALIGN_BIN" ]; then
+            "$ZIPALIGN_BIN" -p -f 4 "$APK_SRC" "$ALIGNED_APK"
+          else
+            cp "$APK_SRC" "$ALIGNED_APK"
+          fi
+
+          CLEAN_B64="$(printf '%s' "${KEYSTORE_BASE64:-}" | tr -d '[:space:]')"
+          CLEAN_ALIAS="$(printf '%s' "${KEY_ALIAS:-}" | tr -d '[:space:]')"
+          rm -f release.keystore release-adhoc.keystore ../VECTOR-MASTER.apk
+
+          if [ -n "$CLEAN_B64" ] && [ -n "$CLEAN_ALIAS" ]; then
+            echo "Signing APK with configured release keystore..."
+            printf '%s' "$CLEAN_B64" | base64 --decode > release.keystore
+            if [ -n "$APKSIGNER_BIN" ]; then
+              "$APKSIGNER_BIN" sign --ks release.keystore --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEY_PASSWORD --ks-key-alias "$CLEAN_ALIAS" --out ../VECTOR-MASTER.apk "$ALIGNED_APK"
+            else
+              jarsigner -keystore release.keystore -storepass "${KEYSTORE_PASSWORD:-}" -keypass "${KEY_PASSWORD:-}" "$ALIGNED_APK" "$CLEAN_ALIAS"
+              cp "$ALIGNED_APK" ../VECTOR-MASTER.apk
+            fi
+            rm -f release.keystore
+          else
+            echo "Signing release APK with CI ad-hoc keystore for direct device installation..."
+            keytool -genkeypair -v -keystore release-adhoc.keystore -alias vectormaster \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass android -keypass android \
+              -dname "CN=VECTOR MASTER, OU=Design Studio, O=Mosaddaq, L=Dhaka, S=Dhaka, C=BD"
+            if [ -n "$APKSIGNER_BIN" ]; then
+              "$APKSIGNER_BIN" sign --ks release-adhoc.keystore --ks-pass pass:android --key-pass pass:android --ks-key-alias vectormaster --out ../VECTOR-MASTER.apk "$ALIGNED_APK"
+            else
+              jarsigner -keystore release-adhoc.keystore -storepass android -keypass android "$ALIGNED_APK" vectormaster
+              cp "$ALIGNED_APK" ../VECTOR-MASTER.apk
+            fi
+            rm -f release-adhoc.keystore
+          fi
+
+          rm -f "$ALIGNED_APK"
           ls -lh ../VECTOR-MASTER.apk
           APK_BYTES="$(node -e "console.log(require('fs').statSync('../VECTOR-MASTER.apk').size)")"
           test "$APK_BYTES" -gt 100000
@@ -213,7 +271,7 @@ jobs:
           }
           $cacheDir = Join-Path $env:LOCALAPPDATA "electron-builder\Cache\winCodeSign"
           $targetDir = Join-Path $cacheDir "winCodeSign-2.6.0"
-          if (!(Test-Path $targetDir)) {
+          if (!(Test-Path (Join-Path $targetDir "rcedit-x64.exe"))) {
             New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
             $url = "https://github.com/electron-userland/electron-builder-binaries/releases/download/winCodeSign-2.6.0/winCodeSign-2.6.0.7z"
             $archive = Join-Path $env:TEMP "winCodeSign-2.6.0.7z"
@@ -238,11 +296,14 @@ jobs:
         run: |
           node scripts/generate-assets.mjs
           npm run build
+          test -s dist/index.html
+          test -s desktop/icon.ico
 
       - name: Package Windows EXE (NSIS Setup + Portable)
         shell: bash
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+          ELECTRON_BUILDER_ALLOW_UNRESOLVED_DEPENDENCIES: 'true'
         run: |
           set -euo pipefail
           unset CSC_LINK WIN_CSC_LINK || true
@@ -254,7 +315,7 @@ jobs:
           cp -r desktop .win-stage/desktop
           cp electron-builder.yml .win-stage/electron-builder.yml
           node -e "const fs=require('fs'); const p=JSON.parse(fs.readFileSync('package.json','utf8')); const clean={name:p.name,version:p.version,description:p.description,author:p.author,private:true,type:p.type,main:p.main,dependencies:{}}; fs.writeFileSync('.win-stage/package.json', JSON.stringify(clean,null,2));"
-          npx electron-builder --win nsis portable --x64 --projectDir .win-stage --config .win-stage/electron-builder.yml -c.electronVersion="$ELECTRON_VER"
+          npx --no-install electron-builder --win nsis portable --x64 --projectDir .win-stage --config electron-builder.yml -c.electronVersion="$ELECTRON_VER" --publish never
           cp .win-stage/release-builds/VECTOR-MASTER-Setup.exe release-builds/VECTOR-MASTER-Setup.exe
           cp .win-stage/release-builds/VECTOR-MASTER-Portable.exe release-builds/VECTOR-MASTER-Portable.exe
           ls -lh release-builds/

@@ -1018,11 +1018,14 @@ test('Interactive Guide Lines, Resize Smart Guides & Ruler Units (px/mm/in) + CI
   assert.ok(wfText.includes('VECTOR-MASTER-Setup.exe'));
   assert.ok(wfText.includes('VECTOR-MASTER-Portable.exe'));
   assert.ok(wfText.includes('softprops/action-gh-release@v3'), 'Must use non-deprecated action-gh-release@v3');
-  assert.ok(wfText.includes('packages: |\n'), 'Android SDK packages must use multiline YAML block');
+  assert.ok(wfText.includes('platforms;android-35') && wfText.includes('build-tools;35.0.0'), 'Android SDK 35 and build-tools 35 must be configured');
   assert.ok(wfText.includes('--win nsis portable --x64'), 'Windows build must explicitly build NSIS and Portable x64');
-  assert.ok(wfText.includes('--projectDir .win-stage'), 'Windows build must stage clean package dir to bypass bun.lock collector failure');
+  assert.ok(
+    wfText.includes('--projectDir .win-stage --config electron-builder.yml'),
+    'Windows build must pass --config relative to --projectDir .win-stage'
+  );
   assert.ok(wfText.includes('"-xr!darwin*"'), 'Windows winCodeSign extraction must exclude darwin symlinks');
-  assert.ok(wfText.includes('sdkmanager" --licenses'), 'Android build must accept SDK licenses cleanly');
+  assert.ok(wfText.includes('"$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses'), 'Android build must accept SDK licenses cleanly');
   assert.ok(wfText.includes('publish-downloadable-release') && wfText.includes('SHA256SUMS.txt'), 'Workflow must publish downloadable APK/EXE release assets with SHA-256 checksums');
 
   const genAssetsText = fs.readFileSync(path.resolve(process.cwd(), 'scripts/generate-assets.mjs'), 'utf8');
