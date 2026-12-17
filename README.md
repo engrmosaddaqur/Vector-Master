@@ -10,7 +10,7 @@ VECTOR MASTER is a cross-platform professional vector graphics and illustration 
 ## Key Features
 
 - **Professional Workspace & Adaptive Touch UI**:
-  - Desktop workspace with Title Bar, full functional Menu Bar (File, Edit, Object, Type, Select, Effect, View, Window, Help), Contextual Options Bar, 45-tool Left Toolbar with flyout menus, Rulers, Guides, Smart Guides, Grid, and Dockable/Resizable Right Panels.
+  - Desktop workspace with Title Bar, full functional Menu Bar (File, Edit, Object, Type, Select, Effect, View, Window, Help), Contextual Options Bar, 58-tool Left Toolbar with flyout menus, Rulers, Guides, Smart Guides, Grid, and Dockable/Resizable Right Panels.
   - Adaptive Android Phone & Tablet interface with pinch-to-zoom, two-finger canvas pan, touch drag, long-press context menu, and thumb-zone bottom sheets.
   - Three Workspace Modes: **Beginner**, **Standard**, and **Professional**, plus **Dark** and **Light** themes.
 - **Core Vector & Pathfinder Engine**:

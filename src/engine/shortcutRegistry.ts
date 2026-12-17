@@ -48,6 +48,8 @@ export const SHORTCUT_DEFINITIONS: ShortcutBindingDef[] = [
   { id: 'tool:perspective-grid', label: 'Perspective Grid Tool', defaultKey: 'Shift+I', toolId: 'perspective-grid' },
   { id: 'tool:vector-grid', label: 'Vector Grid Generator', defaultKey: 'Shift+G', toolId: 'vector-grid' },
   { id: 'tool:artboard', label: 'Artboard Tool', defaultKey: 'Shift+O', toolId: 'artboard' },
+  { id: 'tool:liquify', label: 'Liquify Brush Tool', defaultKey: 'Shift+F', toolId: 'liquify' },
+  { id: 'tool:dimension', label: 'Dimension Annotation Tool', defaultKey: 'Alt+M', toolId: 'dimension' },
   { id: 'tool:hand', label: 'Hand Pan Tool', defaultKey: 'H', toolId: 'hand' },
   { id: 'tool:zoom', label: 'Zoom Tool', defaultKey: 'Z', toolId: 'zoom' },
   { id: 'action:swap-target', label: 'Switch Fill/Stroke Target', defaultKey: 'X', actionId: 'swap-target' },
@@ -62,22 +64,23 @@ export function normalizeShortcutString(raw: string): string {
     .split('+')
     .map((p) => p.trim())
     .filter(Boolean);
+  let hasAlt = false;
   let hasShift = false;
   let main = '';
   for (const part of parts) {
     const low = part.toLowerCase();
-    if (low === 'shift') hasShift = true;
+    if (low === 'alt') hasAlt = true;
+    else if (low === 'shift') hasShift = true;
     else main = part.length === 1 ? part.toUpperCase() : part;
   }
   if (!main) return '';
   if (main === '`') main = '~';
-  return hasShift ? `Shift+${main}` : main;
+  return `${hasAlt ? 'Alt+' : ''}${hasShift ? 'Shift+' : ''}${main}`;
 }
 
-export function eventToShortcutString(key: string, shiftKey: boolean): string {
+export function eventToShortcutString(key: string, shiftKey: boolean, altKey = false): string {
   const clean = key === '`' ? '~' : key.length === 1 ? key.toUpperCase() : key;
-  if (shiftKey) return `Shift+${clean}`;
-  return clean;
+  return `${altKey ? 'Alt+' : ''}${shiftKey ? 'Shift+' : ''}${clean}`;
 }
 
 export function getShortcutKeyForBinding(
@@ -92,9 +95,10 @@ export function getShortcutKeyForBinding(
 export function resolveShortcutMatch(
   key: string,
   shiftKey: boolean,
-  customShortcuts?: Record<string, string>
+  customShortcuts?: Record<string, string>,
+  altKey = false
 ): ShortcutBindingDef | null {
-  const pressed = normalizeShortcutString(eventToShortcutString(key, shiftKey));
+  const pressed = normalizeShortcutString(eventToShortcutString(key, shiftKey, altKey));
   if (!pressed) return null;
 
   // Check alias Shift+P for perspective-grid if unmapped

@@ -6,3 +6,9 @@ coverage/
 *.log
 .env*
 !.env.example
+android/
+release-builds/
+dist-downloads/
+.win-stage/
+*.apk
+*.exe

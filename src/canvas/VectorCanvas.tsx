@@ -463,7 +463,7 @@ const MemoVectorObject: React.FC<MemoVectorObjectProps> = React.memo(
                     key={`rep_${obj.id}_${inst.index}`}
                     transform={`translate(${inst.translateX}, ${inst.translateY}) translate(${inst.pivotX}, ${inst.pivotY}) rotate(${inst.rotateDeg}) scale(${inst.scaleX}, ${inst.scaleY}) translate(${-inst.pivotX}, ${-inst.pivotY})`}
                   >
-                    {obj.childrenIds
+                    {(obj.childrenIds ?? [])
                       .map((cid) => objectsMap[cid])
                       .filter(Boolean)
                       .map((child) => (
@@ -4342,8 +4342,6 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
             values: parsed.values,
             multiSeries: parsed.multiSeries,
             seriesNames: parsed.seriesNames,
-            showLegend: parsed.seriesNames.length > 1 || toolOptions.graphType === 'pie' || toolOptions.graphType === 'donut',
-            showGrid: true,
           },
           layer.id,
           { x: Math.round(x), y: Math.round(y), width: Math.max(140, Math.round(w)), height: Math.max(110, Math.round(h)) },
@@ -5304,13 +5302,13 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                 if (!obj.opacityMask?.enabled) return null;
                 if (visibleCulledSet && !obj.parentId && !visibleCulledSet.has(obj.id)) return null;
                 const om = obj.opacityMask;
-                const rad = ((om.maskAngleDeg ?? 0) * Math.PI) / 180;
+                const rad = ((om.gradientAngle ?? 0) * Math.PI) / 180;
                 const x1 = 50 - Math.cos(rad) * 50;
                 const y1 = 50 - Math.sin(rad) * 50;
                 const x2 = 50 + Math.cos(rad) * 50;
                 const y2 = 50 + Math.sin(rad) * 50;
-                const s0 = om.maskInverted ? om.maskEndOpacity : om.maskStartOpacity;
-                const s1 = om.maskInverted ? om.maskStartOpacity : om.maskEndOpacity;
+                const s0 = om.invert ? om.endOpacity : om.startOpacity;
+                const s1 = om.invert ? om.startOpacity : om.endOpacity;
                 return (
                   <mask
                     key={`opmask_${obj.id}`}

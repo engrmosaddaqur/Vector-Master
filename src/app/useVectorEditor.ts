@@ -2136,7 +2136,7 @@ export function useVectorEditor() {
     }
     const { sourceAId, sourceBId } = blendStep.blendGroup;
     const steps = blendStep.blendGroup.steps;
-    if (!curDoc.objects[sourceAId] || !curDoc.objects[sourceBId]) {
+    if (!sourceAId || !sourceBId || !curDoc.objects[sourceAId] || !curDoc.objects[sourceBId]) {
       setStatusMessage('Blend source endpoints not found.');
       return;
     }
@@ -2146,7 +2146,7 @@ export function useVectorEditor() {
 
   const reverseBlendOrder = useCallback(() => {
     const blendStep = selectedObjects.find((o) => Boolean(o.blendGroup));
-    if (!blendStep?.blendGroup) {
+    if (!blendStep?.blendGroup?.sourceAId || !blendStep?.blendGroup?.sourceBId) {
       setStatusMessage('Select a blended object step to reverse blend direction.');
       return;
     }

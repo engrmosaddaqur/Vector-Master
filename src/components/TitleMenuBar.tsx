@@ -58,6 +58,7 @@ import {
   BlendModeType,
   CustomWorkspacePreset,
   GraphChartType,
+  LiquifyMode,
   PanelId,
   PerspectiveMode,
   PerspectivePlane,
@@ -299,6 +300,41 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
         label: 'Release Compound / Clipping Mask',
         disabled: !selectedObjects.some((o) => Boolean((o.isCompoundPath && o.compoundPaths && o.compoundPaths.length > 1) || (o.type === 'group' && o.isClippingMask))),
         action: () => onAction('obj:release-compound'),
+        divider: true,
+      },
+      { label: 'Repeat: Radial', disabled: !hasSelection, action: () => onAction('obj:repeat-radial') },
+      { label: 'Repeat: Mirror', disabled: !hasSelection, action: () => onAction('obj:repeat-mirror') },
+      { label: 'Repeat: Grid', disabled: !hasSelection, action: () => onAction('obj:repeat-grid') },
+      {
+        label: 'Expand Live Repeat',
+        disabled: !(firstSel?.type === 'group' && firstSel.repeatMode && firstSel.repeatMode !== 'none'),
+        action: () => onAction('obj:repeat-expand'),
+      },
+      {
+        label: 'Intertwine Overlapping Paths',
+        disabled: !multiSelection && firstSel?.type !== 'group',
+        action: () => onAction('obj:intertwine'),
+        divider: true,
+      },
+      { label: 'Blend: Replace Spine', disabled: !multiSelection, action: () => onAction('obj:blend-replace-spine') },
+      {
+        label: 'Blend: Reverse Front-to-Back',
+        disabled: !selectedObjects.some((o) => Boolean(o.blendGroup)),
+        action: () => onAction('obj:blend-reverse'),
+      },
+      { label: 'Envelope Distort: Arc', disabled: !hasSelection, action: () => onAction('obj:envelope-arc') },
+      { label: 'Envelope Distort: Flag', disabled: !hasSelection, action: () => onAction('obj:envelope-flag'), divider: true },
+      {
+        label: 'Knockout Group',
+        disabled: !hasSelection,
+        checked: Boolean(firstSel?.knockoutGroup),
+        action: () => onAction('obj:knockout-group'),
+      },
+      {
+        label: 'Isolate Blending',
+        disabled: !hasSelection,
+        checked: Boolean(firstSel?.isolateBlending),
+        action: () => onAction('obj:isolate-blending'),
         divider: true,
       },
       { label: 'Pathfinder: Unite', disabled: !multiSelection, action: () => onAction('pathfinder:unite') },
@@ -1717,8 +1753,12 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
                   className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-[11px]"
                 >
                   <option value="bar">Bar Chart</option>
+                  <option value="stacked-bar">Stacked Bar</option>
                   <option value="line">Line Chart</option>
+                  <option value="area">Area Chart</option>
                   <option value="donut">Donut Chart</option>
+                  <option value="pie">Pie Chart</option>
+                  <option value="scatter">Scatter Plot</option>
                 </select>
                 <span className="text-[11px] text-[var(--vm-text-muted)]">Data:</span>
                 <input
@@ -1726,8 +1766,60 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
                   value={toolOptions.graphValues}
                   onChange={(e) => setToolOptions((p) => ({ ...p, graphValues: e.target.value }))}
                   placeholder="42, 72, 56, 94"
-                  className="w-32 px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-[11px]"
+                  className="w-36 px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-[11px]"
                 />
+              </div>
+            )}
+
+            {activeTool === 'liquify' && (
+              <div className="flex items-center gap-1.5 border-l border-[var(--vm-border)] pl-2">
+                <span className="text-[11px] text-sky-300 whitespace-nowrap">Liquify:</span>
+                <select
+                  aria-label="Liquify Brush Mode"
+                  value={toolOptions.liquifyMode}
+                  onChange={(e) => setToolOptions((p) => ({ ...p, liquifyMode: e.target.value as LiquifyMode }))}
+                  className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-[11px]"
+                >
+                  <option value="twirl">Twirl</option>
+                  <option value="pucker">Pucker</option>
+                  <option value="bloat">Bloat</option>
+                  <option value="scallop">Scallop</option>
+                  <option value="crystallize">Crystallize</option>
+                  <option value="wrinkle">Wrinkle</option>
+                </select>
+                <span className="text-[11px] text-[var(--vm-text-muted)]">Radius</span>
+                <input
+                  type="number"
+                  min={16}
+                  max={180}
+                  value={toolOptions.liquifyRadius}
+                  onChange={(e) =>
+                    setToolOptions((p) => ({ ...p, liquifyRadius: Math.max(16, Math.min(180, Number(e.target.value) || 64)) }))
+                  }
+                  className="w-12 px-1 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-center"
+                />
+                <span className="text-[11px] text-[var(--vm-text-muted)]">Power</span>
+                <input
+                  type="number"
+                  min={0.1}
+                  max={1}
+                  step={0.1}
+                  value={toolOptions.liquifyStrength}
+                  onChange={(e) =>
+                    setToolOptions((p) => ({
+                      ...p,
+                      liquifyStrength: Math.max(0.1, Math.min(1, Number(e.target.value) || 0.45)),
+                    }))
+                  }
+                  className="w-12 px-1 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-center"
+                />
+              </div>
+            )}
+
+            {activeTool === 'dimension' && (
+              <div className="flex items-center gap-1.5 border-l border-[var(--vm-border)] pl-2 text-[10px] text-[var(--vm-text-secondary)]">
+                <span className="text-sky-300 font-medium whitespace-nowrap">Dimension ({doc.units}):</span>
+                <span className="whitespace-nowrap">Drag between points or objects to measure with live callout</span>
               </div>
             )}
 

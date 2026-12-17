@@ -649,9 +649,9 @@ export default function App() {
         return;
       }
 
-      // Customizable Color & Tool shortcuts (single-letter or Shift+Key)
-      if (!mod && !e.altKey) {
-        const match = resolveShortcutMatch(e.key, e.shiftKey, editor.preferences.customShortcuts);
+      // Customizable Color & Tool shortcuts (single-letter, Shift+Key, or Alt+Key)
+      if (!mod) {
+        const match = resolveShortcutMatch(e.key, e.shiftKey, editor.preferences.customShortcuts, e.altKey);
         if (match) {
           if (match.actionId === 'swap-target') {
             e.preventDefault();
@@ -1415,13 +1415,13 @@ export default function App() {
           break;
         case 'obj:envelope-arc':
           editor.updateSelectedObjects(
-            { envelopeDistort: { enabled: true, preset: 'arc', bend: 0.35, horizontalDistort: 0, verticalDistort: 0 } },
+            { envelopeDistort: { enabled: true, mode: 'warp', preset: 'arc', bend: 0.35, horizontalDistort: 0, verticalDistort: 0 } },
             'Envelope Distort: Arc'
           );
           break;
         case 'obj:envelope-flag':
           editor.updateSelectedObjects(
-            { envelopeDistort: { enabled: true, preset: 'flag', bend: 0.35, horizontalDistort: 0, verticalDistort: 0 } },
+            { envelopeDistort: { enabled: true, mode: 'warp', preset: 'flag', bend: 0.35, horizontalDistort: 0, verticalDistort: 0 } },
             'Envelope Distort: Flag'
           );
           break;

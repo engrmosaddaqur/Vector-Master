@@ -141,7 +141,7 @@ interface RightDockPanelsProps {
   onExpandRepeatGroup?: (groupId?: string) => void;
   onFlipIntertwineCrossing?: (groupId: string, crossingId: string) => void;
   onUpdateGraphObjectData?: (groupId: string, data: import('../engine/types').GraphChartData) => void;
-  onRunScript?: (code: string) => { logs: string[]; mutatedCount: number; error?: string };
+  onRunScript?: (code: string) => { logs: string[]; touchedCount: number; error?: string };
 }
 
 const PANEL_META: Record<PanelId, { label: string; icon: React.ReactNode }> = {

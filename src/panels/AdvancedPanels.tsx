@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Download, Layers, Link2, Play, Plus, Printer, Trash2 } from 'lucide-react';
+import { Check, Code, Copy, Download, Layers, Link2, Play, Plus, Printer, Sparkles, Trash2 } from 'lucide-react';
 import {
   analyzeDocumentInkSeparations,
   ICC_PROFILES,
@@ -17,12 +17,26 @@ import {
   offsetToPolar,
   polarToOffset,
 } from '../engine/effectsEngine';
-import { getRegisteredCustomFonts, registerCustomFontBuffer } from '../engine/fontOutlineEngine';
+import {
+  FontGlyphEntry,
+  FontVariableAxis,
+  getRegisteredCustomFonts,
+  inspectOpenTypeFontMetadata,
+  registerCustomFontBuffer,
+} from '../engine/fontOutlineEngine';
 import { nextId, normalizePathToOrigin, svgDToPathData } from '../engine/pathEngine';
 import { PathDistortEffectType, PathDistortOptions } from '../engine/pathEffectsEngine';
 import {
+  BUILTIN_SCRIPTS,
+  generateDeveloperHandoffCode,
+  parseDelimitedGraphData,
+} from '../engine/universalStudioEngine';
+import {
   Artboard,
+  AssetExportItem,
   DocumentCheckpoint,
+  GraphChartData,
+  GraphChartType,
   HistoryEntry,
   IccProfileId,
   LiveAppearanceEffect,
@@ -96,6 +110,16 @@ interface AdvancedPanelProps {
   onApplyGraphicStyle?: (styleId: string) => void;
   onSaveGraphicStyle?: (name?: string) => void;
   onLinkTextFrames?: () => void;
+  onExpandRepeatGroup?: (groupId?: string) => void;
+  onFlipIntertwineCrossing?: (groupId: string, crossingId: string) => void;
+  onUpdateBlendSteps?: (
+    sourceAId: string,
+    sourceBId: string,
+    steps: number,
+    overrides?: { spinePathId?: string | null; alignToPath?: boolean; reverseOrder?: boolean }
+  ) => void;
+  onUpdateGraphObjectData?: (groupId: string, data: GraphChartData) => void;
+  onRunScript?: (code: string) => { logs: string[]; touchedCount: number; error?: string };
   setSelectedIds?: (ids: string[]) => void;
   onStatus?: (msg: string) => void;
 }
@@ -331,6 +355,86 @@ const EffectAngleDistanceControl: React.FC<{
   </div>
 );
 
+const GraphDataInlineEditor: React.FC<{
+  groupId: string;
+  data: GraphChartData;
+  onUpdate: (groupId: string, nextData: GraphChartData) => void;
+}> = ({ groupId, data, onUpdate }) => {
+  const serializeData = (d: GraphChartData) => {
+    const series = d.multiSeries && d.multiSeries.length > 0 ? d.multiSeries : [d.values];
+    if (series.length <= 1 && (!d.labels || d.labels.every((l, i) => l === `Q${i + 1}`))) {
+      return d.values.join(', ');
+    }
+    const header = ['Label', ...(d.seriesNames ?? series.map((_, i) => `S${i + 1}`))].join(', ');
+    const rows = d.values.map((_, rowIdx) => {
+      const lbl = d.labels[rowIdx] ?? `Item ${rowIdx + 1}`;
+      const cols = series.map((s) => s[rowIdx] ?? 0);
+      return [lbl, ...cols].join(', ');
+    });
+    return [header, ...rows].join('\n');
+  };
+
+  const [rawText, setRawText] = useState(() => serializeData(data));
+  const [chartType, setChartType] = useState<GraphChartType>(data.chartType);
+
+  useEffect(() => {
+    setRawText(serializeData(data));
+    setChartType(data.chartType);
+  }, [groupId, data]);
+
+  return (
+    <div className="px-2.5 py-2 space-y-1.5 bg-[var(--vm-bg-app)]/35">
+      <div className="flex items-center justify-between gap-1">
+        <span className="text-[10px] font-semibold uppercase tracking-wide text-[var(--vm-text-muted)]">
+          Live Data Graph
+        </span>
+        <select
+          aria-label="Graph Chart Type"
+          value={chartType}
+          onChange={(e) => {
+            const nextType = e.target.value as GraphChartType;
+            setChartType(nextType);
+            onUpdate(groupId, { ...data, chartType: nextType });
+          }}
+          className="px-1.5 py-0.5 rounded-xs bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] text-[10px]"
+        >
+          <option value="bar">Bar</option>
+          <option value="stacked-bar">Stacked Bar</option>
+          <option value="line">Line</option>
+          <option value="area">Area</option>
+          <option value="donut">Donut</option>
+          <option value="pie">Pie</option>
+          <option value="scatter">Scatter</option>
+        </select>
+      </div>
+      <textarea
+        rows={3}
+        value={rawText}
+        onChange={(e) => setRawText(e.target.value)}
+        placeholder="42, 72, 56, 94 or CSV rows"
+        className="w-full px-2 py-1 rounded-xs bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] font-mono-tabular text-[10px]"
+      />
+      <button
+        type="button"
+        onClick={() => {
+          const parsed = parseDelimitedGraphData(rawText);
+          onUpdate(groupId, {
+            chartType,
+            title: data.title,
+            labels: parsed.labels,
+            values: parsed.values,
+            multiSeries: parsed.multiSeries,
+            seriesNames: parsed.seriesNames,
+          });
+        }}
+        className="w-full py-1 rounded-xs bg-sky-600 hover:bg-sky-500 text-white text-[10px] font-medium"
+      >
+        Apply Chart Data
+      </button>
+    </div>
+  );
+};
+
 export const AppearancePanel: React.FC<AdvancedPanelProps> = ({
   selectedObjects,
   onUpdateSelected,
@@ -343,6 +447,10 @@ export const AppearancePanel: React.FC<AdvancedPanelProps> = ({
   onApplyWarpPreset,
   onApplyPathDistortEffect,
   onExpandAppearance,
+  onExpandRepeatGroup,
+  onFlipIntertwineCrossing,
+  onUpdateBlendSteps,
+  onUpdateGraphObjectData,
 }) => {
   const [showFx, setShowFx] = useState(false);
   const [rememberedShadowAngle, setRememberedShadowAngle] = useState(63);
@@ -598,6 +706,12 @@ export const AppearancePanel: React.FC<AdvancedPanelProps> = ({
                       case '3d-extrude':
                         newEff = { id, enabled: true, type: '3d-extrude', depth: 28, bevel: 2, angleDeg: -45, pitchDeg: 35, shadeIntensity: 0.8 };
                         break;
+                      case '3d-revolve':
+                        newEff = { id, enabled: true, type: '3d-revolve', angleDeg: 360, axisOffset: 0, segments: 12, shadeIntensity: 0.75 };
+                        break;
+                      case '3d-inflate':
+                        newEff = { id, enabled: true, type: '3d-inflate', depth: 16, volume: 0.85, angleDeg: -45, shadeIntensity: 0.75, bothSides: false };
+                        break;
                     }
                     onUpdateSelected(
                       (o) => ({ liveEffects: [...(o.liveEffects ?? []), newEff] }),
@@ -615,6 +729,8 @@ export const AppearancePanel: React.FC<AdvancedPanelProps> = ({
                   <option value="warp">Warp Envelope</option>
                   <option value="transform">Transform Copies</option>
                   <option value="3d-extrude">3D Extrude &amp; Bevel</option>
+                  <option value="3d-revolve">3D Revolve Lathe</option>
+                  <option value="3d-inflate">3D Inflate Puff</option>
                 </select>
                 {onExpandAppearance && (obj.liveEffects?.length ?? 0) > 0 && (
                   <button
@@ -633,23 +749,27 @@ export const AppearancePanel: React.FC<AdvancedPanelProps> = ({
               const primaryLabel =
                 eff.type === 'offset-path'
                   ? 'offset'
-                  : eff.type === '3d-extrude'
+                  : eff.type === '3d-extrude' || eff.type === '3d-inflate'
                     ? 'depth'
-                    : eff.type === 'transform'
-                      ? 'copies'
-                      : eff.type === 'warp'
-                        ? 'bend'
-                        : 'amount';
+                    : eff.type === '3d-revolve'
+                      ? 'angle'
+                      : eff.type === 'transform'
+                        ? 'copies'
+                        : eff.type === 'warp'
+                          ? 'bend'
+                          : 'amount';
               const val =
                 eff.type === 'offset-path'
                   ? eff.offset
-                  : eff.type === '3d-extrude'
+                  : eff.type === '3d-extrude' || eff.type === '3d-inflate'
                     ? eff.depth
-                    : eff.type === 'transform'
-                      ? (eff.copies ?? 1)
-                      : eff.type === 'warp'
-                        ? eff.bend
-                        : eff.amount;
+                    : eff.type === '3d-revolve'
+                      ? eff.angleDeg
+                      : eff.type === 'transform'
+                        ? (eff.copies ?? 1)
+                        : eff.type === 'warp'
+                          ? eff.bend
+                          : eff.amount;
               return (
                 <div
                   key={eff.id}
@@ -687,7 +807,10 @@ export const AppearancePanel: React.FC<AdvancedPanelProps> = ({
                                 case 'offset-path':
                                   return { ...item, offset: nextVal };
                                 case '3d-extrude':
+                                case '3d-inflate':
                                   return { ...item, depth: nextVal };
+                                case '3d-revolve':
+                                  return { ...item, angleDeg: Math.max(30, Math.min(360, nextVal)) };
                                 case 'transform':
                                   return { ...item, copies: Math.max(1, Math.round(nextVal)) };
                                 case 'warp':
@@ -721,6 +844,488 @@ export const AppearancePanel: React.FC<AdvancedPanelProps> = ({
               );
             })}
           </div>
+        )}
+
+        {/* Opacity Mask & Knockout / Isolation Controls */}
+        {obj && (
+          <div className="px-2.5 py-2 space-y-1.5 bg-[var(--vm-bg-app)]/25">
+            <div className="flex items-center justify-between gap-2">
+              <label className="flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(obj.opacityMask?.enabled)}
+                  onChange={(e) =>
+                    onUpdateSelected(
+                      (o) => ({
+                        opacityMask: {
+                          mode: o.opacityMask?.mode ?? 'luminance',
+                          invert: o.opacityMask?.invert ?? false,
+                          clip: o.opacityMask?.clip ?? true,
+                          gradientAngle: o.opacityMask?.gradientAngle ?? 0,
+                          startOpacity: o.opacityMask?.startOpacity ?? 1,
+                          endOpacity: o.opacityMask?.endOpacity ?? 0,
+                          enabled: e.target.checked,
+                        },
+                      }),
+                      'Toggle Opacity Mask'
+                    )
+                  }
+                />
+                <span className="text-[10px] font-semibold uppercase tracking-wide text-[var(--vm-text-muted)]">
+                  Opacity Mask
+                </span>
+              </label>
+              <div className="flex items-center gap-2 text-[10px]">
+                <label className="flex items-center gap-1 cursor-pointer" title="Knockout Group">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(obj.knockoutGroup)}
+                    onChange={(e) => onUpdateSelected({ knockoutGroup: e.target.checked }, 'Knockout Group')}
+                  />
+                  <span>Knockout</span>
+                </label>
+                <label className="flex items-center gap-1 cursor-pointer" title="Isolate Blending">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(obj.isolateBlending)}
+                    onChange={(e) => onUpdateSelected({ isolateBlending: e.target.checked }, 'Isolate Blending')}
+                  />
+                  <span>Isolate</span>
+                </label>
+              </div>
+            </div>
+
+            {obj.opacityMask?.enabled && (
+              <div className="grid grid-cols-2 gap-1.5 pt-1 text-[10px]">
+                <select
+                  value={obj.opacityMask.mode}
+                  onChange={(e) =>
+                    onUpdateSelected(
+                      (o) => ({
+                        opacityMask: { ...o.opacityMask!, mode: e.target.value as 'luminance' | 'alpha' },
+                      }),
+                      'Opacity Mask Mode'
+                    )
+                  }
+                  className="px-1.5 py-0.5 rounded-xs bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)]"
+                >
+                  <option value="luminance">Luminance</option>
+                  <option value="alpha">Alpha</option>
+                </select>
+                <label className="flex items-center justify-between px-1.5 py-0.5 rounded-xs bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] cursor-pointer">
+                  <span>Invert Mask</span>
+                  <input
+                    type="checkbox"
+                    checked={obj.opacityMask.invert}
+                    onChange={(e) =>
+                      onUpdateSelected(
+                        (o) => ({ opacityMask: { ...o.opacityMask!, invert: e.target.checked } }),
+                        'Invert Opacity Mask'
+                      )
+                    }
+                  />
+                </label>
+                <label className="flex items-center justify-between gap-1">
+                  <span className="text-[var(--vm-text-muted)]">Angle</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={360}
+                    value={obj.opacityMask.gradientAngle}
+                    onChange={(e) =>
+                      onUpdateSelected(
+                        (o) => ({ opacityMask: { ...o.opacityMask!, gradientAngle: Number(e.target.value) || 0 } }),
+                        'Mask Angle'
+                      )
+                    }
+                    className="w-12 px-1 py-0.5 rounded-xs bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-right font-mono-tabular"
+                  />
+                </label>
+                <label className="flex items-center justify-between gap-1">
+                  <span className="text-[var(--vm-text-muted)]">Fade %</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    value={Math.round(obj.opacityMask.endOpacity * 100)}
+                    onChange={(e) =>
+                      onUpdateSelected(
+                        (o) => ({
+                          opacityMask: {
+                            ...o.opacityMask!,
+                            endOpacity: Math.max(0, Math.min(1, (Number(e.target.value) || 0) / 100)),
+                          },
+                        }),
+                        'Mask Fade'
+                      )
+                    }
+                    className="w-12 px-1 py-0.5 rounded-xs bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-right font-mono-tabular"
+                  />
+                </label>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Non-Destructive Envelope Distort */}
+        {obj && (
+          <div className="px-2.5 py-2 space-y-1.5 bg-[var(--vm-bg-app)]/25">
+            <div className="flex items-center justify-between gap-2">
+              <label className="flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(obj.envelopeDistort?.enabled)}
+                  onChange={(e) =>
+                    onUpdateSelected(
+                      (o) => ({
+                        envelopeDistort: {
+                          mode: o.envelopeDistort?.mode ?? 'warp',
+                          preset: o.envelopeDistort?.preset ?? 'arc',
+                          bend: o.envelopeDistort?.bend ?? 0.35,
+                          horizontalDistort: o.envelopeDistort?.horizontalDistort ?? 0,
+                          verticalDistort: o.envelopeDistort?.verticalDistort ?? 0,
+                          enabled: e.target.checked,
+                        },
+                      }),
+                      'Toggle Envelope Distort'
+                    )
+                  }
+                />
+                <span className="text-[10px] font-semibold uppercase tracking-wide text-[var(--vm-text-muted)]">
+                  Live Envelope
+                </span>
+              </label>
+              {obj.envelopeDistort?.enabled && (
+                <select
+                  value={obj.envelopeDistort.preset}
+                  onChange={(e) =>
+                    onUpdateSelected(
+                      (o) => ({
+                        envelopeDistort: { ...o.envelopeDistort!, preset: e.target.value as WarpPresetId },
+                      }),
+                      'Envelope Preset'
+                    )
+                  }
+                  className="px-1.5 py-0.5 rounded-xs bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] text-[10px] capitalize"
+                >
+                  {(['arc', 'arch', 'bulge', 'flag', 'wave', 'fisheye'] as WarpPresetId[]).map((pr) => (
+                    <option key={pr} value={pr}>{pr}</option>
+                  ))}
+                </select>
+              )}
+            </div>
+            {obj.envelopeDistort?.enabled && (
+              <div className="space-y-1 text-[10px]">
+                <label className="flex items-center justify-between gap-2">
+                  <span className="text-[var(--vm-text-muted)]">Bend</span>
+                  <input
+                    type="range"
+                    min={-1}
+                    max={1}
+                    step={0.05}
+                    value={obj.envelopeDistort.bend}
+                    onChange={(e) =>
+                      onUpdateSelected(
+                        (o) => ({ envelopeDistort: { ...o.envelopeDistort!, bend: Number(e.target.value) } }),
+                        'Envelope Bend'
+                      )
+                    }
+                    className="flex-1 accent-sky-500"
+                  />
+                  <span className="w-8 text-right font-mono-tabular">{Math.round(obj.envelopeDistort.bend * 100)}%</span>
+                </label>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <label className="flex items-center justify-between gap-1">
+                    <span className="text-[var(--vm-text-muted)]">H Dist</span>
+                    <input
+                      type="number"
+                      step={0.1}
+                      min={-0.8}
+                      max={0.8}
+                      value={obj.envelopeDistort.horizontalDistort ?? 0}
+                      onChange={(e) =>
+                        onUpdateSelected(
+                          (o) => ({
+                            envelopeDistort: { ...o.envelopeDistort!, horizontalDistort: Number(e.target.value) || 0 },
+                          }),
+                          'Envelope H Distort'
+                        )
+                      }
+                      className="w-12 px-1 py-0.5 rounded-xs bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-right font-mono-tabular"
+                    />
+                  </label>
+                  <label className="flex items-center justify-between gap-1">
+                    <span className="text-[var(--vm-text-muted)]">V Dist</span>
+                    <input
+                      type="number"
+                      step={0.1}
+                      min={-0.8}
+                      max={0.8}
+                      value={obj.envelopeDistort.verticalDistort ?? 0}
+                      onChange={(e) =>
+                        onUpdateSelected(
+                          (o) => ({
+                            envelopeDistort: { ...o.envelopeDistort!, verticalDistort: Number(e.target.value) || 0 },
+                          }),
+                          'Envelope V Distort'
+                        )
+                      }
+                      className="w-12 px-1 py-0.5 rounded-xs bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-right font-mono-tabular"
+                    />
+                  </label>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Live Parametric Repeat Controls */}
+        {obj && obj.type === 'group' && obj.repeatMode && obj.repeatMode !== 'none' && (
+          <div className="px-2.5 py-2 space-y-1.5 bg-[var(--vm-bg-app)]/35">
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[10px] font-semibold uppercase tracking-wide text-sky-300">
+                Live Repeat ({obj.repeatMode})
+              </span>
+              {onExpandRepeatGroup && (
+                <button
+                  type="button"
+                  onClick={() => onExpandRepeatGroup(obj.id)}
+                  className="px-1.5 py-0.5 rounded-xs bg-sky-600/20 border border-sky-500/40 text-sky-300 text-[10px]"
+                >
+                  Expand Repeat
+                </button>
+              )}
+            </div>
+            {obj.repeatMode === 'radial' && (
+              <div className="grid grid-cols-3 gap-1 text-[10px]">
+                <label className="space-y-0.5">
+                  <span className="text-[var(--vm-text-muted)]">Count</span>
+                  <input
+                    type="number"
+                    min={2}
+                    max={24}
+                    value={obj.repeatCount ?? 8}
+                    onChange={(e) =>
+                      onUpdateSelected({ repeatCount: Math.max(2, Math.min(24, Number(e.target.value) || 8)) }, 'Radial Repeat Count')
+                    }
+                    className="w-full px-1 py-0.5 rounded-xs bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular"
+                  />
+                </label>
+                <label className="space-y-0.5">
+                  <span className="text-[var(--vm-text-muted)]">Radius</span>
+                  <input
+                    type="number"
+                    min={10}
+                    max={400}
+                    value={obj.repeatRadius ?? 110}
+                    onChange={(e) =>
+                      onUpdateSelected({ repeatRadius: Math.max(10, Number(e.target.value) || 110) }, 'Radial Repeat Radius')
+                    }
+                    className="w-full px-1 py-0.5 rounded-xs bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular"
+                  />
+                </label>
+                <label className="space-y-0.5">
+                  <span className="text-[var(--vm-text-muted)]">Offset°</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={360}
+                    value={obj.repeatAngleOffset ?? 0}
+                    onChange={(e) =>
+                      onUpdateSelected({ repeatAngleOffset: Number(e.target.value) || 0 }, 'Radial Repeat Offset')
+                    }
+                    className="w-full px-1 py-0.5 rounded-xs bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular"
+                  />
+                </label>
+              </div>
+            )}
+            {obj.repeatMode === 'mirror' && (
+              <div className="grid grid-cols-2 gap-1.5 text-[10px]">
+                <label className="space-y-0.5">
+                  <span className="text-[var(--vm-text-muted)]">Axis Angle°</span>
+                  <input
+                    type="number"
+                    min={-180}
+                    max={180}
+                    value={obj.repeatMirrorAngle ?? 0}
+                    onChange={(e) =>
+                      onUpdateSelected({ repeatMirrorAngle: Number(e.target.value) || 0 }, 'Mirror Angle')
+                    }
+                    className="w-full px-1 py-0.5 rounded-xs bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular"
+                  />
+                </label>
+                <label className="space-y-0.5">
+                  <span className="text-[var(--vm-text-muted)]">Mirror Gap</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={300}
+                    value={obj.repeatMirrorGap ?? 24}
+                    onChange={(e) =>
+                      onUpdateSelected({ repeatMirrorGap: Math.max(0, Number(e.target.value) || 0) }, 'Mirror Gap')
+                    }
+                    className="w-full px-1 py-0.5 rounded-xs bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular"
+                  />
+                </label>
+              </div>
+            )}
+            {obj.repeatMode === 'grid' && (
+              <div className="grid grid-cols-2 gap-1.5 text-[10px]">
+                <label className="space-y-0.5">
+                  <span className="text-[var(--vm-text-muted)]">Rows</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={8}
+                    value={obj.repeatGridRows ?? 2}
+                    onChange={(e) =>
+                      onUpdateSelected({ repeatGridRows: Math.max(1, Math.min(8, Number(e.target.value) || 2)) }, 'Repeat Rows')
+                    }
+                    className="w-full px-1 py-0.5 rounded-xs bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular"
+                  />
+                </label>
+                <label className="space-y-0.5">
+                  <span className="text-[var(--vm-text-muted)]">Cols</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={8}
+                    value={obj.repeatGridCols ?? 3}
+                    onChange={(e) =>
+                      onUpdateSelected({ repeatGridCols: Math.max(1, Math.min(8, Number(e.target.value) || 3)) }, 'Repeat Cols')
+                    }
+                    className="w-full px-1 py-0.5 rounded-xs bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular"
+                  />
+                </label>
+                <label className="space-y-0.5">
+                  <span className="text-[var(--vm-text-muted)]">Gap X</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={200}
+                    value={obj.repeatGridGapX ?? 20}
+                    onChange={(e) =>
+                      onUpdateSelected({ repeatGridGapX: Math.max(0, Number(e.target.value) || 0) }, 'Repeat Gap X')
+                    }
+                    className="w-full px-1 py-0.5 rounded-xs bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular"
+                  />
+                </label>
+                <label className="space-y-0.5">
+                  <span className="text-[var(--vm-text-muted)]">Gap Y</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={200}
+                    value={obj.repeatGridGapY ?? 20}
+                    onChange={(e) =>
+                      onUpdateSelected({ repeatGridGapY: Math.max(0, Number(e.target.value) || 0) }, 'Repeat Gap Y')
+                    }
+                    className="w-full px-1 py-0.5 rounded-xs bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular"
+                  />
+                </label>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Vector Intertwine Crossings */}
+        {obj && obj.intertwineCrossings && obj.intertwineCrossings.length > 0 && (
+          <div className="px-2.5 py-2 space-y-1.5 bg-[var(--vm-bg-app)]/35">
+            <div className="text-[10px] font-semibold uppercase tracking-wide text-purple-300">
+              Intertwine Crossings ({obj.intertwineCrossings.length})
+            </div>
+            <div className="space-y-1 max-h-28 overflow-y-auto">
+              {obj.intertwineCrossings.map((cr, idx) => (
+                <div
+                  key={cr.id}
+                  className="px-2 py-1 rounded-xs bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] flex items-center justify-between gap-2 text-[10px]"
+                >
+                  <span className="font-mono-tabular text-[var(--vm-text-secondary)]">
+                    #{idx + 1} ({Math.round(cr.x)}, {Math.round(cr.y)})
+                  </span>
+                  {onFlipIntertwineCrossing && (
+                    <button
+                      type="button"
+                      onClick={() => onFlipIntertwineCrossing(obj.id, cr.id)}
+                      className="px-1.5 py-0.5 rounded-xs bg-purple-600/25 border border-purple-500/40 text-purple-200 hover:bg-purple-600/40"
+                    >
+                      Flip Over/Under
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Live Blend Spine & Order */}
+        {obj && obj.blendGroup?.sourceAId && obj.blendGroup?.sourceBId && onUpdateBlendSteps && (
+          <div className="px-2.5 py-2 space-y-1.5 bg-[var(--vm-bg-app)]/35 text-[10px]">
+            <div className="text-[10px] font-semibold uppercase tracking-wide text-sky-300">
+              Live Blend Spine
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[var(--vm-text-muted)]">Steps</span>
+              <input
+                type="number"
+                min={1}
+                max={24}
+                value={obj.blendGroup.steps}
+                onChange={(e) =>
+                  onUpdateBlendSteps(
+                    obj.blendGroup!.sourceAId!,
+                    obj.blendGroup!.sourceBId!,
+                    Math.max(1, Math.min(24, Number(e.target.value) || 4))
+                  )
+                }
+                className="w-12 px-1 py-0.5 rounded-xs bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-right font-mono-tabular"
+              />
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <label className="flex items-center gap-1 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(obj.blendGroup.alignToPath)}
+                  onChange={(e) =>
+                    onUpdateBlendSteps(obj.blendGroup!.sourceAId!, obj.blendGroup!.sourceBId!, obj.blendGroup!.steps, {
+                      alignToPath: e.target.checked,
+                    })
+                  }
+                />
+                <span>Align to Spine</span>
+              </label>
+              <label className="flex items-center gap-1 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(obj.blendGroup.reverseOrder)}
+                  onChange={(e) =>
+                    onUpdateBlendSteps(obj.blendGroup!.sourceAId!, obj.blendGroup!.sourceBId!, obj.blendGroup!.steps, {
+                      reverseOrder: e.target.checked,
+                    })
+                  }
+                />
+                <span>Reverse Order</span>
+              </label>
+            </div>
+            {obj.blendGroup.spinePathId && (
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateBlendSteps(obj.blendGroup!.sourceAId!, obj.blendGroup!.sourceBId!, obj.blendGroup!.steps, {
+                    spinePathId: null,
+                  })
+                }
+                className="w-full py-0.5 rounded-xs bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-rose-400"
+              >
+                Reset Straight Spine
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Data Graph Editor */}
+        {obj && obj.graphData && onUpdateGraphObjectData && (
+          <GraphDataInlineEditor groupId={obj.id} data={obj.graphData} onUpdate={onUpdateGraphObjectData} />
         )}
 
         {/* FX Expandable Section (Drop Shadow, Glow, Inner Shadow, Gaussian Blur & Warp Envelope) */}
@@ -1409,6 +2014,14 @@ export const CharacterParagraphPanel: React.FC<AdvancedPanelProps> = ({
   onRefreshCustomFonts,
 }) => {
   const [fontMsg, setFontMsg] = useState<string | null>(null);
+  const [glyphOpen, setGlyphOpen] = useState(false);
+  const [loadingGlyphs, setLoadingGlyphs] = useState(false);
+  const [fontMeta, setFontMeta] = useState<{
+    fontName: string;
+    totalGlyphs: number;
+    glyphs: FontGlyphEntry[];
+    axes: FontVariableAxis[];
+  } | null>(null);
   const obj = selectedObjects.find((o) => o.type === 'text');
   const selectedTextFrames = selectedObjects.filter((o) => o.type === 'text');
   const allFontFamilies = useMemo(
@@ -1416,6 +2029,24 @@ export const CharacterParagraphPanel: React.FC<AdvancedPanelProps> = ({
     [customFontFamilies]
   );
   const customFonts = getRegisteredCustomFonts();
+
+  const loadGlyphInspector = async () => {
+    if (!obj) return;
+    if (glyphOpen) {
+      setGlyphOpen(false);
+      return;
+    }
+    setLoadingGlyphs(true);
+    try {
+      const meta = await inspectOpenTypeFontMetadata(obj.fontFamily, obj.fontWeight, 96);
+      setFontMeta(meta);
+      setGlyphOpen(true);
+    } catch {
+      setFontMsg('Could not inspect OpenType glyphs for this font.');
+    } finally {
+      setLoadingGlyphs(false);
+    }
+  };
 
   const handleUploadFont = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -1601,39 +2232,76 @@ export const CharacterParagraphPanel: React.FC<AdvancedPanelProps> = ({
           </div>
 
           {obj.textBoxMode === 'area' && (
-            <div className="grid grid-cols-2 gap-2">
-              <label className="space-y-1">
-                <span className="text-[10px] text-[var(--vm-text-muted)]">Columns</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={4}
-                  value={obj.textColumns ?? 1}
-                  onChange={(e) =>
-                    onUpdateSelected(
-                      { textColumns: Math.max(1, Math.min(4, Number(e.target.value) || 1)) },
-                      'Area Text Columns'
-                    )
-                  }
-                  className="w-full px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] font-mono-tabular"
-                />
-              </label>
-              <label className="space-y-1">
-                <span className="text-[10px] text-[var(--vm-text-muted)]">Column Gap (px)</span>
-                <input
-                  type="number"
-                  min={4}
-                  max={80}
-                  value={obj.textColumnGap ?? 18}
-                  onChange={(e) =>
-                    onUpdateSelected(
-                      { textColumnGap: Math.max(4, Math.min(80, Number(e.target.value) || 18)) },
-                      'Column Gap'
-                    )
-                  }
-                  className="w-full px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] font-mono-tabular"
-                />
-              </label>
+            <div className="space-y-2">
+              <div className="grid grid-cols-2 gap-2">
+                <label className="space-y-1">
+                  <span className="text-[10px] text-[var(--vm-text-muted)]">Columns</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={4}
+                    value={obj.textColumns ?? 1}
+                    onChange={(e) =>
+                      onUpdateSelected(
+                        { textColumns: Math.max(1, Math.min(4, Number(e.target.value) || 1)) },
+                        'Area Text Columns'
+                      )
+                    }
+                    className="w-full px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] font-mono-tabular"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-[10px] text-[var(--vm-text-muted)]">Column Gap (px)</span>
+                  <input
+                    type="number"
+                    min={4}
+                    max={80}
+                    value={obj.textColumnGap ?? 18}
+                    onChange={(e) =>
+                      onUpdateSelected(
+                        { textColumnGap: Math.max(4, Math.min(80, Number(e.target.value) || 18)) },
+                        'Column Gap'
+                      )
+                    }
+                    className="w-full px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] font-mono-tabular"
+                  />
+                </label>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <label className="space-y-1">
+                  <span className="text-[10px] text-[var(--vm-text-muted)]">Box Inset (px)</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={48}
+                    value={obj.textInset ?? 0}
+                    onChange={(e) =>
+                      onUpdateSelected(
+                        { textInset: Math.max(0, Math.min(48, Number(e.target.value) || 0)) },
+                        'Area Text Inset'
+                      )
+                    }
+                    className="w-full px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] font-mono-tabular"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-[10px] text-[var(--vm-text-muted)]">Vertical Align</span>
+                  <select
+                    value={obj.textVerticalAlign ?? 'top'}
+                    onChange={(e) =>
+                      onUpdateSelected(
+                        { textVerticalAlign: e.target.value as 'top' | 'middle' | 'bottom' },
+                        'Area Vertical Align'
+                      )
+                    }
+                    className="w-full px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)]"
+                  >
+                    <option value="top">Top</option>
+                    <option value="middle">Middle</option>
+                    <option value="bottom">Bottom</option>
+                  </select>
+                </label>
+              </div>
             </div>
           )}
 
@@ -1836,6 +2504,195 @@ export const CharacterParagraphPanel: React.FC<AdvancedPanelProps> = ({
             </button>
           )}
         </div>
+      </div>
+
+      {/* OpenType Features, Variable Axes & Glyph Browser */}
+      <div className="pt-2 border-t border-[var(--vm-border-subtle)] space-y-2">
+        <div className="flex items-center justify-between">
+          <span className="text-[11px] font-semibold text-[var(--vm-text-secondary)]">OpenType &amp; Variable Axes</span>
+          <button
+            type="button"
+            onClick={() => void loadGlyphInspector()}
+            className="px-2 py-0.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500 text-[10px]"
+          >
+            {loadingGlyphs ? 'Loading...' : glyphOpen ? 'Hide Glyphs' : 'Glyph Browser'}
+          </button>
+        </div>
+
+        <div className="grid grid-cols-2 gap-1 text-[10px]">
+          <button
+            type="button"
+            onClick={() =>
+              onUpdateSelected(
+                (o) => ({
+                  openTypeFeatures: {
+                    ...o.openTypeFeatures,
+                    smallCaps: !o.openTypeFeatures?.smallCaps,
+                  },
+                }),
+                'Toggle Small Caps'
+              )
+            }
+            className={`py-1 px-1.5 rounded border ${
+              obj.openTypeFeatures?.smallCaps
+                ? 'bg-sky-600 border-sky-500 text-white'
+                : 'bg-[var(--vm-bg-elevated)] border-[var(--vm-border)]'
+            }`}
+          >
+            Small Caps (smcp)
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              onUpdateSelected(
+                (o) => ({
+                  openTypeFeatures: {
+                    ...o.openTypeFeatures,
+                    oldstyleNums: !o.openTypeFeatures?.oldstyleNums,
+                  },
+                }),
+                'Toggle Oldstyle Figures'
+              )
+            }
+            className={`py-1 px-1.5 rounded border ${
+              obj.openTypeFeatures?.oldstyleNums
+                ? 'bg-sky-600 border-sky-500 text-white'
+                : 'bg-[var(--vm-bg-elevated)] border-[var(--vm-border)]'
+            }`}
+          >
+            Oldstyle Figs (onum)
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              onUpdateSelected(
+                (o) => ({
+                  openTypeFeatures: {
+                    ...o.openTypeFeatures,
+                    ligatures: o.openTypeFeatures?.ligatures === false,
+                  },
+                }),
+                'Toggle Ligatures'
+              )
+            }
+            className={`py-1 px-1.5 rounded border ${
+              obj.openTypeFeatures?.ligatures !== false
+                ? 'bg-sky-600 border-sky-500 text-white'
+                : 'bg-[var(--vm-bg-elevated)] border-[var(--vm-border)]'
+            }`}
+          >
+            Ligatures (liga)
+          </button>
+          <label className="flex items-center justify-between px-1.5 py-0.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)]">
+            <span>Stylistic</span>
+            <select
+              value={obj.openTypeFeatures?.stylisticSet ?? 0}
+              onChange={(e) =>
+                onUpdateSelected(
+                  (o) => ({
+                    openTypeFeatures: {
+                      ...o.openTypeFeatures,
+                      stylisticSet: Number(e.target.value) || 0,
+                    },
+                  }),
+                  'Stylistic Set'
+                )
+              }
+              className="bg-transparent text-[10px] font-mono-tabular focus:outline-none"
+            >
+              <option value={0}>Off</option>
+              {[1, 2, 3, 4, 5].map((n) => (
+                <option key={n} value={n}>ss0{n}</option>
+              ))}
+            </select>
+          </label>
+        </div>
+
+        <label className="block space-y-0.5">
+          <div className="flex items-center justify-between text-[10px]">
+            <span className="text-[var(--vm-text-muted)]">Variable Weight (wght)</span>
+            <span className="font-mono-tabular text-sky-400">
+              {obj.fontVariationAxes?.wght ?? Number(obj.fontWeight || 600)}
+            </span>
+          </div>
+          <input
+            type="range"
+            min={100}
+            max={900}
+            step={25}
+            value={obj.fontVariationAxes?.wght ?? Number(obj.fontWeight || 600)}
+            onChange={(e) => {
+              const w = Number(e.target.value);
+              onUpdateSelected(
+                (o) => ({
+                  fontWeight: w,
+                  fontVariationAxes: { ...o.fontVariationAxes, wght: w },
+                }),
+                'Variable Weight Axis'
+              );
+            }}
+            className="w-full accent-sky-500"
+          />
+        </label>
+
+        {fontMeta?.axes
+          .filter((ax) => ax.tag === 'wdth' || ax.tag === 'slnt' || ax.tag === 'opsz')
+          .map((ax) => {
+            const key = ax.tag as 'wdth' | 'slnt' | 'opsz';
+            const curVal = obj.fontVariationAxes?.[key] ?? ax.defaultVal;
+            return (
+              <label key={ax.tag} className="block space-y-0.5">
+                <div className="flex items-center justify-between text-[10px]">
+                  <span className="text-[var(--vm-text-muted)]">{ax.name} ({ax.tag})</span>
+                  <span className="font-mono-tabular text-sky-400">{curVal}</span>
+                </div>
+                <input
+                  type="range"
+                  min={ax.min}
+                  max={ax.max}
+                  step={1}
+                  value={curVal}
+                  onChange={(e) =>
+                    onUpdateSelected(
+                      (o) => ({
+                        fontVariationAxes: { ...o.fontVariationAxes, [key]: Number(e.target.value) },
+                      }),
+                      `Variable Axis ${ax.tag}`
+                    )
+                  }
+                  className="w-full accent-sky-500"
+                />
+              </label>
+            );
+          })}
+
+        {glyphOpen && fontMeta && (
+          <div className="p-2 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] space-y-1.5">
+            <div className="flex items-center justify-between text-[10px] text-[var(--vm-text-muted)]">
+              <span className="truncate">{fontMeta.fontName}</span>
+              <span className="font-mono-tabular shrink-0">{fontMeta.totalGlyphs} glyphs</span>
+            </div>
+            <div className="grid grid-cols-8 gap-1 max-h-36 overflow-y-auto">
+              {fontMeta.glyphs.map((g) => (
+                <button
+                  key={`${g.glyphIndex}-${g.unicode}`}
+                  type="button"
+                  title={`${g.name} (U+${g.unicode.toString(16).toUpperCase()})`}
+                  onClick={() =>
+                    onUpdateSelected(
+                      (o) => ({ text: `${o.text ?? ''}${g.char}` }),
+                      `Insert Glyph ${g.char}`
+                    )
+                  }
+                  style={{ fontFamily: obj.fontFamily }}
+                  className="h-7 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-sky-400 text-sm flex items-center justify-center"
+                >
+                  {g.char}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
 
       <button
@@ -2344,6 +3201,14 @@ export const ExportPanel: React.FC<{
   const [batchRunning, setBatchRunning] = useState(false);
   const [batchProgress, setBatchProgress] = useState<BatchExportProgress | null>(null);
   const [batchResultMsg, setBatchResultMsg] = useState<string | null>(null);
+  const [handoffMode, setHandoffMode] = useState<'react-tsx' | 'css-tokens' | 'svg'>('react-tsx');
+  const [copiedCode, setCopiedCode] = useState(false);
+  const [exportingQueue, setExportingQueue] = useState(false);
+
+  const handoffCode = useMemo(
+    () => generateDeveloperHandoffCode(doc, selectedIds, handoffMode),
+    [doc, selectedIds, handoffMode]
+  );
 
   useEffect(() => {
     setOpts((prev) => ({ ...prev, filename: toSlug(doc.name) }));
@@ -2771,6 +3636,192 @@ export const ExportPanel: React.FC<{
           </span>
         </button>
       </div>
+
+      {/* Multi-Scale Asset Export Queue */}
+      <div className="pt-3 border-t border-[var(--vm-border)] space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <span className="font-semibold text-[var(--vm-text-primary)]">Asset Export Queue</span>
+          <button
+            type="button"
+            disabled={selectedIds.length === 0 || !onCommitDoc}
+            onClick={() => {
+              const targetId = selectedIds[0];
+              const targetObj = targetId ? doc.objects[targetId] : null;
+              if (!targetObj || !onCommitDoc) return;
+              const newItem: AssetExportItem = {
+                id: nextId('asset'),
+                objectId: targetObj.id,
+                name: toSlug(targetObj.name || 'asset'),
+                format: 'png',
+                scales: [1, 2],
+              };
+              onCommitDoc((d) => {
+                if (!d.exportAssets) d.exportAssets = [];
+                d.exportAssets.push(newItem);
+              }, 'Queue Export Asset');
+            }}
+            className="px-2 py-0.5 rounded bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white text-[10px]"
+          >
+            + Add Selection
+          </button>
+        </div>
+
+        {(doc.exportAssets?.length ?? 0) === 0 ? (
+          <div className="text-[10px] text-[var(--vm-text-muted)]">
+            Select any layer/art object and queue it for multi-scale 1×/2×/3× asset slicing.
+          </div>
+        ) : (
+          <div className="space-y-1.5">
+            {doc.exportAssets!.map((asset) => (
+              <div
+                key={asset.id}
+                className="p-1.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] space-y-1"
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <span className="truncate font-medium text-[11px]">{asset.name}</span>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <select
+                      value={asset.format}
+                      onChange={(e) =>
+                        onCommitDoc?.((d) => {
+                          const target = d.exportAssets?.find((a) => a.id === asset.id);
+                          if (target) target.format = e.target.value as AssetExportItem['format'];
+                        }, 'Asset Format')
+                      }
+                      className="px-1 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-[10px] uppercase"
+                    >
+                      <option value="svg">SVG</option>
+                      <option value="png">PNG</option>
+                      <option value="webp">WEBP</option>
+                      <option value="pdf">PDF</option>
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onCommitDoc?.((d) => {
+                          d.exportAssets = (d.exportAssets ?? []).filter((a) => a.id !== asset.id);
+                        }, 'Remove Asset')
+                      }
+                      className="text-rose-400 hover:text-rose-300"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1 text-[10px]">
+                  {[1, 2, 3].map((sc) => {
+                    const active = asset.scales.includes(sc);
+                    return (
+                      <button
+                        key={sc}
+                        type="button"
+                        onClick={() =>
+                          onCommitDoc?.((d) => {
+                            const target = d.exportAssets?.find((a) => a.id === asset.id);
+                            if (!target) return;
+                            target.scales = active
+                              ? target.scales.filter((x) => x !== sc)
+                              : [...target.scales, sc].sort();
+                            if (target.scales.length === 0) target.scales = [1];
+                          }, 'Asset Scale')
+                        }
+                        className={`px-1.5 py-0.5 rounded border font-mono-tabular ${
+                          active
+                            ? 'bg-sky-500/20 border-sky-400 text-sky-300'
+                            : 'bg-[var(--vm-bg-app)] border-[var(--vm-border)] text-[var(--vm-text-muted)]'
+                        }`}
+                      >
+                        {sc}x
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+            <button
+              type="button"
+              disabled={exportingQueue}
+              onClick={async () => {
+                setExportingQueue(true);
+                try {
+                  let count = 0;
+                  for (const asset of doc.exportAssets ?? []) {
+                    if (!doc.objects[asset.objectId]) continue;
+                    const scales = asset.format === 'svg' || asset.format === 'pdf' ? [1] : asset.scales;
+                    for (const sc of scales) {
+                      await exportDocument(doc, [asset.objectId], {
+                        ...opts,
+                        scope: 'selection',
+                        format: asset.format,
+                        scale: sc,
+                        filename: sc > 1 ? `${asset.name}@${sc}x` : asset.name,
+                      });
+                      count++;
+                    }
+                  }
+                  onStatus?.(`Exported ${count} queued asset file(s)`);
+                } finally {
+                  setExportingQueue(false);
+                }
+              }}
+              className="w-full py-1.5 rounded bg-sky-600/20 hover:bg-sky-600 border border-sky-500/50 text-sky-200 hover:text-white text-[11px] font-medium"
+            >
+              {exportingQueue ? 'Exporting Assets...' : 'Export Queued Assets'}
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Developer Code Handoff */}
+      <div className="pt-3 border-t border-[var(--vm-border)] space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 font-semibold text-[var(--vm-text-primary)]">
+            <Code className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+            <span>Developer Handoff</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              void navigator.clipboard?.writeText(handoffCode);
+              setCopiedCode(true);
+              onStatus?.(`Copied ${handoffMode.toUpperCase()} code to clipboard`);
+              setTimeout(() => setCopiedCode(false), 1600);
+            }}
+            className="px-2 py-0.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500 text-[10px] flex items-center gap-1"
+          >
+            {copiedCode ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+            <span>{copiedCode ? 'Copied' : 'Copy'}</span>
+          </button>
+        </div>
+
+        <div className="grid grid-cols-3 gap-1">
+          {([
+            ['react-tsx', 'React TSX'],
+            ['css-tokens', 'CSS Tokens'],
+            ['svg', 'Clean SVG'],
+          ] as const).map(([m, lbl]) => (
+            <button
+              key={m}
+              type="button"
+              onClick={() => setHandoffMode(m)}
+              className={`py-1 rounded border text-[10px] ${
+                handoffMode === m
+                  ? 'bg-sky-500/20 border-sky-400 text-sky-300'
+                  : 'bg-[var(--vm-bg-elevated)] border-[var(--vm-border)] text-[var(--vm-text-secondary)]'
+              }`}
+            >
+              {lbl}
+            </button>
+          ))}
+        </div>
+
+        <textarea
+          readOnly
+          rows={5}
+          value={handoffCode}
+          className="w-full p-2 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-[10px] text-[var(--vm-text-secondary)] focus:outline-none"
+        />
+      </div>
     </div>
   );
 };
@@ -2864,10 +3915,13 @@ export const ActionsPanel: React.FC<AdvancedPanelProps> = ({
   doc,
   selectedIds,
   onCommitDoc,
+  onRunScript,
   onStatus,
 }) => {
   const [newActionName, setNewActionName] = useState('');
   const [selectedCmd, setSelectedCmd] = useState('round-corners');
+  const [scriptCode, setScriptCode] = useState(BUILTIN_SCRIPTS[0].code);
+  const [scriptOutput, setScriptOutput] = useState<{ logs: string[]; touchedCount: number; error?: string } | null>(null);
   const actions = doc.actions && doc.actions.length > 0 ? doc.actions : BUILTIN_ACTIONS;
 
   return (
@@ -2913,7 +3967,7 @@ export const ActionsPanel: React.FC<AdvancedPanelProps> = ({
         </button>
       </div>
 
-      <div className="space-y-1.5 max-h-80 overflow-y-auto">
+      <div className="space-y-1.5 max-h-48 overflow-y-auto">
         {actions.map((act) => (
           <div
             key={act.id}
@@ -2941,6 +3995,61 @@ export const ActionsPanel: React.FC<AdvancedPanelProps> = ({
           </div>
         ))}
       </div>
+
+      {/* JS Macro Scripting Sandbox */}
+      {onRunScript && (
+        <div className="pt-2.5 border-t border-[var(--vm-border)] space-y-1.5">
+          <div className="flex items-center justify-between gap-1">
+            <span className="flex items-center gap-1 font-semibold text-[11px] text-sky-300">
+              <Sparkles className="w-3 h-3" />
+              <span>JS Script Sandbox</span>
+            </span>
+            <select
+              value=""
+              onChange={(e) => {
+                const found = [...BUILTIN_SCRIPTS, ...(doc.scripts ?? [])].find((s) => s.id === e.target.value);
+                if (found) setScriptCode(found.code);
+              }}
+              className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] text-[10px] max-w-[130px]"
+            >
+              <option value="" disabled>Load Preset...</option>
+              {[...BUILTIN_SCRIPTS, ...(doc.scripts ?? [])].map((s) => (
+                <option key={s.id} value={s.id}>{s.name}</option>
+              ))}
+            </select>
+          </div>
+          <textarea
+            rows={5}
+            value={scriptCode}
+            onChange={(e) => setScriptCode(e.target.value)}
+            placeholder="// selection, allObjects(), setFill(obj, hex), setStroke(obj, hex, w), translate, rotate, scale, log(...)"
+            className="w-full p-2 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-[10px]"
+          />
+          <button
+            type="button"
+            onClick={() => {
+              const res = onRunScript(scriptCode);
+              setScriptOutput(res);
+            }}
+            className="w-full py-1.5 rounded bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-medium flex items-center justify-center gap-1"
+          >
+            <Play className="w-3 h-3" />
+            <span>Run Script</span>
+          </button>
+          {scriptOutput && (
+            <div className="p-2 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-[10px] font-mono-tabular space-y-0.5">
+              {scriptOutput.error ? (
+                <div className="text-rose-400">Error: {scriptOutput.error}</div>
+              ) : (
+                <div className="text-emerald-400">Touched {scriptOutput.touchedCount} property change(s)</div>
+              )}
+              {scriptOutput.logs.map((line, i) => (
+                <div key={i} className="text-[var(--vm-text-secondary)]">› {line}</div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 };

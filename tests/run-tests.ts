@@ -43,8 +43,10 @@ import {
 import { hasActiveObjectEffects, offsetToPolar, polarToOffset } from '../src/engine/effectsEngine';
 import { ALL_TOOLS, TOOL_GROUPS } from '../src/tools/toolDefinitions';
 import {
+  buildFontFeatureStyleStrings,
   convertTextObjectToGlyphOutlines,
   getRegisteredCustomFonts,
+  inspectOpenTypeFontMetadata,
   registerCustomFontBuffer,
   wrapTextLines,
 } from '../src/engine/fontOutlineEngine';
@@ -120,6 +122,7 @@ import { ViewSettings } from '../src/engine/types';
 import {
   buildBatchExportPlan,
   buildNativePdfBytes,
+  buildPressVectorPdfBytes,
   canExportNativePdfVectors,
   renderDocumentThumbnailSvg,
   runPrintPreflight,
@@ -142,6 +145,22 @@ import {
   subdivideMeshGrid,
 } from '../src/engine/advancedToolsEngine';
 import {
+  applyEnvelopeDistortToPath,
+  applyLiquifyBrushToPath,
+  compute3DInflateLayers,
+  compute3DRevolveFacets,
+  computeRepeatInstanceTransforms,
+  createLiveDimensionObject,
+  createRichDataGraphObjects,
+  detectGroupPathCrossings,
+  expandRepeatGroupToObjects,
+  generateBlendObjectsAlongSpine,
+  generateDeveloperHandoffCode,
+  parseDelimitedGraphData,
+  runVectorMasterScript,
+} from '../src/engine/universalStudioEngine';
+import {
+  extractEmbeddedVmpFromAiBuffer,
   importDxfToObjects,
   importEpsToObjects,
   importSvgPackage,
@@ -1897,8 +1916,8 @@ test('Tools Sidebar Hover Tooltips & CSS Transitions + Automatic Canvas Alignmen
 });
 
 test('All Tools, Group Flyout System, Contextual Controls & Canvas Tool Handlers', () => {
-  // 1. All 56 tools in TOOL_GROUPS / ALL_TOOLS exist cleanly & toolIcons gives distinct icons
-  assert.equal(ALL_TOOLS.length, 56, 'Expected 56 studio tools across TOOL_GROUPS');
+  // 1. All 58 tools in TOOL_GROUPS / ALL_TOOLS exist cleanly & toolIcons gives distinct icons
+  assert.equal(ALL_TOOLS.length, 58, 'Expected 58 studio tools across TOOL_GROUPS');
   const iconText = fs.readFileSync(path.resolve(process.cwd(), 'src/components/toolIcons.tsx'), 'utf8');
   for (const tool of ALL_TOOLS) {
     const keyMatch = iconText.includes(`'${tool.id}':`) || iconText.includes(`${tool.id}:`);
@@ -2420,6 +2439,145 @@ test('Pillar 5, 6 & 7: Global Swatches, Recolor Artwork, ICC/Ink Plates, Editori
   const epsImported = importEpsToObjects(epsOut, epsDoc.layers[0].id);
   assert.equal(epsImported.length, 1);
   assert.ok(Math.abs(epsImported[0].width - 140) < 2 && Math.abs(epsImported[0].height - 90) < 2);
+});
+
+test('Universal Studio Suite: Live Repeat, Intertwine, Spine Blend, 7-Type Graph, Liquify, Dimension, Press PDF/X-4 & AI Round-Trip, Scripts & Handoff', async () => {
+  const doc = createNewDocument({ name: 'Universal Studio Deck', width: 1000, height: 800, starterContent: false });
+  doc.colorMode = 'CMYK';
+  doc.bleed = 9;
+  const lyr = doc.layers[0].id;
+
+  // 1. Live Repeat Radial & Expand
+  const petal = createVectorObject('ellipse', lyr, { x: 200, y: 200, width: 30, height: 60, fill: createDefaultFill({ color: '#0EA5E9' }) });
+  const repGroup = createVectorObject('group', lyr, {
+    name: 'Radial Repeat',
+    x: 200,
+    y: 200,
+    width: 30,
+    height: 60,
+    childrenIds: [petal.id],
+    repeatMode: 'radial',
+    repeatCount: 6,
+    repeatRadius: 90,
+  });
+  petal.parentId = repGroup.id;
+  doc.objects[petal.id] = petal;
+  doc.objects[repGroup.id] = repGroup;
+  const insts = computeRepeatInstanceTransforms(repGroup);
+  assert.equal(insts.length, 6);
+  const expandedRep = expandRepeatGroupToObjects(doc, repGroup);
+  assert.equal(expandedRep.length, 6, 'Expand Repeat must materialize 6 standalone cloned copies');
+
+  // 2. Intertwine Overlapping Paths
+  const pathA = createVectorObject('path', lyr, {
+    x: 100,
+    y: 100,
+    width: 120,
+    height: 120,
+    pathData: svgDToPathData('M 0 60 L 120 60'),
+    stroke: createDefaultStroke({ color: '#EF4444', width: 12 }),
+    fill: createDefaultFill({ type: 'none' }),
+  });
+  const pathB = createVectorObject('path', lyr, {
+    x: 100,
+    y: 100,
+    width: 120,
+    height: 120,
+    pathData: svgDToPathData('M 60 0 L 60 120'),
+    stroke: createDefaultStroke({ color: '#3B82F6', width: 12 }),
+    fill: createDefaultFill({ type: 'none' }),
+  });
+  const itGroup = createVectorObject('group', lyr, {
+    x: 100,
+    y: 100,
+    width: 120,
+    height: 120,
+    childrenIds: [pathA.id, pathB.id],
+  });
+  doc.objects[pathA.id] = pathA;
+  doc.objects[pathB.id] = pathB;
+  doc.objects[itGroup.id] = itGroup;
+  const crossings = detectGroupPathCrossings(doc, itGroup);
+  assert.ok(crossings.length >= 1 && Math.abs(crossings[0].x - 160) < 5 && Math.abs(crossings[0].y - 160) < 5);
+
+  // 3. Live Blend along Spine
+  const spine = createVectorObject('path', lyr, {
+    x: 50,
+    y: 350,
+    width: 300,
+    height: 80,
+    pathData: svgDToPathData('M 0 40 C 100 -40 200 120 300 40'),
+  });
+  const blendSteps = generateBlendObjectsAlongSpine(petal, pathA, spine, 4, lyr, { alignToPath: true, reverseOrder: false });
+  assert.equal(blendSteps.length, 4);
+  assert.equal(blendSteps[0].blendGroup?.spinePathId, spine.id);
+
+  // 4. 7-Type Data Graphing Engine & CSV/TSV Parser
+  const parsedCsv = parseDelimitedGraphData('Month, Mobile, Web\nJan, 30, 50\nFeb, 45, 70\nMar, 60, 80');
+  assert.equal(parsedCsv.labels.length, 3);
+  assert.equal(parsedCsv.multiSeries.length, 2);
+  for (const chartType of ['bar', 'stacked-bar', 'line', 'area', 'donut', 'pie', 'scatter'] as const) {
+    const chartObjs = createRichDataGraphObjects(
+      { chartType, labels: parsedCsv.labels, values: parsedCsv.values, multiSeries: parsedCsv.multiSeries, seriesNames: parsedCsv.seriesNames },
+      lyr,
+      { x: 40, y: 40, width: 240, height: 160 }
+    );
+    assert.ok(chartObjs.length >= 2 && chartObjs[0].graphData?.chartType === chartType);
+  }
+
+  // 5. Liquify Brush, Envelope Distort, 3D Revolve & 3D Inflate
+  const sqPath = svgDToPathData('M 0 0 L 100 0 L 100 100 L 0 100 Z');
+  const ellipsePath = shapeToPathData(createVectorObject('ellipse', lyr, { x: 0, y: 0, width: 100, height: 100 }));
+  const liquified = applyLiquifyBrushToPath(ellipsePath, { x: 50, y: 50 }, 80, 'twirl', 0.6);
+  assert.ok(liquified.points.length >= 16 && liquified.points.some((p) => Math.hypot(p.x - 50, p.y - 50) > 40), 'Liquify twirl must subdivide and deform contour');
+  const enveloped = applyEnvelopeDistortToPath(sqPath, { enabled: true, mode: 'warp', preset: 'arc', bend: 0.4, horizontalDistort: 0.1, verticalDistort: -0.1 });
+  assert.ok(enveloped.points.some((p) => p.y < -2 || p.y > 102), 'Envelope arc distort must curve horizontal bounds');
+  const revolveFacets = compute3DRevolveFacets(sqPath, '#0EA5E9', 360, 12, 8, 0.75);
+  assert.ok(revolveFacets.length >= 8);
+  const inflateLayers = compute3DInflateLayers(sqPath, '#10B981', 16, 0.85, -45, 0.75);
+  assert.equal(inflateLayers.length, 5);
+
+  // 6. Live Dimension Annotations
+  const dimObj = createLiveDimensionObject(lyr, 100, 100, 200, 100, 'mm');
+  assert.equal(dimObj.dimensionData?.unit, 'mm');
+  assert.ok(dimObj.name.includes('mm'));
+
+  // 7. OpenType Feature Styles & Font Metadata
+  const fontMeta = await inspectOpenTypeFontMetadata('Plus Jakarta Sans', 400, 24);
+  assert.ok(fontMeta.totalGlyphs > 0 && fontMeta.glyphs.length > 0);
+  const txtObj = createVectorObject('text', lyr, {
+    text: 'OpenType',
+    openTypeFeatures: { smallCaps: true, oldstyleNums: true, ligatures: true, stylisticSet: 2 },
+    fontVariationAxes: { wght: 650 },
+  });
+  const styleStr = buildFontFeatureStyleStrings(txtObj);
+  assert.equal(styleStr.fontVariantCaps, 'small-caps');
+  assert.ok(styleStr.fontFeatureSettings?.includes('"ss02" 1'));
+  assert.ok(styleStr.fontVariationSettings?.includes('"wght" 650'));
+
+  // 8. JS Macro Scripting Sandbox & Developer Handoff Code
+  const scriptRes = runVectorMasterScript(`setFill(allObjects()[0], '#EC4899'); log('done');`, doc, []);
+  assert.ok(scriptRes.touchedCount >= 1 && scriptRes.logs.includes('done'));
+  const tsxCode = generateDeveloperHandoffCode(doc, [petal.id], 'react-tsx');
+  const cssTokens = generateDeveloperHandoffCode(doc, [petal.id], 'css-tokens');
+  assert.ok(tsxCode.includes('export const VectorGraphic') && cssTokens.includes('--vm-color-'));
+
+  // 9. PDF/X-4 CMYK + Spot Separation + Lossless .AI Round-Trip
+  doc.swatches.push({ id: 'sw_spot_1', name: 'PANTONE 286 C', color: '#0032A0', isSpot: true });
+  doc.objects[petal.id].opacityMask = { enabled: true, mode: 'luminance', invert: false, clip: true, gradientAngle: 45, startOpacity: 1, endOpacity: 0 };
+  doc.layers[0].objectIds.push(petal.id);
+  const pdfBytes = buildPressVectorPdfBytes(doc, [], false, { bleedBox: true }, { embedVmpRoundTrip: true });
+  const pdfText = new TextDecoder().decode(pdfBytes);
+  assert.ok(
+    pdfText.startsWith('%PDF-1.5') &&
+      pdfText.includes('/Separation') &&
+      pdfText.includes('/DeviceCMYK') &&
+      pdfText.includes('/TrimBox') &&
+      pdfText.includes('/BleedBox') &&
+      pdfText.includes('%VM_DOC_B64:')
+  );
+  const roundTrip = extractEmbeddedVmpFromAiBuffer(new Uint8Array(pdfBytes).buffer);
+  assert.ok(roundTrip && roundTrip.name === 'Universal Studio Deck');
 });
 
 async function runAll() {
