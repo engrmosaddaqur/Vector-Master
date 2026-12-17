@@ -144,7 +144,7 @@ jobs:
             echo "Building signed release APK..."
             printf '%s' "$CLEAN_B64" | base64 --decode > app/release.keystore
             ./gradlew assembleRelease --no-daemon --stacktrace \
-              -Pandroid.injected.signing.store.file=release.keystore \
+              -Pandroid.injected.signing.store.file="$(pwd)/app/release.keystore" \
               -Pandroid.injected.signing.store.password="${KEYSTORE_PASSWORD:-}" \
               -Pandroid.injected.signing.key.alias="$CLEAN_ALIAS" \
               -Pandroid.injected.signing.key.password="${KEY_PASSWORD:-}"
@@ -188,6 +188,21 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Cache Electron & Electron Builder Binaries
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/AppData/Local/electron/Cache
+            ~/AppData/Local/electron-builder/Cache
+          key: electron-win-${{ runner.os }}-${{ hashFiles('package.json', 'electron-builder.yml') }}
+          restore-keys: |
+            electron-win-${{ runner.os }}-
+
       - name: Enable Windows Developer Mode & Pre-Extract winCodeSign Safely
         shell: pwsh
         run: |
@@ -210,21 +225,6 @@ jobs:
               Remove-Item -Recurse -Force $targetDir -ErrorAction SilentlyContinue
             }
           }
-
-      - name: Setup Node.js 22
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-
-      - name: Cache Electron & Electron Builder Binaries
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/AppData/Local/electron/Cache
-            ~/AppData/Local/electron-builder/Cache
-          key: electron-win-${{ runner.os }}-${{ hashFiles('package.json', 'electron-builder.yml') }}
-          restore-keys: |
-            electron-win-${{ runner.os }}-
 
       - name: Install Dependencies & Electron Builder
         shell: bash
