@@ -61,7 +61,9 @@ import {
   PrintMarksOptions,
   batchExportAllArtboards,
   buildBatchExportPlan,
+  dispatchExportFile,
   exportDocument,
+  isAndroidNativeBridgeAvailable,
   runPrintPreflight,
 } from '../export/exportEngine';
 import {
@@ -3196,6 +3198,7 @@ export const ExportPanel: React.FC<{
   });
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
+  const [exportSuccessMsg, setExportSuccessMsg] = useState<string | null>(null);
   const [batchFormats, setBatchFormats] = useState<BatchExportFormat[]>(['svg', 'png', 'pdf', 'vmp']);
   const [bundleZip, setBundleZip] = useState(false);
   const [batchRunning, setBatchRunning] = useState(false);
@@ -3205,13 +3208,20 @@ export const ExportPanel: React.FC<{
   const [copiedCode, setCopiedCode] = useState(false);
   const [exportingQueue, setExportingQueue] = useState(false);
 
+  const isAndroidRuntime = useMemo(() => {
+    if (isAndroidNativeBridgeAvailable()) return true;
+    const cap = (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
+    return Boolean(cap?.isNativePlatform?.());
+  }, []);
+
   const handoffCode = useMemo(
     () => generateDeveloperHandoffCode(doc, selectedIds, handoffMode),
     [doc, selectedIds, handoffMode]
   );
 
   useEffect(() => {
-    setOpts((prev) => ({ ...prev, filename: toSlug(doc.name) }));
+    const nextName = toSlug(doc.name);
+    setOpts((prev) => (prev.filename === nextName ? prev : { ...prev, filename: nextName }));
   }, [doc.id, doc.name]);
 
   const updatePrintMark = (key: keyof PrintMarksOptions, val: boolean) => {
@@ -3231,6 +3241,8 @@ export const ExportPanel: React.FC<{
     [doc, opts.filename, batchFormats]
   );
 
+  const allBatchFormats: BatchExportFormat[] = ['svg', 'png', 'jpg', 'webp', 'pdf', 'eps', 'ai', 'dxf', 'vmp'];
+
   const toggleBatchFormat = (fmt: BatchExportFormat) => {
     setBatchFormats((prev) => (prev.includes(fmt) ? prev.filter((f) => f !== fmt) : [...prev, fmt]));
   };
@@ -3238,9 +3250,21 @@ export const ExportPanel: React.FC<{
   const runExport = async () => {
     setExporting(true);
     setExportError(null);
+    setExportSuccessMsg(null);
     try {
-      await exportDocument(doc, selectedIds, opts);
-      onStatus?.(`Exported ${opts.filename || doc.name}.${opts.format}`);
+      const res = await exportDocument(doc, selectedIds, opts);
+      if (res.canceled) {
+        onStatus?.('Export cancelled');
+        return;
+      }
+      const msg =
+        res.method === 'android'
+          ? `Saved to Android ${res.location || `Downloads/VECTOR MASTER/${opts.filename || doc.name}.${opts.format}`}`
+          : res.method === 'electron' && res.location
+            ? `Saved ${res.location}`
+            : `Exported ${opts.filename || doc.name}.${opts.format}`;
+      setExportSuccessMsg(msg);
+      onStatus?.(msg);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Export failed.';
       setExportError(msg);
@@ -3257,6 +3281,7 @@ export const ExportPanel: React.FC<{
     }
     setBatchRunning(true);
     setExportError(null);
+    setExportSuccessMsg(null);
     setBatchResultMsg(null);
     setBatchProgress({ completed: 0, total: batchPlan.length, currentFile: batchPlan[0]?.filename ?? '' });
     try {
@@ -3272,12 +3297,19 @@ export const ExportPanel: React.FC<{
           filename: opts.filename,
           printMarks: opts.printMarks,
           bundleZip,
+          shareAfterSave: opts.shareAfterSave,
         },
         (prog) => setBatchProgress(prog)
       );
+      if (result.count === 0) {
+        onStatus?.('Batch export cancelled');
+        return;
+      }
       const msg = result.zipFilename
-        ? `Bundled ${result.count} file(s) into ${result.zipFilename}`
-        : `Batch exported ${result.count} file(s) across ${batchFormats.map((f) => f.toUpperCase()).join(', ')}`;
+        ? `Bundled ${result.count} file(s) into ${result.location || result.zipFilename}`
+        : result.location && isAndroidRuntime
+          ? `Saved ${result.count} file(s) to Android Downloads/VECTOR MASTER`
+          : `Batch exported ${result.count} file(s) across ${batchFormats.map((f) => f.toUpperCase()).join(', ')}`;
       setBatchResultMsg(msg);
       onStatus?.(msg);
     } catch (err) {
@@ -3286,6 +3318,29 @@ export const ExportPanel: React.FC<{
       onStatus?.(msg);
     } finally {
       setBatchRunning(false);
+    }
+  };
+
+  const saveHandoffCodeFile = async () => {
+    const ext = handoffMode === 'react-tsx' ? 'tsx' : handoffMode === 'css-tokens' ? 'css' : 'svg';
+    const mime =
+      handoffMode === 'svg'
+        ? 'image/svg+xml;charset=utf-8'
+        : handoffMode === 'css-tokens'
+          ? 'text/css;charset=utf-8'
+          : 'text/plain;charset=utf-8';
+    const fname = `${opts.filename || toSlug(doc.name)}.${ext}`;
+    const res = await dispatchExportFile(new Blob([handoffCode], { type: mime }), fname, {
+      shareAfterSave: opts.shareAfterSave,
+      mimeType: mime,
+    });
+    if (!res.canceled) {
+      const msg =
+        res.method === 'android'
+          ? `Saved ${res.location || fname}`
+          : `Saved ${res.location || fname}`;
+      setExportSuccessMsg(msg);
+      onStatus?.(msg);
     }
   };
 
@@ -3390,6 +3445,35 @@ export const ExportPanel: React.FC<{
           <span>Transparent BG</span>
         </label>
       </div>
+
+      {(opts.format === 'jpg' || opts.format === 'webp' || batchFormats.includes('jpg') || batchFormats.includes('webp')) && (
+        <label className="block space-y-1">
+          <div className="flex items-center justify-between text-[11px] text-[var(--vm-text-muted)]">
+            <span>JPG / WebP Quality</span>
+            <span className="font-mono-tabular text-[var(--vm-text-secondary)]">{Math.round(opts.quality * 100)}%</span>
+          </div>
+          <input
+            type="range"
+            min={10}
+            max={100}
+            step={2}
+            value={Math.round(opts.quality * 100)}
+            onChange={(e) => setOpts((o) => ({ ...o, quality: Number(e.target.value) / 100 }))}
+            className="w-full accent-sky-500"
+          />
+        </label>
+      )}
+
+      {isAndroidRuntime && (
+        <label className="flex items-center gap-2 p-2 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] text-[11px] text-[var(--vm-text-secondary)]">
+          <input
+            type="checkbox"
+            checked={Boolean(opts.shareAfterSave)}
+            onChange={(e) => setOpts((o) => ({ ...o, shareAfterSave: e.target.checked }))}
+          />
+          <span>Open Android Share Sheet after saving to Downloads</span>
+        </label>
+      )}
 
       {(opts.format === 'pdf' || opts.format === 'svg') && (
         <div className="p-2 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] space-y-1.5">
@@ -3517,6 +3601,12 @@ export const ExportPanel: React.FC<{
         </div>
       )}
 
+      {exportSuccessMsg && !exportError && (
+        <div className="p-2 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[11px] break-all">
+          {exportSuccessMsg}
+        </div>
+      )}
+
       <button
         type="button"
         disabled={exporting || batchRunning}
@@ -3552,8 +3642,8 @@ export const ExportPanel: React.FC<{
           </span>
         </div>
 
-        <div className="grid grid-cols-4 gap-1" role="group" aria-label="Batch Export Formats">
-          {(['svg', 'png', 'pdf', 'vmp'] as BatchExportFormat[]).map((fmt) => {
+        <div className="grid grid-cols-3 gap-1" role="group" aria-label="Batch Export Formats">
+          {allBatchFormats.map((fmt) => {
             const active = batchFormats.includes(fmt);
             return (
               <button
@@ -3576,13 +3666,21 @@ export const ExportPanel: React.FC<{
 
         <div className="flex items-center justify-between gap-2 text-[10px] text-[var(--vm-text-muted)]">
           <span>Uses current filename, {opts.scale}x scale, and print marks</span>
-          {batchFormats.length < 4 && (
+          {batchFormats.length < allBatchFormats.length ? (
             <button
               type="button"
-              onClick={() => setBatchFormats(['svg', 'png', 'pdf', 'vmp'])}
+              onClick={() => setBatchFormats(allBatchFormats)}
               className="text-sky-400 hover:underline whitespace-nowrap"
             >
               Select All
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setBatchFormats(['svg', 'png', 'pdf', 'vmp'])}
+              className="text-[var(--vm-text-secondary)] hover:underline whitespace-nowrap"
+            >
+              Core 4
             </button>
           )}
         </div>
@@ -3779,19 +3877,31 @@ export const ExportPanel: React.FC<{
             <Code className="w-3.5 h-3.5 text-sky-400 shrink-0" />
             <span>Developer Handoff</span>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              void navigator.clipboard?.writeText(handoffCode);
-              setCopiedCode(true);
-              onStatus?.(`Copied ${handoffMode.toUpperCase()} code to clipboard`);
-              setTimeout(() => setCopiedCode(false), 1600);
-            }}
-            className="px-2 py-0.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500 text-[10px] flex items-center gap-1"
-          >
-            {copiedCode ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
-            <span>{copiedCode ? 'Copied' : 'Copy'}</span>
-          </button>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => {
+                void saveHandoffCodeFile();
+              }}
+              className="px-2 py-0.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500 text-[10px] flex items-center gap-1"
+            >
+              <Download className="w-3 h-3" />
+              <span>Save</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void navigator.clipboard?.writeText(handoffCode);
+                setCopiedCode(true);
+                onStatus?.(`Copied ${handoffMode.toUpperCase()} code to clipboard`);
+                setTimeout(() => setCopiedCode(false), 1600);
+              }}
+              className="px-2 py-0.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500 text-[10px] flex items-center gap-1"
+            >
+              {copiedCode ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+              <span>{copiedCode ? 'Copied' : 'Copy'}</span>
+            </button>
+          </div>
         </div>
 
         <div className="grid grid-cols-3 gap-1">

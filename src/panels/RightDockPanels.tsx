@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlignCenterHorizontal,
   Brush,
@@ -36,7 +36,7 @@ import {
 import { PathfinderOp } from '../engine/booleanOps';
 import { AlignMode, DistributeMode } from '../engine/documentFactory';
 import { PathDistortEffectType, PathDistortOptions } from '../engine/pathEffectsEngine';
-import { Artboard, GradientDef, HistoryEntry, PanelId, ToolId, VectorDocument, VectorObject, WarpPresetId } from '../engine/types';
+import { AnchorPoint, Artboard, GradientDef, HistoryEntry, PanelId, ToolId, VectorDocument, VectorObject, WarpPresetId } from '../engine/types';
 import {
   AlignPanel,
   ColorPanel,
@@ -142,6 +142,42 @@ interface RightDockPanelsProps {
   onFlipIntertwineCrossing?: (groupId: string, crossingId: string) => void;
   onUpdateGraphObjectData?: (groupId: string, data: import('../engine/types').GraphChartData) => void;
   onRunScript?: (code: string) => { logs: string[]; touchedCount: number; error?: string };
+  selectedAnchor?: { objId: string; pointIndex: number } | null;
+  setSelectedAnchor?: (a: { objId: string; pointIndex: number } | null) => void;
+  selectedAnchors?: Array<{ objId: string; pointIndex: number }>;
+  setSelectedAnchors?: (list: Array<{ objId: string; pointIndex: number }>) => void;
+  onUpdateSelectedVertex?: (
+    objId: string,
+    pointIndex: number,
+    patch: {
+      worldX?: number;
+      worldY?: number;
+      pointType?: AnchorPoint['pointType'];
+      inHandle?: { dx: number; dy: number } | null;
+      outHandle?: { dx: number; dy: number } | null;
+      retractHandles?: boolean;
+    }
+  ) => void;
+  onSetAnchorsPointType?: (targetType: AnchorPoint['pointType'], retractHandles?: boolean) => void;
+  onDeleteSelectedAnchors?: () => void;
+  onAlignSelectedAnchors?: (
+    mode:
+      | 'left'
+      | 'center'
+      | 'right'
+      | 'top'
+      | 'middle'
+      | 'bottom'
+      | 'average-h'
+      | 'average-v'
+      | 'average-both'
+      | 'distribute-h'
+      | 'distribute-v'
+  ) => void;
+  onTransformPathTopology?: (op: 'reverse' | 'toggle-closed' | 'set-start' | 'split-at-vertex') => void;
+  onSelectAdjacentVertex?: (delta: -1 | 1) => void;
+  onRoundAnchorCorners?: (objId: string, pointIndices: number[], radius: number) => void;
+  onSmoothAnchorPoint?: (objId: string, pointIndices: number[], tension?: number) => void;
 }
 
 const PANEL_META: Record<PanelId, { label: string; icon: React.ReactNode }> = {
@@ -288,12 +324,24 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
     window.addEventListener('mouseup', onUp);
   };
 
+  const lastHandledFocusNonceRef = useRef<number>(0);
+  const collapsedRef = useRef(props.collapsed);
+  collapsedRef.current = props.collapsed;
+  const onToggleCollapseRef = useRef(props.onToggleCollapse);
+  onToggleCollapseRef.current = props.onToggleCollapse;
+
   useEffect(() => {
-    if (!props.panelFocusNonce) return;
+    const nonce = props.panelFocusNonce ?? 0;
+    if (!nonce || nonce === lastHandledFocusNonceRef.current) return;
+    lastHandledFocusNonceRef.current = nonce;
+
     const pid = props.activeRightPanel;
     const resolved: PanelId = pid === 'paragraph' ? 'character' : pid;
-    if (props.onToggleCollapse && props.collapsed) props.onToggleCollapse();
-    else setLocalCollapsed(false);
+    if (onToggleCollapseRef.current) {
+      if (collapsedRef.current) onToggleCollapseRef.current();
+    } else {
+      setLocalCollapsed(false);
+    }
     setFloatingShaded(false);
 
     if (STACK_TOP_TABS.includes(resolved)) {
@@ -315,7 +363,7 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
     } else {
       setStackedMode(false);
     }
-  }, [props.panelFocusNonce, props.activeRightPanel, props.collapsed, props.onToggleCollapse]);
+  }, [props.panelFocusNonce, props.activeRightPanel]);
 
   const selectRailPanel = (pid: PanelId) => {
     const resolved: PanelId = pid === 'paragraph' ? 'character' : pid;

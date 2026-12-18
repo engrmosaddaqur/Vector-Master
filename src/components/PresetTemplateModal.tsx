@@ -13,9 +13,8 @@ import {
 import { createNewDocument, pxToUnit, unitToPx } from '../engine/documentFactory';
 import { nextId } from '../engine/pathEngine';
 import { ProjectSummary, UnitType, VectorDocument } from '../engine/types';
-import { renderDocumentThumbnailSvg } from '../export/exportEngine';
 import { COLOR_PALETTE_PRESETS, DOCUMENT_PRESETS, DocumentPreset } from '../presets/presetsData';
-import { DESIGN_TEMPLATES } from '../presets/templatesData';
+import { DESIGN_TEMPLATES, getTemplateThumbnailUrl } from '../presets/templatesData';
 import {
   deleteProjectFromStore,
   listProjectsFromStore,
@@ -61,6 +60,7 @@ export const PresetTemplateModal: React.FC<PresetTemplateModalProps> = ({
   const [category, setCategory] = useState<StudioCategory>(() => mapInitialCategory(initialTab));
   const [templateCat, setTemplateCat] = useState('All');
   const [templateSearch, setTemplateSearch] = useState('');
+  const [templateLimit, setTemplateLimit] = useState(24);
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [projectError, setProjectError] = useState<string | null>(null);
   const [selectedPresetId, setSelectedPresetId] = useState<string>('a4-portrait');
@@ -99,14 +99,6 @@ export const PresetTemplateModal: React.FC<PresetTemplateModalProps> = ({
       refreshProjects();
     }
   }, [isOpen]);
-
-  const templateThumbUrls = useMemo(() => {
-    const out: Record<string, string> = {};
-    for (const tpl of DESIGN_TEMPLATES) {
-      out[tpl.id] = svgToDataUrl(renderDocumentThumbnailSvg(tpl.build()));
-    }
-    return out;
-  }, []);
 
   if (!isOpen) return null;
 
@@ -179,7 +171,38 @@ export const PresetTemplateModal: React.FC<PresetTemplateModalProps> = ({
       ? DOCUMENT_PRESETS.slice(0, 6)
       : DOCUMENT_PRESETS.filter((p) => p.category === category);
 
-  const templateCategories = ['All', ...Array.from(new Set(DESIGN_TEMPLATES.map((t) => t.category)))];
+  const templateCategoryCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const t of DESIGN_TEMPLATES) {
+      map.set(t.category, (map.get(t.category) ?? 0) + 1);
+    }
+    return map;
+  }, []);
+
+  const templateCategories = useMemo(
+    () => ['All', ...Array.from(templateCategoryCounts.keys())],
+    [templateCategoryCounts]
+  );
+
+  const filteredDesignTemplates = useMemo(() => {
+    const q = templateSearch.trim().toLowerCase();
+    return DESIGN_TEMPLATES.filter((t) => {
+      const catOk = templateCat === 'All' || t.category === templateCat;
+      const qOk =
+        !q ||
+        t.name.toLowerCase().includes(q) ||
+        t.category.toLowerCase().includes(q) ||
+        t.description.toLowerCase().includes(q) ||
+        `${t.width}x${t.height}`.includes(q);
+      return catOk && qOk;
+    });
+  }, [templateCat, templateSearch]);
+
+  const visibleTemplates = useMemo(
+    () => filteredDesignTemplates.slice(0, templateLimit),
+    [filteredDesignTemplates, templateLimit]
+  );
+
   const isPresetMode = category !== 'Saved' && category !== 'Templates';
 
   return (
@@ -469,71 +492,109 @@ export const PresetTemplateModal: React.FC<PresetTemplateModalProps> = ({
         {category === 'Templates' && (
           <div className="flex-1 overflow-y-auto p-5 space-y-5 bg-[var(--vm-bg-app)]/50">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-1.5 flex-wrap">
-                {templateCategories.map((cat) => (
-                  <button
-                    key={cat}
-                    type="button"
-                    onClick={() => setTemplateCat(cat)}
-                    className={`px-2.5 py-1 rounded-md text-xs font-medium border ${
-                      templateCat === cat
-                        ? 'bg-sky-600 text-white border-sky-500'
-                        : 'bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)] border-[var(--vm-border)]'
-                    }`}
-                  >
-                    {cat}
-                  </button>
-                ))}
+              <div>
+                <div className="text-xs font-semibold text-[var(--vm-text-primary)]">
+                  Offline Editable Document Presets ({DESIGN_TEMPLATES.length} Ready-Made Masters)
+                </div>
+                <div className="text-[11px] text-[var(--vm-text-muted)]">
+                  Select any layout and click text, logos, colors, or QR blocks on the canvas to edit &amp; replace details.
+                </div>
               </div>
-              <div className="relative w-56">
+              <div className="relative w-full sm:w-64">
                 <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--vm-text-muted)]" />
                 <input
                   type="text"
                   value={templateSearch}
-                  onChange={(e) => setTemplateSearch(e.target.value)}
-                  placeholder="Search templates..."
-                  className="w-full pl-8 pr-2.5 py-1 rounded-md bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] text-xs"
+                  onChange={(e) => {
+                    setTemplateSearch(e.target.value);
+                    setTemplateLimit(24);
+                  }}
+                  placeholder="Search cards, brochures, banners..."
+                  className="w-full pl-8 pr-2.5 py-1.5 rounded-md bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] text-xs"
                 />
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-              {DESIGN_TEMPLATES.filter((t) => {
-                const catOk = templateCat === 'All' || t.category === templateCat;
-                const q = templateSearch.trim().toLowerCase();
-                const qOk = !q || t.name.toLowerCase().includes(q) || t.description.toLowerCase().includes(q);
-                return catOk && qOk;
-              }).map((tpl) => (
-                <div
-                  key={tpl.id}
-                  className="rounded-xl bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] hover:border-sky-500 transition-colors overflow-hidden flex flex-col justify-between"
-                >
-                  <div className="aspect-[16/10] bg-white p-3 flex items-center justify-center overflow-hidden border-b border-[var(--vm-border-subtle)]">
-                    <img src={templateThumbUrls[tpl.id]} alt={tpl.name} className="max-w-full max-h-full object-contain" />
-                  </div>
-                  <div className="p-3.5 space-y-2.5">
-                    <div className="flex items-center justify-between text-[11px] text-[var(--vm-text-muted)]">
-                      <span>{tpl.category}</span>
-                      <span className="font-mono-tabular">
-                        {tpl.width}×{tpl.height} px
-                      </span>
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {templateCategories.map((cat) => {
+                const count = cat === 'All' ? DESIGN_TEMPLATES.length : templateCategoryCounts.get(cat) ?? 0;
+                return (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => {
+                      setTemplateCat(cat);
+                      setTemplateLimit(cat === 'All' ? 24 : 48);
+                    }}
+                    className={`px-2.5 py-1 rounded-md text-xs font-medium border whitespace-nowrap shrink-0 transition-colors ${
+                      templateCat === cat
+                        ? 'bg-sky-600 text-white border-sky-500'
+                        : 'bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)] border-[var(--vm-border)] hover:border-sky-500/60'
+                    }`}
+                  >
+                    {cat} <span className="font-mono-tabular opacity-80">({count})</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {filteredDesignTemplates.length === 0 ? (
+              <div className="py-12 text-center text-xs text-[var(--vm-text-muted)]">
+                No templates match "{templateSearch}". Clear search or pick another category.
+              </div>
+            ) : (
+              <>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {visibleTemplates.map((tpl) => (
+                    <div
+                      key={tpl.id}
+                      className="rounded-xl bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] hover:border-sky-500 transition-colors overflow-hidden flex flex-col justify-between"
+                    >
+                      <div className="aspect-[16/10] bg-white p-3 flex items-center justify-center overflow-hidden border-b border-[var(--vm-border-subtle)]">
+                        <img
+                          src={getTemplateThumbnailUrl(tpl)}
+                          alt={tpl.name}
+                          loading="lazy"
+                          className="max-w-full max-h-full object-contain"
+                        />
+                      </div>
+                      <div className="p-3.5 space-y-2.5">
+                        <div className="flex items-center justify-between text-[11px] text-[var(--vm-text-muted)] gap-2">
+                          <span className="truncate">{tpl.category}</span>
+                          <span className="font-mono-tabular shrink-0">
+                            {tpl.width}×{tpl.height} px{tpl.artboards && tpl.artboards > 1 ? ` · ${tpl.artboards}p` : ''}
+                          </span>
+                        </div>
+                        <div className="font-display font-bold text-sm truncate">{tpl.name}</div>
+                        <p className="text-xs text-[var(--vm-text-secondary)] leading-relaxed line-clamp-2">{tpl.description}</p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onCreateDocument(tpl.build(), `Template: ${tpl.name}`);
+                            onClose();
+                          }}
+                          className="w-full py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-medium whitespace-nowrap shrink-0"
+                        >
+                          Use &amp; Edit Template
+                        </button>
+                      </div>
                     </div>
-                    <div className="font-display font-bold text-sm">{tpl.name}</div>
-                    <p className="text-xs text-[var(--vm-text-secondary)] leading-relaxed">{tpl.description}</p>
+                  ))}
+                </div>
+
+                {visibleTemplates.length < filteredDesignTemplates.length && (
+                  <div className="flex justify-center pt-2">
                     <button
                       type="button"
-                      onClick={() => {
-                        onCreateDocument(tpl.build(), `Template: ${tpl.name}`);
-                        onClose();
-                      }}
-                      className="w-full py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-medium"
+                      onClick={() => setTemplateLimit((n) => n + 24)}
+                      className="px-4 py-2 rounded-lg bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500 text-xs font-medium whitespace-nowrap shrink-0"
                     >
-                      Use This Template
+                      Show More ({filteredDesignTemplates.length - visibleTemplates.length} remaining)
                     </button>
                   </div>
-                </div>
-              ))}
-            </div>
+                )}
+              </>
+            )}
 
             <div className="pt-4 border-t border-[var(--vm-border)]">
               <h3 className="text-xs font-semibold text-[var(--vm-text-secondary)] mb-2">

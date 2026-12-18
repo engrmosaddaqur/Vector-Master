@@ -351,6 +351,19 @@ export function deleteAnchorAt(pathData: PathData, index: number): PathData {
   return { ...pathData, points };
 }
 
+export function deleteSelectedAnchorsOnPath(pathData: PathData, indices: number[]): PathData {
+  if (pathData.points.length <= 2 || indices.length === 0) return pathData;
+  const uniqueDesc = Array.from(new Set(indices))
+    .filter((i) => i >= 0 && i < pathData.points.length)
+    .sort((a, b) => b - a);
+  let nextPoints = [...pathData.points];
+  for (const idx of uniqueDesc) {
+    if (nextPoints.length <= 2) break;
+    nextPoints.splice(idx, 1);
+  }
+  return { ...pathData, points: nextPoints };
+}
+
 export function toggleAnchorPointType(point: AnchorPoint): AnchorPoint {
   if (point.pointType === 'corner') {
     const defaultLen = 28;
@@ -367,6 +380,134 @@ export function toggleAnchorPointType(point: AnchorPoint): AnchorPoint {
     inHandle: undefined,
     outHandle: undefined,
   };
+}
+
+export function setAnchorPointTypeOnPath(
+  pathData: PathData,
+  pointIndex: number,
+  targetType: AnchorPoint['pointType']
+): PathData {
+  const next = structuredClone(pathData);
+  const pt = next.points[pointIndex];
+  if (!pt) return next;
+
+  if (targetType === 'corner') {
+    pt.pointType = 'corner';
+    return next;
+  }
+
+  // Smooth or Symmetric: ensure collinear opposite handles exist
+  let inH = pt.inHandle;
+  let outH = pt.outHandle;
+  if ((!inH || (inH.dx === 0 && inH.dy === 0)) && (!outH || (outH.dx === 0 && outH.dy === 0))) {
+    const auto = computeSmoothHandlesForAnchor(next, pointIndex, 0.35);
+    inH = auto.inHandle ?? { dx: -24, dy: 0 };
+    outH = auto.outHandle ?? { dx: 24, dy: 0 };
+  } else if (outH && (outH.dx !== 0 || outH.dy !== 0) && (!inH || (inH.dx === 0 && inH.dy === 0))) {
+    inH = { dx: -outH.dx, dy: -outH.dy };
+  } else if (inH && (inH.dx !== 0 || inH.dy !== 0) && (!outH || (outH.dx === 0 && outH.dy === 0))) {
+    outH = { dx: -inH.dx, dy: -inH.dy };
+  }
+
+  if (targetType === 'symmetric' && inH && outH) {
+    const avgLen = (Math.hypot(inH.dx, inH.dy) + Math.hypot(outH.dx, outH.dy)) / 2 || 24;
+    const ux = outH.dx / (Math.hypot(outH.dx, outH.dy) || 1);
+    const uy = outH.dy / (Math.hypot(outH.dx, outH.dy) || 1);
+    pt.outHandle = { dx: Number((ux * avgLen).toFixed(2)), dy: Number((uy * avgLen).toFixed(2)) };
+    pt.inHandle = { dx: Number((-ux * avgLen).toFixed(2)), dy: Number((-uy * avgLen).toFixed(2)) };
+  } else if (inH && outH) {
+    const outLen = Math.hypot(outH.dx, outH.dy) || 24;
+    const inLen = Math.hypot(inH.dx, inH.dy) || 24;
+    const ux = outH.dx / outLen;
+    const uy = outH.dy / outLen;
+    pt.outHandle = { dx: Number((ux * outLen).toFixed(2)), dy: Number((uy * outLen).toFixed(2)) };
+    pt.inHandle = { dx: Number((-ux * inLen).toFixed(2)), dy: Number((-uy * inLen).toFixed(2)) };
+  }
+
+  pt.pointType = targetType;
+  return next;
+}
+
+export function retractAnchorHandlesOnPath(pathData: PathData, indices: number[]): PathData {
+  const set = new Set(indices);
+  return {
+    ...pathData,
+    points: pathData.points.map((pt, idx) =>
+      set.has(idx)
+        ? {
+            ...pt,
+            pointType: 'corner',
+            inHandle: undefined,
+            outHandle: undefined,
+          }
+        : pt
+    ),
+  };
+}
+
+export function updateAnchorVertexOnPath(
+  pathData: PathData,
+  pointIndex: number,
+  patch: {
+    x?: number;
+    y?: number;
+    pointType?: AnchorPoint['pointType'];
+    inHandle?: { dx: number; dy: number } | null;
+    outHandle?: { dx: number; dy: number } | null;
+  }
+): PathData {
+  let next = structuredClone(pathData);
+  if (!next.points[pointIndex]) return next;
+
+  if (patch.pointType !== undefined && patch.pointType !== next.points[pointIndex].pointType) {
+    next = setAnchorPointTypeOnPath(next, pointIndex, patch.pointType);
+  }
+
+  const pt = next.points[pointIndex];
+  if (patch.x !== undefined && Number.isFinite(patch.x)) pt.x = Number(patch.x.toFixed(2));
+  if (patch.y !== undefined && Number.isFinite(patch.y)) pt.y = Number(patch.y.toFixed(2));
+
+  if (patch.inHandle === null) {
+    pt.inHandle = undefined;
+  } else if (patch.inHandle !== undefined) {
+    pt.inHandle = { dx: Number(patch.inHandle.dx.toFixed(2)), dy: Number(patch.inHandle.dy.toFixed(2)) };
+    const len = Math.hypot(pt.inHandle.dx, pt.inHandle.dy);
+    if (len > 0.01) {
+      if (pt.pointType === 'symmetric') {
+        pt.outHandle = { dx: -pt.inHandle.dx, dy: -pt.inHandle.dy };
+      } else if (pt.pointType === 'smooth' && pt.outHandle) {
+        const outLen = Math.hypot(pt.outHandle.dx, pt.outHandle.dy);
+        if (outLen > 0.01) {
+          pt.outHandle = {
+            dx: Number(((-pt.inHandle.dx / len) * outLen).toFixed(2)),
+            dy: Number(((-pt.inHandle.dy / len) * outLen).toFixed(2)),
+          };
+        }
+      }
+    }
+  }
+
+  if (patch.outHandle === null) {
+    pt.outHandle = undefined;
+  } else if (patch.outHandle !== undefined) {
+    pt.outHandle = { dx: Number(patch.outHandle.dx.toFixed(2)), dy: Number(patch.outHandle.dy.toFixed(2)) };
+    const len = Math.hypot(pt.outHandle.dx, pt.outHandle.dy);
+    if (len > 0.01) {
+      if (pt.pointType === 'symmetric') {
+        pt.inHandle = { dx: -pt.outHandle.dx, dy: -pt.outHandle.dy };
+      } else if (pt.pointType === 'smooth' && pt.inHandle) {
+        const inLen = Math.hypot(pt.inHandle.dx, pt.inHandle.dy);
+        if (inLen > 0.01) {
+          pt.inHandle = {
+            dx: Number(((-pt.outHandle.dx / len) * inLen).toFixed(2)),
+            dy: Number(((-pt.outHandle.dy / len) * inLen).toFixed(2)),
+          };
+        }
+      }
+    }
+  }
+
+  return next;
 }
 
 export function smoothPathPoints(points: AnchorPoint[], iterations = 1): AnchorPoint[] {
@@ -1491,4 +1632,133 @@ export function splitObjectBoundsIntoGrid(
   }
   return out;
 }
+
+export function nudgeAnchorPointsOnPath(
+  pd: PathData,
+  indices: number[],
+  dx: number,
+  dy: number
+): PathData {
+  const set = new Set(indices);
+  return {
+    ...pd,
+    points: pd.points.map((p, idx) =>
+      set.has(idx)
+        ? {
+            ...p,
+            x: Number((p.x + dx).toFixed(2)),
+            y: Number((p.y + dy).toFixed(2)),
+          }
+        : p
+    ),
+  };
+}
+
+export function alignAnchorPointsOnPath(
+  pd: PathData,
+  indices: number[],
+  mode: 'left' | 'center' | 'right' | 'top' | 'middle' | 'bottom'
+): PathData {
+  const valid = Array.from(new Set(indices)).filter((i) => i >= 0 && i < pd.points.length);
+  if (valid.length < 2) return pd;
+  const xs = valid.map((i) => pd.points[i].x);
+  const ys = valid.map((i) => pd.points[i].y);
+  const minX = Math.min(...xs);
+  const maxX = Math.max(...xs);
+  const minY = Math.min(...ys);
+  const maxY = Math.max(...ys);
+  const targetX = mode === 'left' ? minX : mode === 'right' ? maxX : (minX + maxX) / 2;
+  const targetY = mode === 'top' ? minY : mode === 'bottom' ? maxY : (minY + maxY) / 2;
+  const isHorizontalAlign = mode === 'left' || mode === 'center' || mode === 'right';
+  const set = new Set(valid);
+  return {
+    ...pd,
+    points: pd.points.map((p, idx) =>
+      set.has(idx)
+        ? {
+            ...p,
+            x: isHorizontalAlign ? Number(targetX.toFixed(2)) : p.x,
+            y: !isHorizontalAlign ? Number(targetY.toFixed(2)) : p.y,
+          }
+        : p
+    ),
+  };
+}
+
+export function distributeAnchorPointsOnPath(
+  pd: PathData,
+  indices: number[],
+  axis: 'horizontal' | 'vertical'
+): PathData {
+  const valid = Array.from(new Set(indices)).filter((i) => i >= 0 && i < pd.points.length);
+  if (valid.length < 3) return pd;
+  const sorted = [...valid].sort((a, b) =>
+    axis === 'horizontal' ? pd.points[a].x - pd.points[b].x : pd.points[a].y - pd.points[b].y
+  );
+  const firstVal = axis === 'horizontal' ? pd.points[sorted[0]].x : pd.points[sorted[0]].y;
+  const lastVal =
+    axis === 'horizontal'
+      ? pd.points[sorted[sorted.length - 1]].x
+      : pd.points[sorted[sorted.length - 1]].y;
+  const next = structuredClone(pd);
+  sorted.forEach((ptIdx, orderIdx) => {
+    const t = orderIdx / (sorted.length - 1);
+    const val = Number((firstVal + (lastVal - firstVal) * t).toFixed(2));
+    if (axis === 'horizontal') next.points[ptIdx].x = val;
+    else next.points[ptIdx].y = val;
+  });
+  return next;
+}
+
+export function reversePathDirection(pd: PathData): PathData {
+  return {
+    ...pd,
+    points: [...pd.points]
+      .reverse()
+      .map((pt) => ({
+        ...pt,
+        inHandle: pt.outHandle ? { ...pt.outHandle } : undefined,
+        outHandle: pt.inHandle ? { ...pt.inHandle } : undefined,
+      })),
+  };
+}
+
+export function setFirstVertexOnPath(pd: PathData, index: number): PathData {
+  if (index <= 0 || index >= pd.points.length) return pd;
+  if (!pd.closed) {
+    return index === pd.points.length - 1 ? reversePathDirection(pd) : pd;
+  }
+  return {
+    ...pd,
+    points: [...pd.points.slice(index), ...pd.points.slice(0, index)],
+  };
+}
+
+export function togglePathClosed(pd: PathData): PathData {
+  return { ...pd, closed: !pd.closed };
+}
+
+export function splitPathAtVertex(pd: PathData, vertexIndex: number): [PathData, PathData] | [PathData] {
+  if (vertexIndex < 0 || vertexIndex >= pd.points.length || pd.points.length < 3) return [pd];
+  if (pd.closed) {
+    const rotated = [...pd.points.slice(vertexIndex), ...pd.points.slice(0, vertexIndex)];
+    const tailCopy: AnchorPoint = {
+      ...structuredClone(rotated[0]),
+      id: nextId(),
+    };
+    return [{ closed: false, points: [...rotated, tailCopy] }];
+  }
+  if (vertexIndex === 0 || vertexIndex === pd.points.length - 1) return [pd];
+  const first: PathData = {
+    closed: false,
+    points: structuredClone(pd.points.slice(0, vertexIndex + 1)),
+  };
+  const second: PathData = {
+    closed: false,
+    points: structuredClone(pd.points.slice(vertexIndex)),
+  };
+  second.points[0].id = nextId();
+  return [first, second];
+}
+
 

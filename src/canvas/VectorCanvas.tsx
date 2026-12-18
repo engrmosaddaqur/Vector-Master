@@ -876,6 +876,36 @@ interface VectorCanvasProps {
   onModifyAnchor: (action: 'add' | 'delete' | 'convert' | 'smooth' | 'split', objId: string, idx: number, tParam?: number) => void;
   onRoundAnchorCorners?: (objId: string, pointIndices: number[], radius: number) => void;
   onSmoothAnchorPoint?: (objId: string, pointIndices: number[], tension?: number) => void;
+  onUpdateSelectedVertex?: (
+    objId: string,
+    pointIndex: number,
+    patch: {
+      worldX?: number;
+      worldY?: number;
+      pointType?: AnchorPoint['pointType'];
+      inHandle?: { dx: number; dy: number } | null;
+      outHandle?: { dx: number; dy: number } | null;
+      retractHandles?: boolean;
+    }
+  ) => void;
+  onSetAnchorsPointType?: (pointType: AnchorPoint['pointType'], retractHandles?: boolean) => void;
+  onDeleteSelectedAnchors?: () => void;
+  onAlignSelectedAnchors?: (
+    mode:
+      | 'left'
+      | 'center'
+      | 'right'
+      | 'top'
+      | 'middle'
+      | 'bottom'
+      | 'average-h'
+      | 'average-v'
+      | 'average-both'
+      | 'distribute-h'
+      | 'distribute-v'
+  ) => void;
+  onTransformPathTopology?: (op: 'reverse' | 'toggle-closed' | 'set-start' | 'split-at-vertex') => void;
+  onSelectAdjacentVertex?: (delta: -1 | 1) => void;
   onApplyRepeatGrid?: (rows: number, cols: number, gap: number, radialCount?: number) => void;
   onRequestOpenQrModal?: (x?: number, y?: number) => void;
   onApplyPathfinderUnite: (explicitIds?: string[]) => void;
@@ -1078,6 +1108,12 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
   onModifyAnchor,
   onRoundAnchorCorners,
   onSmoothAnchorPoint,
+  onUpdateSelectedVertex,
+  onSetAnchorsPointType,
+  onDeleteSelectedAnchors,
+  onAlignSelectedAnchors,
+  onTransformPathTopology,
+  onSelectAdjacentVertex,
   onApplyRepeatGrid,
   onRequestOpenQrModal,
   onApplyPathfinderUnite,
@@ -1195,17 +1231,23 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
   }, []);
 
   useEffect(() => {
-    if (activeTool !== 'add-anchor' && addAnchorHover) {
-      setAddAnchorHover(null);
+    if (activeTool !== 'add-anchor') {
+      setAddAnchorHover((prev) => (prev === null ? prev : null));
     }
-  }, [activeTool, addAnchorHover]);
+  }, [activeTool]);
 
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
     const measure = () => {
       const r = el.getBoundingClientRect();
-      setViewportSize({ width: Math.max(100, r.width), height: Math.max(100, r.height) });
+      const nextW = Math.max(100, r.width);
+      const nextH = Math.max(100, r.height);
+      setViewportSize((prev) =>
+        Math.abs(prev.width - nextW) < 0.01 && Math.abs(prev.height - nextH) < 0.01
+          ? prev
+          : { width: nextW, height: nextH }
+      );
     };
     measure();
     const ro = new ResizeObserver(measure);
@@ -1217,7 +1259,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     (clientX: number, clientY: number): Point2D => {
       const rect = containerRef.current?.getBoundingClientRect();
       if (!rect) return { x: 0, y: 0 };
-      const rulerOffset = view.showRulers && !isTouchLayout ? 24 : 0;
+      const rulerOffset = view.showRulers ? 24 : 0;
       const centerX = (rect.width - rulerOffset) / 2;
       const centerY = (rect.height - rulerOffset) / 2;
       const sx = clientX - rect.left - rulerOffset - centerX - view.panX;
@@ -1227,7 +1269,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         y: sy / view.zoom + activeArtboard.height / 2 + activeArtboard.y,
       };
     },
-    [activeArtboard, isTouchLayout, view.panX, view.panY, view.showRulers, view.zoom]
+    [activeArtboard, view.panX, view.panY, view.showRulers, view.zoom]
   );
 
   // Geometry snap index excluding currently moving/resized objects; frozen during active 60fps geometry drags
@@ -1326,10 +1368,10 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
   );
 
   useEffect(() => {
-    if (activeTool !== 'pen' && activeTool !== 'curvature' && penPoints.length > 0) {
-      setPenPoints([]);
+    if (activeTool !== 'pen' && activeTool !== 'curvature') {
+      setPenPoints((prev) => (prev.length === 0 ? prev : []));
     }
-  }, [activeTool, penPoints.length]);
+  }, [activeTool]);
 
   // Spacebar pan + Enter/Escape for Pen
   useEffect(() => {
@@ -1562,7 +1604,10 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
             activeTool === 'corner-radius' ||
             activeTool === 'smooth' ||
             activeTool === 'width' ||
-            activeTool === 'eyedropper') &&
+            activeTool === 'eyedropper' ||
+            activeTool === 'touch-type' ||
+            activeTool === 'liquify' ||
+            activeTool === 'puppet-warp') &&
           obj.type === 'group' &&
           obj.childrenIds
         ) {
@@ -2790,7 +2835,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     }
 
     if (drag.kind === 'guide-drag') {
-      const rOff = view.showRulers && !isTouchLayout ? 24 : 0;
+      const rOff = view.showRulers ? 24 : 0;
       const overRuler = rect
         ? drag.orientation === 'horizontal'
           ? e.clientY - rect.top < rOff
@@ -3541,15 +3586,48 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         const pt = pd.points[drag.pointIndex];
         if (!pt) return;
         const localPt = worldToObjectLocal(orig, world);
+        let hdx = localPt.x - pt.x;
+        let hdy = localPt.y - pt.y;
+        if (shiftHeld) {
+          const len = Math.hypot(hdx, hdy);
+          const snapAng = Math.round(Math.atan2(hdy, hdx) / (Math.PI / 4)) * (Math.PI / 4);
+          hdx = Math.cos(snapAng) * len;
+          hdy = Math.sin(snapAng) * len;
+        }
+        if (altHeld) {
+          pt.pointType = 'corner';
+        }
         if (drag.part === 'in') {
-          pt.inHandle = { dx: localPt.x - pt.x, dy: localPt.y - pt.y };
-          if (pt.pointType === 'symmetric') {
-            pt.outHandle = { dx: -(localPt.x - pt.x), dy: -(localPt.y - pt.y) };
+          pt.inHandle = { dx: Number(hdx.toFixed(2)), dy: Number(hdy.toFixed(2)) };
+          if (!altHeld) {
+            if (pt.pointType === 'symmetric') {
+              pt.outHandle = { dx: Number((-hdx).toFixed(2)), dy: Number((-hdy).toFixed(2)) };
+            } else if (pt.pointType === 'smooth' && pt.outHandle) {
+              const inLen = Math.hypot(hdx, hdy) || 1;
+              const outLen = Math.hypot(pt.outHandle.dx, pt.outHandle.dy);
+              if (outLen > 0.01) {
+                pt.outHandle = {
+                  dx: Number(((-hdx / inLen) * outLen).toFixed(2)),
+                  dy: Number(((-hdy / inLen) * outLen).toFixed(2)),
+                };
+              }
+            }
           }
         } else if (drag.part === 'out') {
-          pt.outHandle = { dx: localPt.x - pt.x, dy: localPt.y - pt.y };
-          if (pt.pointType === 'symmetric') {
-            pt.inHandle = { dx: -(localPt.x - pt.x), dy: -(localPt.y - pt.y) };
+          pt.outHandle = { dx: Number(hdx.toFixed(2)), dy: Number(hdy.toFixed(2)) };
+          if (!altHeld) {
+            if (pt.pointType === 'symmetric') {
+              pt.inHandle = { dx: Number((-hdx).toFixed(2)), dy: Number((-hdy).toFixed(2)) };
+            } else if (pt.pointType === 'smooth' && pt.inHandle) {
+              const outLen = Math.hypot(hdx, hdy) || 1;
+              const inLen = Math.hypot(pt.inHandle.dx, pt.inHandle.dy);
+              if (inLen > 0.01) {
+                pt.inHandle = {
+                  dx: Number(((-hdx / outLen) * inLen).toFixed(2)),
+                  dy: Number(((-hdy / outLen) * inLen).toFixed(2)),
+                };
+              }
+            }
           }
         }
         obj.type = 'path';
@@ -4730,14 +4808,31 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
   }, [drag.kind]);
 
   // Compute SVG stage transform
-  const rulerOffset = view.showRulers && !isTouchLayout ? 24 : 0;
+  const rulerOffset = view.showRulers ? 24 : 0;
 
   return (
     <div
       ref={containerRef}
       className="relative flex-1 h-full overflow-hidden bg-[var(--vm-bg-canvas-void)] select-none touch-none"
       onWheel={handleWheel}
-      onDoubleClick={() => {
+      onDoubleClick={(e) => {
+        if (activeTool === 'direct-select') {
+          const wPt = clientToWorld(e.clientX, e.clientY);
+          const hitObj = hitTestWorld(wPt);
+          if (hitObj && hitObj.type !== 'group' && hitObj.type !== 'image' && hitObj.type !== 'text') {
+            const pd = hitObj.pathData ?? shapeToPathData(hitObj);
+            const local = worldToObjectLocal(hitObj, wPt);
+            const match = findClosestSegmentOnPath(pd, local);
+            if (match.distance <= 14 / Math.max(0.1, view.zoom)) {
+              onModifyAnchor('add', hitObj.id, match.segmentIndex, match.t);
+              const nextSel = { objId: hitObj.id, pointIndex: match.segmentIndex + 1 };
+              setSelectedAnchor(nextSel);
+              setSelectedAnchors([nextSel]);
+              onSetStatus(`Inserted vertex #${match.segmentIndex + 2} on "${hitObj.name}"`);
+              return;
+            }
+          }
+        }
         if (activeTool === 'group-select' && selectedObjects.length === 1 && selectedObjects[0].parentId) {
           setSelectedIds([selectedObjects[0].parentId]);
           onSetStatus('Selected parent group');
@@ -4792,7 +4887,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       }}
     >
       {/* Calibrated Top & Left Precision Rulers (px / mm / in) + Interactive Guides */}
-      {view.showRulers && !isTouchLayout && (
+      {view.showRulers && (
         <RulersOverlay
           containerWidth={viewportSize.width}
           containerHeight={viewportSize.height}
@@ -7184,12 +7279,40 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                             </g>
                           )}
 
+                          {/* Start Vertex (#1) origin indicator ring */}
+                          {idx === 0 && (
+                            <circle
+                              cx={wx}
+                              cy={wy}
+                              r={r * 1.65}
+                              fill="none"
+                              stroke="#10B981"
+                              strokeWidth={1.25 / view.zoom}
+                              pointerEvents="none"
+                            />
+                          )}
+
+                          {/* Selected Vertex outer focus halo */}
+                          {isSel && (
+                            <circle
+                              cx={wx}
+                              cy={wy}
+                              r={r * 2.05}
+                              fill="none"
+                              stroke="#38BDF8"
+                              strokeWidth={1.25 / view.zoom}
+                              strokeDasharray={`${2.5 / view.zoom} ${2 / view.zoom}`}
+                              pointerEvents="none"
+                            />
+                          )}
+
                           <rect
                             x={wx - r}
                             y={wy - r}
                             width={r * 2}
                             height={r * 2}
-                            rx={activeTool === 'smooth' ? r : 0}
+                            rx={activeTool === 'smooth' || pt.pointType === 'smooth' ? r : 0}
+                            transform={pt.pointType === 'symmetric' && activeTool !== 'smooth' ? `rotate(45 ${wx} ${wy})` : undefined}
                             fill={
                               activeTool === 'smooth'
                                 ? '#10B981'
@@ -7197,9 +7320,38 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                                   ? '#0EA5E9'
                                   : '#FFFFFF'
                             }
-                            stroke={activeTool === 'smooth' ? '#FFFFFF' : '#0284C7'}
+                            stroke={
+                              activeTool === 'smooth'
+                                ? '#FFFFFF'
+                                : isSel
+                                  ? '#FFFFFF'
+                                  : pt.pointType === 'symmetric'
+                                    ? '#A855F7'
+                                    : '#0284C7'
+                            }
                             strokeWidth={1.5 / view.zoom}
                             style={{ cursor: activeTool === 'smooth' || activeTool === 'corner-radius' ? 'grab' : 'pointer' }}
+                            onDoubleClick={(e) => {
+                              e.stopPropagation();
+                              if (activeTool === 'direct-select' || activeTool === 'convert-anchor') {
+                                const order: Array<AnchorPoint['pointType']> = ['corner', 'smooth', 'symmetric'];
+                                const nextType = order[(order.indexOf(pt.pointType) + 1) % order.length];
+                                setSelectedAnchor({ objId: obj.id, pointIndex: idx });
+                                setSelectedAnchors([{ objId: obj.id, pointIndex: idx }]);
+                                onUpdateSelectedVertex?.(obj.id, idx, { pointType: nextType });
+                                onSetStatus(`Vertex #${idx + 1} converted to ${nextType}`);
+                              }
+                            }}
+                            onContextMenu={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              const clicked = { objId: obj.id, pointIndex: idx };
+                              if (!selectedAnchors.some((a) => a.objId === obj.id && a.pointIndex === idx)) {
+                                setSelectedAnchors([clicked]);
+                              }
+                              setSelectedAnchor(clicked);
+                              setContextMenu({ x: e.clientX, y: e.clientY });
+                            }}
                             onPointerDown={(e) => {
                               if (e.pointerType === 'mouse' && e.button !== 0) return;
                               e.stopPropagation();
@@ -8059,6 +8211,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         drag.kind === 'live-rect-corner' ||
         drag.kind === 'text-path-offset' ||
         drag.kind === 'anchor-smooth' ||
+        drag.kind === 'anchor-drag' ||
         drag.kind === 'reflect-axis' ||
         drag.kind === 'measure' ||
         drag.kind === 'gradient-draw' ||
@@ -8073,6 +8226,28 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
             top: Math.max(28, cursorScreen.y + 18),
           }}
         >
+          {drag.kind === 'anchor-drag' && (() => {
+            const obj = doc.objects[drag.objId];
+            const pd = obj ? (obj.pathData ?? shapeToPathData(obj)) : null;
+            const pt = pd?.points[drag.pointIndex];
+            if (!obj || !pt) return null;
+            if (drag.part === 'point') {
+              const wPt = objectLocalToWorld(obj, pt);
+              return (
+                <span className="text-sky-300">
+                  Vertex #{drag.pointIndex + 1}: {pxToUnit(wPt.x - activeArtboard.x, doc.units)}, {pxToUnit(wPt.y - activeArtboard.y, doc.units)} {doc.units}
+                </span>
+              );
+            }
+            const h = drag.part === 'in' ? pt.inHandle : pt.outHandle;
+            const hLen = h ? Math.hypot(h.dx, h.dy) : 0;
+            const hAng = h ? ((-Math.atan2(h.dy, h.dx) * 180) / Math.PI + 360) % 360 : 0;
+            return (
+              <span className="text-sky-300">
+                {drag.part === 'in' ? 'In' : 'Out'} Handle: {Math.round(hLen)} px · {hAng.toFixed(0)}° · {pt.pointType} (Alt: Break)
+              </span>
+            );
+          })()}
           {drag.kind === 'gradient-draw' && (() => {
             const g = doc.gradients[drag.gradientId];
             return (
@@ -8207,34 +8382,248 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         </div>
       )}
 
-      {/* Pen Tool Floating Finish Pill when drawing */}
+      {/* Pen Tool Floating Finish HUD when drawing */}
       {penPoints.length > 0 && (
-        <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 px-3 py-2 rounded-lg bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] shadow-lg text-xs">
-          <span className="text-[var(--vm-text-secondary)]">
-            Pen: {penPoints.length} point{penPoints.length > 1 ? 's' : ''}
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          className="absolute bottom-4 left-1/2 -translate-x-1/2 z-30 max-w-[96%] overflow-x-auto flex items-center gap-2 px-3 py-2 rounded-lg bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] shadow-lg text-xs"
+        >
+          <span className="text-[var(--vm-text-secondary)] font-mono-tabular whitespace-nowrap">
+            {activeTool === 'curvature' ? 'Curve' : 'Pen'}: {penPoints.length} pt{penPoints.length > 1 ? 's' : ''}
           </span>
           <button
+            type="button"
+            onClick={() => setPenPoints((pts) => pts.slice(0, -1))}
+            className="px-2.5 py-1 min-h-[32px] rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] whitespace-nowrap"
+          >
+            Undo Pt
+          </button>
+          <button
+            type="button"
             onClick={() => commitPenPath(false)}
             disabled={penPoints.length < 2}
-            className="px-2.5 py-1 rounded bg-sky-600 text-white hover:bg-sky-500 disabled:opacity-40 whitespace-nowrap"
+            className="px-2.5 py-1 min-h-[32px] rounded bg-sky-600 text-white hover:bg-sky-500 disabled:opacity-40 whitespace-nowrap"
           >
             Finish Open
           </button>
           <button
+            type="button"
             onClick={() => commitPenPath(true)}
             disabled={penPoints.length < 3}
-            className="px-2.5 py-1 rounded bg-emerald-600 text-white hover:bg-emerald-500 disabled:opacity-40 whitespace-nowrap"
+            className="px-2.5 py-1 min-h-[32px] rounded bg-emerald-600 text-white hover:bg-emerald-500 disabled:opacity-40 whitespace-nowrap"
           >
             Close Shape
           </button>
           <button
+            type="button"
             onClick={() => setPenPoints([])}
-            className="px-2 py-1 rounded bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] whitespace-nowrap"
+            className="px-2 py-1 min-h-[32px] rounded bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] whitespace-nowrap"
           >
             Cancel
           </button>
         </div>
       )}
+
+      {/* Floating Vertex Editing Control HUD (Direct Selection / Selected Vertex) */}
+      {!view.presentationMode &&
+        penPoints.length === 0 &&
+        drag.kind === 'none' &&
+        (activeTool === 'direct-select' || selectedAnchor !== null || selectedAnchors.length > 0) &&
+        (() => {
+          const activeTarget = selectedAnchor ?? selectedAnchors[0] ?? null;
+          const vObj = activeTarget
+            ? doc.objects[activeTarget.objId]
+            : selectedObjects.find((o) => o.type !== 'group' && o.type !== 'image' && o.type !== 'text');
+          if (!vObj || vObj.type === 'group' || vObj.type === 'image' || vObj.type === 'text') return null;
+          const pd = vObj.pathData ?? shapeToPathData(vObj);
+          const vIdx = activeTarget && activeTarget.objId === vObj.id ? activeTarget.pointIndex : 0;
+          const pt = pd.points[vIdx];
+          if (!pt) return null;
+          const hasExplicitVertex = Boolean(activeTarget && activeTarget.objId === vObj.id);
+          const selCount = selectedAnchors.length > 0 ? selectedAnchors.length : hasExplicitVertex ? 1 : 0;
+          const wPt = objectLocalToWorld(vObj, pt);
+          const cornerInfo = vObj.type !== 'ellipse' ? computeAnchorCornerInfo(pd, vIdx) : null;
+
+          return (
+            <div
+              className="absolute bottom-3 left-1/2 -translate-x-1/2 z-30 max-w-[96%] overflow-x-auto bg-[var(--vm-bg-panel)]/95 backdrop-blur-sm border border-[var(--vm-border)] rounded-lg shadow-xl px-2.5 py-1.5 flex items-center gap-2 text-xs text-[var(--vm-text-primary)]"
+              onPointerDown={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onSelectAdjacentVertex?.(-1)}
+                  title="Previous Vertex"
+                  className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-elevated)] hover:border-sky-500 border border-[var(--vm-border)] text-[var(--vm-text-secondary)]"
+                >
+                  ‹
+                </button>
+                <span className="font-mono-tabular text-[11px] whitespace-nowrap px-1">
+                  {selCount > 1 ? `${selCount} Vertices` : `Vertex ${vIdx + 1}/${pd.points.length}`}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onSelectAdjacentVertex?.(1)}
+                  title="Next Vertex"
+                  className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-elevated)] hover:border-sky-500 border border-[var(--vm-border)] text-[var(--vm-text-secondary)]"
+                >
+                  ›
+                </button>
+              </div>
+
+              {hasExplicitVertex && selCount <= 1 && (
+                <div className="flex items-center gap-1.5 border-l border-[var(--vm-border-subtle)] pl-2 shrink-0">
+                  <label className="flex items-center gap-1 text-[11px] text-[var(--vm-text-muted)]">
+                    <span>X</span>
+                    <input
+                      type="number"
+                      step={0.5}
+                      value={Math.round((wPt.x - activeArtboard.x) * 10) / 10}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        if (!Number.isFinite(val)) return;
+                        onUpdateSelectedVertex?.(vObj.id, vIdx, { worldX: activeArtboard.x + val });
+                      }}
+                      className="w-14 px-1 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-[11px] text-[var(--vm-text-primary)] text-right"
+                    />
+                  </label>
+                  <label className="flex items-center gap-1 text-[11px] text-[var(--vm-text-muted)]">
+                    <span>Y</span>
+                    <input
+                      type="number"
+                      step={0.5}
+                      value={Math.round((wPt.y - activeArtboard.y) * 10) / 10}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        if (!Number.isFinite(val)) return;
+                        onUpdateSelectedVertex?.(vObj.id, vIdx, { worldY: activeArtboard.y + val });
+                      }}
+                      className="w-14 px-1 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-[11px] text-[var(--vm-text-primary)] text-right"
+                    />
+                  </label>
+                </div>
+              )}
+
+              <div className="flex items-center gap-0.5 p-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] shrink-0">
+                {(['corner', 'smooth', 'symmetric'] as const).map((ptType) => {
+                  const isActive = hasExplicitVertex && pt.pointType === ptType;
+                  return (
+                    <button
+                      key={ptType}
+                      type="button"
+                      onClick={() => {
+                        if (!hasExplicitVertex) {
+                          setSelectedAnchor({ objId: vObj.id, pointIndex: vIdx });
+                          setSelectedAnchors([{ objId: vObj.id, pointIndex: vIdx }]);
+                        }
+                        onSetAnchorsPointType?.(ptType);
+                      }}
+                      className={`px-2 py-0.5 rounded text-[11px] capitalize whitespace-nowrap transition-colors ${
+                        isActive
+                          ? 'bg-sky-600 text-white font-medium'
+                          : 'text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]'
+                      }`}
+                    >
+                      {ptType}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center gap-1 border-l border-[var(--vm-border-subtle)] pl-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onSetAnchorsPointType?.('corner', true)}
+                  title="Retract Bezier Handles to Sharp Corner"
+                  className="px-2 py-0.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500 text-[11px] whitespace-nowrap"
+                >
+                  Retract
+                </button>
+                {cornerInfo?.eligible && cornerInfo.maxRadius >= 2 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const targetIndices =
+                        selectedAnchors.length > 0
+                          ? selectedAnchors.filter((a) => a.objId === vObj.id).map((a) => a.pointIndex)
+                          : [vIdx];
+                      onRoundAnchorCorners?.(vObj.id, targetIndices.length > 0 ? targetIndices : [vIdx], Math.min(12, Math.round(cornerInfo.maxRadius)));
+                    }}
+                    title="Round Selected Corner Vertex"
+                    className="px-2 py-0.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-amber-400 text-[11px] whitespace-nowrap"
+                  >
+                    Round Corner
+                  </button>
+                )}
+                {selCount >= 2 && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => onAlignSelectedAnchors?.('average-h')}
+                      title="Align Selected Vertices Vertically (Same X)"
+                      className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500 text-[11px] whitespace-nowrap"
+                    >
+                      Align X
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onAlignSelectedAnchors?.('average-v')}
+                      title="Align Selected Vertices Horizontally (Same Y)"
+                      className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500 text-[11px] whitespace-nowrap"
+                    >
+                      Align Y
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onAlignSelectedAnchors?.('average-both')}
+                      title="Average Selected Vertices (Ctrl+Alt+J)"
+                      className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500 text-[11px] whitespace-nowrap"
+                    >
+                      Average
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onTransformPathTopology?.('toggle-closed')}
+                  title="Toggle Open / Closed Path"
+                  className="px-2 py-0.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500 text-[11px] whitespace-nowrap"
+                >
+                  {pd.closed ? 'Open Path' : 'Close Path'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onTransformPathTopology?.('reverse')}
+                  title="Reverse Path Vertex Order"
+                  className="px-2 py-0.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500 text-[11px] whitespace-nowrap"
+                >
+                  Reverse
+                </button>
+                {hasExplicitVertex && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => onTransformPathTopology?.('split-at-vertex')}
+                      title="Split Path at Selected Vertex"
+                      className="px-2 py-0.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500 text-[11px] whitespace-nowrap"
+                    >
+                      Split
+                    </button>
+                    <button
+                      type="button"
+                      disabled={pd.points.length <= 2}
+                      onClick={() => onDeleteSelectedAnchors?.()}
+                      title="Delete Selected Vertex (Del)"
+                      className="px-2 py-0.5 rounded bg-rose-500/15 border border-rose-500/40 text-rose-300 hover:bg-rose-500/25 disabled:opacity-35 text-[11px] whitespace-nowrap"
+                    >
+                      Delete
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          );
+        })()}
 
       {/* Inline Text Editor Modal */}
       {editingTextId && doc.objects[editingTextId] && (
@@ -8301,6 +8690,42 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
             e.stopPropagation();
           }}
         >
+          {(selectedAnchor || selectedAnchors.length > 0) &&
+            (activeTool === 'direct-select' ||
+              activeTool === 'convert-anchor' ||
+              activeTool === 'add-anchor' ||
+              activeTool === 'delete-anchor' ||
+              activeTool === 'smooth') && (
+              <div className="pb-1 mb-1 border-b border-[var(--vm-border-subtle)]">
+                {[
+                  { label: 'Convert to Corner', action: () => onSetAnchorsPointType?.('corner') },
+                  { label: 'Convert to Smooth', action: () => onSetAnchorsPointType?.('smooth') },
+                  { label: 'Convert to Symmetric', action: () => onSetAnchorsPointType?.('symmetric') },
+                  { label: 'Retract Bezier Handles', action: () => onSetAnchorsPointType?.('corner', true) },
+                  { label: 'Set as Start Vertex', action: () => onTransformPathTopology?.('set-start') },
+                  { label: 'Split Path at Vertex', action: () => onTransformPathTopology?.('split-at-vertex') },
+                  { label: 'Delete Vertex', shortcut: 'Del', action: () => onDeleteSelectedAnchors?.(), danger: true },
+                ].map((vItem) => (
+                  <button
+                    key={vItem.label}
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      vItem.action();
+                      setContextMenu(null);
+                    }}
+                    className={`w-full text-left px-3 py-1.5 flex items-center justify-between hover:bg-[var(--vm-bg-elevated)] ${
+                      vItem.danger ? 'text-rose-400' : 'text-sky-300'
+                    }`}
+                  >
+                    <span>{vItem.label}</span>
+                    {vItem.shortcut && (
+                      <span className="text-[10px] font-mono-tabular text-[var(--vm-text-muted)]">{vItem.shortcut}</span>
+                    )}
+                  </button>
+                ))}
+              </div>
+            )}
           {[
             { label: 'Cut', shortcut: 'Ctrl+X', action: onCut, disabled: selectedIds.length === 0 },
             { label: 'Copy', shortcut: 'Ctrl+C', action: onCopy, disabled: selectedIds.length === 0 },

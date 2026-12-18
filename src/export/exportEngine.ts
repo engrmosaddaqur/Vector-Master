@@ -34,6 +34,20 @@ export interface ExportOptions {
   quality: number; // 0.1..1
   filename: string;
   printMarks?: PrintMarksOptions;
+  shareAfterSave?: boolean;
+}
+
+export interface ExportDispatchOptions {
+  shareAfterSave?: boolean;
+  mimeType?: string;
+}
+
+export interface ExportDispatchResult {
+  ok: boolean;
+  canceled?: boolean;
+  method: 'electron' | 'android' | 'share' | 'download';
+  location?: string;
+  error?: string;
 }
 
 export interface PrintPreflightIssue {
@@ -867,33 +881,100 @@ async function prepareDocumentWithOutlinedFonts(doc: VectorDocument): Promise<Ve
   return cloned;
 }
 
-async function dispatchExportFile(blob: Blob, filename: string): Promise<void> {
+async function blobToBase64(blob: Blob): Promise<string> {
+  const ab = await blob.arrayBuffer();
+  const bytes = new Uint8Array(ab);
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+export function isAndroidNativeBridgeAvailable(): boolean {
+  if (typeof window === 'undefined') return false;
+  const bridge = (window as unknown as {
+    VectorMasterAndroid?: { saveFile?: unknown };
+  }).VectorMasterAndroid;
+  return Boolean(bridge && typeof bridge.saveFile === 'function');
+}
+
+export async function dispatchExportFile(
+  blob: Blob,
+  filename: string,
+  options?: ExportDispatchOptions
+): Promise<ExportDispatchResult> {
+  const resolvedMime = options?.mimeType || blob.type || 'application/octet-stream';
+
+  // 1. Windows / Desktop Electron native Save Dialog
   if (typeof window !== 'undefined' && window.electronAPI?.saveExportFile) {
-    const ab = await blob.arrayBuffer();
-    const bytes = new Uint8Array(ab);
-    let binary = '';
-    const chunkSize = 0x8000;
-    for (let i = 0; i < bytes.length; i += chunkSize) {
-      binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
-    }
-    const ok = await window.electronAPI.saveExportFile(filename, btoa(binary));
-    if (ok) return;
-  }
-
-  // Capacitor WebView / Android native share/download fallback
-  if (typeof navigator !== 'undefined' && typeof (navigator as unknown as { share?: (d: ShareData) => Promise<void> }).share === 'function') {
-    try {
-      const cap = (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
-      if (cap?.isNativePlatform?.()) {
-        const file = new File([blob], filename, { type: blob.type || 'application/octet-stream' });
-        await navigator.share({ files: [file], title: filename });
-        return;
+    const base64Data = await blobToBase64(blob);
+    const res = await window.electronAPI.saveExportFile(filename, base64Data, resolvedMime);
+    if (typeof res === 'object' && res !== null) {
+      if (res.canceled) {
+        return { ok: false, canceled: true, method: 'electron' };
       }
-    } catch {
-      // Fall through to anchor download
+      if (res.ok) {
+        return {
+          ok: true,
+          method: 'electron',
+          location: res.filePath || filename,
+        };
+      }
+      throw new Error(res.error || 'Failed to write file on Windows desktop.');
+    }
+    if (res === true) {
+      return { ok: true, method: 'electron', location: filename };
+    }
+    return { ok: false, canceled: true, method: 'electron' };
+  }
+
+  // 2. Android APK native @JavascriptInterface bridge (MediaStore Downloads/VECTOR MASTER + Share sheet)
+  if (typeof window !== 'undefined') {
+    const androidBridge = (window as unknown as {
+      VectorMasterAndroid?: {
+        saveFile?: (fileName: string, base64Data: string, mimeType: string, shareAfterSave: boolean) => string;
+      };
+    }).VectorMasterAndroid;
+    if (androidBridge?.saveFile) {
+      const base64Data = await blobToBase64(blob);
+      const rawJson = androidBridge.saveFile(filename, base64Data, resolvedMime, Boolean(options?.shareAfterSave));
+      let parsed: { ok?: boolean; location?: string; shared?: boolean; error?: string } = {};
+      try {
+        parsed = JSON.parse(rawJson || '{}');
+      } catch {
+        parsed = { ok: false, error: 'Invalid response from Android storage bridge.' };
+      }
+      if (!parsed.ok) {
+        throw new Error(parsed.error || 'Failed to save file on Android.');
+      }
+      return {
+        ok: true,
+        method: 'android',
+        location: parsed.location || `Downloads/VECTOR MASTER/${filename}`,
+      };
     }
   }
 
+  // 3. Capacitor WebView / Web Share fallback (when native Android bridge is absent or user explicitly shares)
+  if (typeof navigator !== 'undefined' && typeof (navigator as unknown as { share?: (d: ShareData) => Promise<void> }).share === 'function') {
+    const cap = (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
+    if (cap?.isNativePlatform?.() || options?.shareAfterSave) {
+      try {
+        const file = new File([blob], filename, { type: resolvedMime });
+        await navigator.share({ files: [file], title: filename });
+        return { ok: true, method: 'share', location: filename };
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          return { ok: false, canceled: true, method: 'share' };
+        }
+        // Fall through to anchor download when Share rejects mime type
+      }
+    }
+  }
+
+  // 4. Browser download fallback
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -902,6 +983,7 @@ async function dispatchExportFile(blob: Blob, filename: string): Promise<void> {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return { ok: true, method: 'download', location: filename };
 }
 
 async function svgToRasterDataUrl(
@@ -1514,40 +1596,44 @@ export async function exportDocument(
   rawDoc: VectorDocument,
   selectedIds: string[],
   options: ExportOptions
-): Promise<void> {
+): Promise<ExportDispatchResult> {
   const doc = options.printMarks?.outlineTextForPrint ? await prepareDocumentWithOutlinedFonts(rawDoc) : rawDoc;
   const activeArtboard = doc.artboards.find((a) => a.id === doc.activeArtboardId) ?? doc.artboards[0];
   const baseName = options.filename || doc.name || 'vector-master-design';
+  const dispatchOpts: ExportDispatchOptions = { shareAfterSave: options.shareAfterSave };
 
   if (options.format === 'vmp') {
     const blob = new Blob([JSON.stringify(doc, null, 2)], { type: 'application/json' });
-    await dispatchExportFile(blob, `${baseName}.vmp`);
-    return;
+    return dispatchExportFile(blob, `${baseName}.vmp`, dispatchOpts);
   }
 
   if (options.format === 'dxf') {
     const dxf = serializeDocumentToDxf(doc);
-    await dispatchExportFile(new Blob([dxf], { type: 'application/dxf' }), `${baseName}.dxf`);
-    return;
+    return dispatchExportFile(new Blob([dxf], { type: 'application/dxf' }), `${baseName}.dxf`, dispatchOpts);
   }
 
   if (options.format === 'eps') {
     const eps = serializeArtboardToEps(doc, activeArtboard);
-    await dispatchExportFile(new Blob([eps], { type: 'application/postscript' }), `${baseName}.eps`);
-    return;
+    return dispatchExportFile(new Blob([eps], { type: 'application/postscript' }), `${baseName}.eps`, dispatchOpts);
   }
 
   const artboardsToExport = options.scope === 'all-artboards' ? doc.artboards : [activeArtboard];
   const bgOverride = options.transparentBg ? 'transparent' : options.backgroundColor;
 
   if (options.format === 'svg') {
+    let lastResult: ExportDispatchResult = { ok: true, method: 'download', location: `${baseName}.svg` };
     for (let idx = 0; idx < artboardsToExport.length; idx++) {
       const ab = artboardsToExport[idx];
       const svg = serializeArtboardToSvg(doc, ab, selectedIds, options.scope === 'selection', bgOverride, options.printMarks);
       const suffix = artboardsToExport.length > 1 ? `-${idx + 1}` : '';
-      await dispatchExportFile(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }), `${baseName}${suffix}.svg`);
+      lastResult = await dispatchExportFile(
+        new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }),
+        `${baseName}${suffix}.svg`,
+        dispatchOpts
+      );
+      if (lastResult.canceled) return lastResult;
     }
-    return;
+    return lastResult;
   }
 
   if (options.format === 'ai') {
@@ -1555,8 +1641,7 @@ export async function exportDocument(
       embedVmpRoundTrip: true,
     });
     const aiAb = aiBytes.buffer.slice(aiBytes.byteOffset, aiBytes.byteOffset + aiBytes.byteLength) as ArrayBuffer;
-    await dispatchExportFile(new Blob([aiAb], { type: 'application/pdf' }), `${baseName}.ai`);
-    return;
+    return dispatchExportFile(new Blob([aiAb], { type: 'application/pdf' }), `${baseName}.ai`, dispatchOpts);
   }
 
   if (options.format === 'pdf') {
@@ -1570,8 +1655,7 @@ export async function exportDocument(
     if (needsPressVectorPdf) {
       const pressBytes = buildPressVectorPdfBytes(doc, selectedIds, options.scope === 'selection', options.printMarks);
       const pressAb = pressBytes.buffer.slice(pressBytes.byteOffset, pressBytes.byteOffset + pressBytes.byteLength) as ArrayBuffer;
-      await dispatchExportFile(new Blob([pressAb], { type: 'application/pdf' }), `${baseName}.pdf`);
-      return;
+      return dispatchExportFile(new Blob([pressAb], { type: 'application/pdf' }), `${baseName}.pdf`, dispatchOpts);
     }
 
     const first = artboardsToExport[0];
@@ -1610,8 +1694,7 @@ export async function exportDocument(
       }
     }
     const bytes = new Uint8Array(pdf.output('arraybuffer'));
-    await dispatchExportFile(new Blob([bytes], { type: 'application/pdf' }), `${baseName}.pdf`);
-    return;
+    return dispatchExportFile(new Blob([bytes], { type: 'application/pdf' }), `${baseName}.pdf`, dispatchOpts);
   }
 
   const mimeMap = {
@@ -1620,6 +1703,7 @@ export async function exportDocument(
     webp: 'image/webp' as const,
   };
   const mime = mimeMap[options.format];
+  let lastRasterResult: ExportDispatchResult = { ok: true, method: 'download', location: `${baseName}.${options.format}` };
 
   for (let i = 0; i < artboardsToExport.length; i++) {
     const ab = artboardsToExport[i];
@@ -1635,11 +1719,13 @@ export async function exportDocument(
     const res = await fetch(dataUrl);
     const blob = await res.blob();
     const suffix = artboardsToExport.length > 1 ? `-${i + 1}` : '';
-    await dispatchExportFile(blob, `${baseName}${suffix}.${options.format}`);
+    lastRasterResult = await dispatchExportFile(blob, `${baseName}${suffix}.${options.format}`, dispatchOpts);
+    if (lastRasterResult.canceled) return lastRasterResult;
   }
+  return lastRasterResult;
 }
 
-export type BatchExportFormat = 'svg' | 'png' | 'pdf' | 'vmp';
+export type BatchExportFormat = 'svg' | 'png' | 'jpg' | 'webp' | 'pdf' | 'eps' | 'ai' | 'dxf' | 'vmp';
 
 export interface BatchExportOptions {
   formats: BatchExportFormat[];
@@ -1650,6 +1736,7 @@ export interface BatchExportOptions {
   filename: string;
   bundleZip?: boolean;
   printMarks?: PrintMarksOptions;
+  shareAfterSave?: boolean;
 }
 
 export interface BatchExportPlanItem {
@@ -1668,6 +1755,7 @@ export interface BatchExportResult {
   exportedFiles: string[];
   count: number;
   zipFilename?: string;
+  location?: string;
 }
 
 function slugifyExportSegment(raw: string): string {
@@ -1691,10 +1779,21 @@ export function buildBatchExportPlan(
       plan.push({ format: 'vmp', filename: `${baseName}.vmp` });
       continue;
     }
+    if (format === 'dxf') {
+      plan.push({ format: 'dxf', filename: `${baseName}.dxf` });
+      continue;
+    }
     if (format === 'pdf') {
       plan.push({
         format: 'pdf',
         filename: multiArtboards ? `${baseName}-all-artboards.pdf` : `${baseName}.pdf`,
+      });
+      continue;
+    }
+    if (format === 'ai') {
+      plan.push({
+        format: 'ai',
+        filename: multiArtboards ? `${baseName}-all-artboards.ai` : `${baseName}.ai`,
       });
       continue;
     }
@@ -1764,7 +1863,7 @@ export async function batchExportAllArtboards(
 ): Promise<BatchExportResult> {
   const uniqueFormats = Array.from(new Set(options.formats));
   if (uniqueFormats.length === 0) {
-    throw new Error('Select at least one export format (SVG, PNG, PDF, or VMP).');
+    throw new Error('Select at least one export format (SVG, PNG, JPG, WebP, PDF, EPS, AI, DXF, or VMP).');
   }
 
   const doc = options.printMarks?.outlineTextForPrint ? await prepareDocumentWithOutlinedFonts(rawDoc) : rawDoc;
@@ -1781,6 +1880,25 @@ export async function batchExportAllArtboards(
           blob: new Blob([jsonStr], { type: 'application/json' }),
         };
       }
+      if (item.format === 'dxf') {
+        const dxfStr = serializeDocumentToDxf(doc);
+        return {
+          filename: item.filename,
+          bytes: strToU8(dxfStr),
+          blob: new Blob([dxfStr], { type: 'application/dxf' }),
+        };
+      }
+      if (item.format === 'ai') {
+        const aiBytes = buildPressVectorPdfBytes(doc, selectedIds, false, options.printMarks, {
+          embedVmpRoundTrip: true,
+        });
+        const aiAb = aiBytes.buffer.slice(aiBytes.byteOffset, aiBytes.byteOffset + aiBytes.byteLength) as ArrayBuffer;
+        return {
+          filename: item.filename,
+          bytes: aiBytes,
+          blob: new Blob([aiAb], { type: 'application/pdf' }),
+        };
+      }
       if (item.format === 'pdf') {
         const bytes = await buildMultiArtboardPdfBytes(doc, selectedIds, options);
         return {
@@ -1790,6 +1908,14 @@ export async function batchExportAllArtboards(
         };
       }
       const ab = doc.artboards.find((a) => a.id === item.artboardId) ?? doc.artboards[0];
+      if (item.format === 'eps') {
+        const eps = serializeArtboardToEps(doc, ab);
+        return {
+          filename: item.filename,
+          bytes: strToU8(eps),
+          blob: new Blob([eps], { type: 'application/postscript' }),
+        };
+      }
       const svg = serializeArtboardToSvg(doc, ab, selectedIds, false, bgOverride, options.printMarks);
       if (item.format === 'svg') {
         return {
@@ -1798,13 +1924,19 @@ export async function batchExportAllArtboards(
           blob: new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }),
         };
       }
+      const mimeMap: Record<'png' | 'jpg' | 'webp', 'image/png' | 'image/jpeg' | 'image/webp'> = {
+        png: 'image/png',
+        jpg: 'image/jpeg',
+        webp: 'image/webp',
+      };
+      const rasterFmt = item.format as 'png' | 'jpg' | 'webp';
       const dataUrl = await svgToRasterDataUrl(
         svg,
         ab.width * options.scale,
         ab.height * options.scale,
-        'image/png',
+        mimeMap[rasterFmt],
         options.quality,
-        bgOverride
+        rasterFmt === 'jpg' && options.transparentBg ? '#FFFFFF' : bgOverride
       );
       const res = await fetch(dataUrl);
       const blob = await res.blob();
@@ -1824,21 +1956,27 @@ export async function batchExportAllArtboards(
     const zipped = zipSync(zipEntries, { level: 6 });
     const zipAb = zipped.buffer.slice(zipped.byteOffset, zipped.byteOffset + zipped.byteLength) as ArrayBuffer;
     const zipBlob = new Blob([zipAb], { type: 'application/zip' });
-    await dispatchExportFile(zipBlob, zipFilename);
+    const dispatchRes = await dispatchExportFile(zipBlob, zipFilename, { shareAfterSave: options.shareAfterSave });
     onProgress?.({ completed: prepared.length, total: prepared.length, currentFile: zipFilename });
     return {
       exportedFiles: prepared.map((p) => p.filename),
-      count: prepared.length,
+      count: dispatchRes.canceled ? 0 : prepared.length,
       zipFilename,
+      location: dispatchRes.location,
     };
   }
 
   const exportedFiles: string[] = [];
   const total = prepared.length;
+  let lastLocation: string | undefined;
   for (let i = 0; i < prepared.length; i++) {
     const entry = prepared[i];
     onProgress?.({ completed: i, total, currentFile: entry.filename });
-    await dispatchExportFile(entry.blob, entry.filename);
+    const res = await dispatchExportFile(entry.blob, entry.filename, {
+      shareAfterSave: options.shareAfterSave && i === prepared.length - 1,
+    });
+    if (res.canceled) break;
+    lastLocation = res.location;
     exportedFiles.push(entry.filename);
     if (i < prepared.length - 1 && typeof window !== 'undefined' && !window.electronAPI?.saveExportFile) {
       await new Promise((resolve) => setTimeout(resolve, 140));
@@ -1846,6 +1984,6 @@ export async function batchExportAllArtboards(
   }
   onProgress?.({ completed: total, total, currentFile: exportedFiles[exportedFiles.length - 1] ?? '' });
 
-  return { exportedFiles, count: exportedFiles.length };
+  return { exportedFiles, count: exportedFiles.length, location: lastLocation };
 }
 

@@ -12,6 +12,7 @@ import {
   MoreHorizontal,
   Palette,
   PenTool,
+  Printer,
   Redo2,
   Save,
   Sliders,
@@ -21,9 +22,24 @@ import {
   Ungroup,
   X,
 } from 'lucide-react';
-import { DrawMode } from '../app/useVectorEditor';
+import { DrawMode, ToolOptions } from '../app/useVectorEditor';
 import { normalizeHex } from '../engine/colorEngine';
-import { PanelId, ToolId, UnitType, VectorDocument, VectorObject, ViewSettings } from '../engine/types';
+import { DEFAULT_PERSPECTIVE_SETTINGS, PERSPECTIVE_PRESETS } from '../engine/perspectiveEngine';
+import { QrErrorCorrectionLevel, QrModuleStyle } from '../engine/qrEngine';
+import {
+  GraphChartType,
+  LiquifyMode,
+  PanelId,
+  PerspectiveMode,
+  PerspectivePlane,
+  SymbolStampPreset,
+  ToolId,
+  UnitType,
+  VectorDocument,
+  VectorObject,
+  ViewSettings,
+} from '../engine/types';
+import { VectorGridPattern } from '../engine/vectorGridEngine';
 import { ALL_TOOLS, TOOL_GROUPS, ToolDef } from '../tools/toolDefinitions';
 import { DrawModeIcon, TOOL_ICONS } from './toolIcons';
 
@@ -31,13 +47,18 @@ interface MobileWorkspaceProps {
   doc: VectorDocument;
   activeTool: ToolId;
   setActiveTool: (t: ToolId) => void;
+  toolOptions?: ToolOptions;
+  setToolOptions?: React.Dispatch<React.SetStateAction<ToolOptions>>;
   selectedObjects: VectorObject[];
   canUndo: boolean;
   canRedo: boolean;
   onUndo: () => void;
   onRedo: () => void;
   onSave: () => void;
+  onSaveAsFile?: () => void;
+  onOpenProjectFile?: () => void;
   onImportFile: () => void;
+  onOpenPrint?: () => void;
   onDuplicate: () => void;
   onDeleteSelected: () => void;
   onGroup: () => void;
@@ -70,19 +91,49 @@ interface MobileWorkspaceProps {
   onApplyQuickGradient?: () => void;
   drawMode?: DrawMode;
   onChangeDrawMode?: (mode: DrawMode) => void;
+  onOpenQrModal?: () => void;
+  onInsertQuickQr?: () => void;
+  onInsertVectorGrid?: () => void;
+  onApplyRepeatGrid?: (rows: number, cols: number, gap: number) => void;
 }
+
+type MobilePropSubTab =
+  | 'properties'
+  | 'appearance'
+  | 'color'
+  | 'swatches'
+  | 'graphic-styles'
+  | 'stroke'
+  | 'gradient'
+  | 'transform'
+  | 'align'
+  | 'pathfinder'
+  | 'character';
+
+type MobileLayerSubTab =
+  | 'layers'
+  | 'artboards'
+  | 'history'
+  | 'actions'
+  | 'links'
+  | 'doc-info';
 
 export const MobileWorkspace: React.FC<MobileWorkspaceProps> = ({
   doc,
   activeTool,
   setActiveTool,
+  toolOptions,
+  setToolOptions,
   selectedObjects,
   canUndo,
   canRedo,
   onUndo,
   onRedo,
   onSave,
+  onSaveAsFile,
+  onOpenProjectFile,
   onImportFile,
+  onOpenPrint,
   onDuplicate,
   onDeleteSelected,
   onGroup,
@@ -115,9 +166,14 @@ export const MobileWorkspace: React.FC<MobileWorkspaceProps> = ({
   onApplyQuickGradient,
   drawMode = 'normal',
   onChangeDrawMode,
+  onOpenQrModal,
+  onInsertQuickQr,
+  onInsertVectorGrid,
+  onApplyRepeatGrid,
 }) => {
   const [sheet, setSheet] = useState<null | 'tools' | 'properties' | 'layers' | 'assets' | 'ai' | 'export'>(null);
-  const [propSubTab, setPropSubTab] = useState<'properties' | 'color' | 'gradient' | 'stroke' | 'align' | 'pathfinder' | 'character'>('properties');
+  const [propSubTab, setPropSubTab] = useState<MobilePropSubTab>('properties');
+  const [layerSubTab, setLayerSubTab] = useState<MobileLayerSubTab>('layers');
   const [railTwoCol, setRailTwoCol] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 560 : false
   );
@@ -167,11 +223,31 @@ export const MobileWorkspace: React.FC<MobileWorkspaceProps> = ({
   const flyoutLeft = railTwoCol ? 84 : 50;
   const hasGroupSelected = selectedObjects.some((o) => o.type === 'group');
 
+  const hasToolOptionsRibbon =
+    Boolean(toolOptions && setToolOptions) &&
+    (activeTool === 'polygon' ||
+      activeTool === 'star' ||
+      activeTool === 'rounded-rect' ||
+      activeTool === 'paintbrush' ||
+      activeTool === 'blob-brush' ||
+      activeTool === 'pencil' ||
+      activeTool === 'eraser' ||
+      activeTool === 'repeat-grid' ||
+      activeTool === 'vector-grid' ||
+      activeTool === 'perspective-grid' ||
+      activeTool === 'qr-code' ||
+      activeTool === 'magic-wand' ||
+      activeTool === 'symbol' ||
+      activeTool === 'graph' ||
+      activeTool === 'liquify' ||
+      activeTool === 'blend' ||
+      activeTool === 'mesh');
+
   return (
     <div className="h-screen w-screen flex flex-col bg-[var(--vm-bg-app)] text-[var(--vm-text-primary)] overflow-hidden">
       {/* Compact Touch Top Bar (52px) */}
-      <header className="h-[52px] shrink-0 px-2.5 bg-[var(--vm-bg-panel)] border-b border-[var(--vm-border)] flex items-center justify-between gap-1.5 z-30">
-        <div className="flex items-center gap-2 min-w-0">
+      <header className="h-[52px] shrink-0 px-2 bg-[var(--vm-bg-panel)] border-b border-[var(--vm-border)] flex items-center justify-between gap-1 z-30">
+        <div className="flex items-center gap-1.5 min-w-0">
           <div className="w-7 h-7 rounded-lg overflow-hidden border border-white/15 flex items-center justify-center shrink-0 bg-[#090D52]">
             <img
               src="./assets/aistudio/Vector_Master_Gradient_Icon_c79e809e.png"
@@ -180,7 +256,7 @@ export const MobileWorkspace: React.FC<MobileWorkspaceProps> = ({
               draggable={false}
             />
           </div>
-          <span className="font-display font-bold text-sm truncate">{doc.name}</span>
+          <span className="font-display font-bold text-xs sm:text-sm truncate">{doc.name}</span>
         </div>
 
         <div className="flex items-center gap-0.5 shrink-0">
@@ -189,7 +265,7 @@ export const MobileWorkspace: React.FC<MobileWorkspaceProps> = ({
             onClick={onUndo}
             disabled={!canUndo}
             aria-label="Undo"
-            className="min-w-[40px] min-h-[44px] flex items-center justify-center rounded-lg disabled:opacity-30"
+            className="min-w-[36px] min-h-[44px] flex items-center justify-center rounded-lg disabled:opacity-30"
           >
             <Undo2 className="w-4 h-4" />
           </button>
@@ -198,38 +274,477 @@ export const MobileWorkspace: React.FC<MobileWorkspaceProps> = ({
             onClick={onRedo}
             disabled={!canRedo}
             aria-label="Redo"
-            className="min-w-[40px] min-h-[44px] flex items-center justify-center rounded-lg disabled:opacity-30"
+            className="min-w-[36px] min-h-[44px] flex items-center justify-center rounded-lg disabled:opacity-30"
           >
             <Redo2 className="w-4 h-4" />
           </button>
           <button
             type="button"
             onClick={onImportFile}
-            aria-label="Import File"
-            className="min-w-[40px] min-h-[44px] flex items-center justify-center rounded-lg text-[var(--vm-text-secondary)]"
+            aria-label="Open or Import File"
+            className="min-w-[36px] min-h-[44px] flex items-center justify-center rounded-lg text-[var(--vm-text-secondary)]"
           >
             <FolderUp className="w-4 h-4" />
           </button>
           <button
             type="button"
             onClick={onSave}
-            aria-label="Save"
-            className="min-w-[40px] min-h-[44px] flex items-center justify-center rounded-lg text-sky-400"
+            aria-label="Save Project"
+            className="min-w-[36px] min-h-[44px] flex items-center justify-center rounded-lg text-sky-400"
           >
             <Save className="w-4 h-4" />
           </button>
+          {onOpenPrint && (
+            <button
+              type="button"
+              onClick={onOpenPrint}
+              aria-label="Print Setup"
+              className="min-w-[36px] min-h-[44px] flex items-center justify-center rounded-lg text-[var(--vm-text-secondary)]"
+            >
+              <Printer className="w-4 h-4" />
+            </button>
+          )}
           <button
             type="button"
-            onClick={() => setSheet('export')}
+            onClick={() => setSheet(sheet === 'export' ? null : 'export')}
             aria-label="Export"
-            className="min-w-[40px] min-h-[44px] flex items-center justify-center rounded-lg text-emerald-400"
+            className="min-w-[36px] min-h-[44px] flex items-center justify-center rounded-lg text-emerald-400"
           >
             <Download className="w-4 h-4" />
           </button>
         </div>
       </header>
 
-      {/* Middle Area: Android Left Tool Rail (1-col or 2-col matching reference) + Touch Canvas */}
+      {/* Compact Tool Options Ribbon for Active Tool on Touch/Android */}
+      {hasToolOptionsRibbon && toolOptions && setToolOptions && (
+        <div className="h-[36px] shrink-0 px-2 bg-[var(--vm-bg-app)] border-b border-[var(--vm-border)] flex items-center gap-2 overflow-x-auto text-[11px] z-25">
+          {(activeTool === 'polygon' || activeTool === 'star') && (
+            <>
+              <span className="text-sky-300 font-medium whitespace-nowrap">
+                {activeTool === 'polygon' ? 'Polygon Sides:' : 'Star Points:'}
+              </span>
+              <input
+                type="number"
+                min={3}
+                max={24}
+                value={activeTool === 'polygon' ? toolOptions.polygonSides : toolOptions.starSpikes}
+                onChange={(e) => {
+                  const val = Math.max(3, Math.min(24, Number(e.target.value) || 5));
+                  setToolOptions((p) =>
+                    activeTool === 'polygon' ? { ...p, polygonSides: val } : { ...p, starSpikes: val }
+                  );
+                }}
+                className="w-12 px-1 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] font-mono-tabular text-center"
+              />
+            </>
+          )}
+
+          {activeTool === 'rounded-rect' && (
+            <>
+              <span className="text-sky-300 font-medium whitespace-nowrap">Corner R:</span>
+              <input
+                type="number"
+                min={0}
+                max={120}
+                value={toolOptions.cornerRadius}
+                onChange={(e) =>
+                  setToolOptions((p) => ({
+                    ...p,
+                    cornerRadius: Math.max(0, Math.min(120, Number(e.target.value) || 0)),
+                  }))
+                }
+                className="w-12 px-1 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] font-mono-tabular text-center"
+              />
+            </>
+          )}
+
+          {(activeTool === 'paintbrush' || activeTool === 'blob-brush' || activeTool === 'pencil') && (
+            <>
+              <span className="text-sky-300 font-medium whitespace-nowrap">Brush Size:</span>
+              <input
+                type="number"
+                min={1}
+                max={80}
+                value={toolOptions.brushSize}
+                onChange={(e) =>
+                  setToolOptions((p) => ({
+                    ...p,
+                    brushSize: Math.max(1, Math.min(80, Number(e.target.value) || 6)),
+                  }))
+                }
+                className="w-12 px-1 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] font-mono-tabular text-center"
+              />
+            </>
+          )}
+
+          {activeTool === 'eraser' && (
+            <>
+              <span className="text-sky-300 font-medium whitespace-nowrap">Eraser Size:</span>
+              <input
+                type="number"
+                min={4}
+                max={120}
+                value={toolOptions.eraserSize}
+                onChange={(e) =>
+                  setToolOptions((p) => ({
+                    ...p,
+                    eraserSize: Math.max(4, Math.min(120, Number(e.target.value) || 18)),
+                  }))
+                }
+                className="w-12 px-1 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] font-mono-tabular text-center"
+              />
+            </>
+          )}
+
+          {activeTool === 'repeat-grid' && (
+            <>
+              <span className="text-sky-300 font-medium whitespace-nowrap">Repeat:</span>
+              <input
+                type="number"
+                min={1}
+                max={12}
+                value={toolOptions.repeatRows}
+                onChange={(e) =>
+                  setToolOptions((p) => ({ ...p, repeatRows: Math.max(1, Math.min(12, Number(e.target.value) || 2)) }))
+                }
+                aria-label="Repeat Rows"
+                className="w-10 px-1 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] font-mono-tabular text-center"
+              />
+              <span>×</span>
+              <input
+                type="number"
+                min={1}
+                max={12}
+                value={toolOptions.repeatCols}
+                onChange={(e) =>
+                  setToolOptions((p) => ({ ...p, repeatCols: Math.max(1, Math.min(12, Number(e.target.value) || 3)) }))
+                }
+                aria-label="Repeat Cols"
+                className="w-10 px-1 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] font-mono-tabular text-center"
+              />
+              <span>Gap</span>
+              <input
+                type="number"
+                min={0}
+                max={120}
+                value={toolOptions.repeatGap}
+                onChange={(e) =>
+                  setToolOptions((p) => ({ ...p, repeatGap: Math.max(0, Math.min(120, Number(e.target.value) || 24)) }))
+                }
+                className="w-11 px-1 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] font-mono-tabular text-center"
+              />
+              {onApplyRepeatGrid && (
+                <button
+                  type="button"
+                  onClick={() => onApplyRepeatGrid(toolOptions.repeatRows, toolOptions.repeatCols, toolOptions.repeatGap)}
+                  className="px-2 py-0.5 rounded bg-sky-600 text-white whitespace-nowrap"
+                >
+                  Apply
+                </button>
+              )}
+            </>
+          )}
+
+          {activeTool === 'vector-grid' && (
+            <>
+              <select
+                value={toolOptions.vectorGridPattern}
+                onChange={(e) => setToolOptions((p) => ({ ...p, vectorGridPattern: e.target.value as VectorGridPattern }))}
+                className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)]"
+              >
+                <option value="lines">Lines</option>
+                <option value="dots">Dots</option>
+                <option value="crosshairs">Crosshairs</option>
+                <option value="isometric">Isometric</option>
+              </select>
+              <span>C</span>
+              <input
+                type="number"
+                min={2}
+                max={24}
+                value={toolOptions.vectorGridCols}
+                onChange={(e) =>
+                  setToolOptions((p) => ({ ...p, vectorGridCols: Math.max(2, Math.min(24, Number(e.target.value) || 6)) }))
+                }
+                className="w-10 px-1 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] font-mono-tabular text-center"
+              />
+              <span>R</span>
+              <input
+                type="number"
+                min={2}
+                max={24}
+                value={toolOptions.vectorGridRows}
+                onChange={(e) =>
+                  setToolOptions((p) => ({ ...p, vectorGridRows: Math.max(2, Math.min(24, Number(e.target.value) || 6)) }))
+                }
+                className="w-10 px-1 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] font-mono-tabular text-center"
+              />
+              {onInsertVectorGrid && (
+                <button
+                  type="button"
+                  onClick={onInsertVectorGrid}
+                  className="px-2 py-0.5 rounded bg-sky-600 text-white whitespace-nowrap"
+                >
+                  Insert Grid
+                </button>
+              )}
+            </>
+          )}
+
+          {activeTool === 'perspective-grid' && setView && (
+            <>
+              <select
+                value={view.perspective?.mode ?? 'off'}
+                onChange={(e) =>
+                  setView((v) => ({
+                    ...v,
+                    perspective: { ...(v.perspective ?? DEFAULT_PERSPECTIVE_SETTINGS), mode: e.target.value as PerspectiveMode },
+                  }))
+                }
+                className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)]"
+              >
+                <option value="off">Off</option>
+                <option value="1-point">1-Point</option>
+                <option value="2-point">2-Point</option>
+                <option value="3-point">3-Point</option>
+              </select>
+              <select
+                value={view.perspective?.activePlane ?? 'left'}
+                onChange={(e) =>
+                  setView((v) => ({
+                    ...v,
+                    perspective: { ...(v.perspective ?? DEFAULT_PERSPECTIVE_SETTINGS), activePlane: e.target.value as PerspectivePlane },
+                  }))
+                }
+                className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)]"
+              >
+                <option value="left">Left Plane</option>
+                <option value="right">Right Plane</option>
+                <option value="horizontal">Floor Plane</option>
+                <option value="free">Free</option>
+              </select>
+              <select
+                value=""
+                onChange={(e) => {
+                  const preset = PERSPECTIVE_PRESETS.find((item) => item.id === e.target.value);
+                  if (preset) setView((v) => ({ ...v, perspective: { ...preset.settings } }));
+                }}
+                className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)]"
+              >
+                <option value="" disabled>
+                  Preset...
+                </option>
+                {PERSPECTIVE_PRESETS.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </>
+          )}
+
+          {activeTool === 'qr-code' && (
+            <>
+              <input
+                type="text"
+                value={toolOptions.qrText}
+                onChange={(e) => setToolOptions((p) => ({ ...p, qrText: e.target.value }))}
+                placeholder="QR text or URL..."
+                className="w-32 px-1.5 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] font-mono-tabular"
+              />
+              <select
+                value={toolOptions.qrStyle}
+                onChange={(e) => setToolOptions((p) => ({ ...p, qrStyle: e.target.value as QrModuleStyle }))}
+                className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)]"
+              >
+                <option value="square">Square</option>
+                <option value="rounded">Rounded</option>
+                <option value="dots">Dots</option>
+              </select>
+              <select
+                value={toolOptions.qrEcc}
+                onChange={(e) => setToolOptions((p) => ({ ...p, qrEcc: e.target.value as QrErrorCorrectionLevel }))}
+                className="px-1 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] font-mono-tabular"
+              >
+                <option value="L">L</option>
+                <option value="M">M</option>
+                <option value="Q">Q</option>
+                <option value="H">H</option>
+              </select>
+              {onOpenQrModal && (
+                <button
+                  type="button"
+                  onClick={onOpenQrModal}
+                  className="px-2 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] whitespace-nowrap"
+                >
+                  QR Studio
+                </button>
+              )}
+              {onInsertQuickQr && (
+                <button
+                  type="button"
+                  onClick={onInsertQuickQr}
+                  className="px-2 py-0.5 rounded bg-sky-600 text-white whitespace-nowrap"
+                >
+                  Insert QR
+                </button>
+              )}
+            </>
+          )}
+
+          {activeTool === 'magic-wand' && (
+            <>
+              <span className="text-sky-300 whitespace-nowrap">Tolerance:</span>
+              <input
+                type="number"
+                min={0}
+                max={255}
+                value={toolOptions.magicWandTolerance}
+                onChange={(e) =>
+                  setToolOptions((p) => ({
+                    ...p,
+                    magicWandTolerance: Math.max(0, Math.min(255, Number(e.target.value) || 0)),
+                  }))
+                }
+                className="w-12 px-1 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] font-mono-tabular text-center"
+              />
+              <label className="flex items-center gap-1 whitespace-nowrap">
+                <input
+                  type="checkbox"
+                  checked={toolOptions.magicWandMatchStroke}
+                  onChange={(e) => setToolOptions((p) => ({ ...p, magicWandMatchStroke: e.target.checked }))}
+                />
+                <span>Stroke</span>
+              </label>
+            </>
+          )}
+
+          {activeTool === 'symbol' && (
+            <>
+              <select
+                value={toolOptions.symbolPreset}
+                onChange={(e) => setToolOptions((p) => ({ ...p, symbolPreset: e.target.value as SymbolStampPreset }))}
+                className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)]"
+              >
+                <option value="star">Star</option>
+                <option value="sparkle">Sparkle</option>
+                <option value="heart">Heart</option>
+                <option value="badge">Badge</option>
+                <option value="hexagon">Hexagon</option>
+                <option value="bolt">Bolt</option>
+              </select>
+              <span>Size</span>
+              <input
+                type="number"
+                min={16}
+                max={200}
+                value={toolOptions.symbolSize}
+                onChange={(e) =>
+                  setToolOptions((p) => ({ ...p, symbolSize: Math.max(16, Math.min(200, Number(e.target.value) || 44)) }))
+                }
+                className="w-12 px-1 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] font-mono-tabular text-center"
+              />
+            </>
+          )}
+
+          {activeTool === 'graph' && (
+            <>
+              <select
+                value={toolOptions.graphType}
+                onChange={(e) => setToolOptions((p) => ({ ...p, graphType: e.target.value as GraphChartType }))}
+                className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)]"
+              >
+                <option value="bar">Bar</option>
+                <option value="stacked-bar">Stacked</option>
+                <option value="line">Line</option>
+                <option value="area">Area</option>
+                <option value="donut">Donut</option>
+                <option value="pie">Pie</option>
+                <option value="scatter">Scatter</option>
+              </select>
+              <input
+                type="text"
+                value={toolOptions.graphValues}
+                onChange={(e) => setToolOptions((p) => ({ ...p, graphValues: e.target.value }))}
+                className="w-32 px-1.5 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] font-mono-tabular"
+              />
+            </>
+          )}
+
+          {activeTool === 'liquify' && (
+            <>
+              <select
+                value={toolOptions.liquifyMode}
+                onChange={(e) => setToolOptions((p) => ({ ...p, liquifyMode: e.target.value as LiquifyMode }))}
+                className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)]"
+              >
+                <option value="twirl">Twirl</option>
+                <option value="pucker">Pucker</option>
+                <option value="bloat">Bloat</option>
+                <option value="scallop">Scallop</option>
+                <option value="crystallize">Crystallize</option>
+                <option value="wrinkle">Wrinkle</option>
+              </select>
+              <span>R</span>
+              <input
+                type="number"
+                min={16}
+                max={180}
+                value={toolOptions.liquifyRadius}
+                onChange={(e) =>
+                  setToolOptions((p) => ({ ...p, liquifyRadius: Math.max(16, Math.min(180, Number(e.target.value) || 64)) }))
+                }
+                className="w-11 px-1 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] font-mono-tabular text-center"
+              />
+              <span>Str</span>
+              <input
+                type="number"
+                min={0.1}
+                max={1}
+                step={0.1}
+                value={toolOptions.liquifyStrength}
+                onChange={(e) =>
+                  setToolOptions((p) => ({ ...p, liquifyStrength: Math.max(0.1, Math.min(1, Number(e.target.value) || 0.45)) }))
+                }
+                className="w-11 px-1 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] font-mono-tabular text-center"
+              />
+            </>
+          )}
+
+          {activeTool === 'blend' && (
+            <>
+              <span className="text-sky-300 whitespace-nowrap">Blend Steps:</span>
+              <input
+                type="number"
+                min={1}
+                max={24}
+                value={toolOptions.blendSteps}
+                onChange={(e) =>
+                  setToolOptions((p) => ({ ...p, blendSteps: Math.max(1, Math.min(24, Number(e.target.value) || 6)) }))
+                }
+                className="w-12 px-1 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] font-mono-tabular text-center"
+              />
+            </>
+          )}
+
+          {activeTool === 'mesh' && (
+            <>
+              <span className="text-sky-300 whitespace-nowrap">Mesh Grid:</span>
+              <select
+                value={toolOptions.meshGridSize}
+                onChange={(e) => setToolOptions((p) => ({ ...p, meshGridSize: Number(e.target.value) as 2 | 3 | 4 }))}
+                className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] font-mono-tabular"
+              >
+                <option value={2}>2×2</option>
+                <option value={3}>3×3</option>
+                <option value={4}>4×4</option>
+              </select>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* Middle Area: Android Left Tool Rail (1-col or 2-col) + Touch Canvas */}
       <div className="flex-1 min-h-0 flex flex-row overflow-hidden relative">
         <aside
           ref={railRef}
@@ -237,7 +752,6 @@ export const MobileWorkspace: React.FC<MobileWorkspaceProps> = ({
             railTwoCol ? 'w-[80px]' : 'w-[46px]'
           }`}
         >
-          {/* Top 1-Col / 2-Col Expand Button */}
           <div className="w-full h-6 border-b border-[var(--vm-border)] bg-[var(--vm-bg-app)] flex items-center justify-between px-1.5 shrink-0">
             <button
               type="button"
@@ -249,7 +763,6 @@ export const MobileWorkspace: React.FC<MobileWorkspaceProps> = ({
             </button>
           </div>
 
-          {/* Scrollable 28-Slot Left Tool Set */}
           <div
             className={`flex-1 w-full overflow-y-auto py-1 px-1 ${
               railTwoCol ? 'grid grid-cols-2 gap-1 auto-rows-min content-start' : 'flex flex-col items-center gap-1'
@@ -355,9 +868,7 @@ export const MobileWorkspace: React.FC<MobileWorkspaceProps> = ({
             })}
           </div>
 
-          {/* Android Left Rail Bottom: Fill/Stroke Dual Swatch, Paint Mode Bar, Draw Mode & More Tools */}
           <div className="py-1.5 border-t border-[var(--vm-border)] bg-[var(--vm-bg-panel)] flex flex-col items-center gap-1.5 w-full px-1 shrink-0">
-            {/* Overlapping Fill / Stroke + Swap + Default */}
             <div className="relative w-9 h-9">
               {onSwapColors && (
                 <button
@@ -422,7 +933,6 @@ export const MobileWorkspace: React.FC<MobileWorkspaceProps> = ({
               </label>
             </div>
 
-            {/* Color / Gradient / None 3-Button Bar */}
             <div className="flex items-center justify-center gap-0.5">
               <button
                 type="button"
@@ -456,7 +966,6 @@ export const MobileWorkspace: React.FC<MobileWorkspaceProps> = ({
               </button>
             </div>
 
-            {/* Draw Mode Toggle (Normal / Behind / Inside) */}
             <button
               type="button"
               onClick={cycleDrawMode}
@@ -466,7 +975,6 @@ export const MobileWorkspace: React.FC<MobileWorkspaceProps> = ({
               <DrawModeIcon mode={drawMode} />
             </button>
 
-            {/* More / All Tools Sheet Button (...) */}
             <button
               type="button"
               aria-label="All Tools"
@@ -666,7 +1174,7 @@ export const MobileWorkspace: React.FC<MobileWorkspaceProps> = ({
           { id: 'tools', label: 'Tools', icon: <PenTool className="w-4 h-4" />, action: () => setSheet(sheet === 'tools' ? null : 'tools') },
           {
             id: 'properties',
-            label: selectedObjects.length ? 'Style' : 'Color',
+            label: selectedObjects.length ? 'Style' : 'Design',
             icon: <Sliders className="w-4 h-4" />,
             action: () => {
               if (sheet === 'properties') {
@@ -677,7 +1185,7 @@ export const MobileWorkspace: React.FC<MobileWorkspaceProps> = ({
               }
             },
           },
-          { id: 'layers', label: 'Layers', icon: <Layers className="w-4 h-4" />, action: () => setSheet(sheet === 'layers' ? null : 'layers') },
+          { id: 'layers', label: 'Studio', icon: <Layers className="w-4 h-4" />, action: () => setSheet(sheet === 'layers' ? null : 'layers') },
           { id: 'assets', label: 'Shapes', icon: <Palette className="w-4 h-4" />, action: () => setSheet(sheet === 'assets' ? null : 'assets') },
           { id: 'templates', label: 'Templates', icon: <LayoutTemplate className="w-4 h-4" />, action: onOpenTemplates },
         ].map((item) => (
@@ -699,12 +1207,20 @@ export const MobileWorkspace: React.FC<MobileWorkspaceProps> = ({
       {sheet && (
         <div className="fixed inset-0 z-40 bg-black/50 backdrop-blur-[1px] flex flex-col justify-end" onClick={() => setSheet(null)}>
           <div
-            className="w-full max-h-[68vh] rounded-t-3xl bg-[var(--vm-bg-panel)] border-t border-[var(--vm-border)] flex flex-col overflow-hidden"
+            className="w-full max-h-[72vh] rounded-t-3xl bg-[var(--vm-bg-panel)] border-t border-[var(--vm-border)] flex flex-col overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="w-10 h-1.5 rounded-full bg-slate-500/40 mx-auto my-2.5 shrink-0" />
-            <div className="px-4 pb-2 border-b border-[var(--vm-border-subtle)] flex items-center justify-between">
-              <span className="text-xs font-semibold capitalize">{sheet === 'tools' ? `All Tools (${ALL_TOOLS.length})` : sheet}</span>
+            <div className="px-4 pb-2 border-b border-[var(--vm-border-subtle)] flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold capitalize">
+                {sheet === 'tools'
+                  ? `All Tools (${ALL_TOOLS.length})`
+                  : sheet === 'layers'
+                    ? 'Studio Panels'
+                    : sheet === 'properties'
+                      ? 'Design & Styling'
+                      : sheet}
+              </span>
               <button type="button" onClick={() => setSheet(null)} className="min-w-[40px] min-h-[40px] flex items-center justify-center">
                 <X className="w-4 h-4" />
               </button>
@@ -738,25 +1254,30 @@ export const MobileWorkspace: React.FC<MobileWorkspaceProps> = ({
                   ))}
                 </div>
               )}
+
               {sheet === 'properties' && (
                 <div className="space-y-2">
-                  <div className="flex items-center gap-1 overflow-x-auto pb-1 border-b border-[var(--vm-border-subtle)]">
+                  <div className="flex items-center gap-1 overflow-x-auto pb-1.5 border-b border-[var(--vm-border-subtle)]">
                     {(
                       [
                         ['properties', 'Style'],
+                        ['appearance', 'Appear'],
                         ['color', 'Color'],
-                        ['gradient', 'Gradient'],
+                        ['swatches', 'Swatches'],
+                        ['graphic-styles', 'G.Styles'],
                         ['stroke', 'Stroke'],
+                        ['gradient', 'Gradient'],
+                        ['transform', 'Transform'],
                         ['align', 'Align'],
                         ['pathfinder', 'Boolean'],
-                        ['character', 'Text'],
+                        ['character', 'Type'],
                       ] as const
                     ).map(([id, label]) => (
                       <button
                         key={id}
                         type="button"
                         onClick={() => setPropSubTab(id)}
-                        className={`px-2.5 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap ${
+                        className={`min-h-[34px] px-2.5 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap ${
                           propSubTab === id
                             ? 'bg-sky-600 text-white'
                             : 'bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)]'
@@ -769,10 +1290,86 @@ export const MobileWorkspace: React.FC<MobileWorkspaceProps> = ({
                   {renderPanelContent(propSubTab)}
                 </div>
               )}
-              {sheet === 'layers' && renderPanelContent('layers')}
+
+              {sheet === 'layers' && (
+                <div className="space-y-2">
+                  <div className="flex items-center gap-1 overflow-x-auto pb-1.5 border-b border-[var(--vm-border-subtle)]">
+                    {(
+                      [
+                        ['layers', 'Layers'],
+                        ['artboards', 'Artboards'],
+                        ['history', 'History'],
+                        ['actions', 'Actions'],
+                        ['links', 'Links'],
+                        ['doc-info', 'Doc Info'],
+                      ] as const
+                    ).map(([id, label]) => (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => setLayerSubTab(id)}
+                        className={`min-h-[34px] px-2.5 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap ${
+                          layerSubTab === id
+                            ? 'bg-sky-600 text-white'
+                            : 'bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)]'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  {renderPanelContent(layerSubTab)}
+                </div>
+              )}
+
               {sheet === 'assets' && renderPanelContent('assets')}
               {sheet === 'ai' && renderPanelContent('ai-assistant')}
-              {sheet === 'export' && renderPanelContent('export')}
+              {sheet === 'export' && (
+                <div className="space-y-2">
+                  <div className="grid grid-cols-3 gap-1.5 px-3 pt-1">
+                    {onSaveAsFile && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSaveAsFile();
+                          setSheet(null);
+                        }}
+                        className="min-h-[38px] px-2 py-1.5 rounded-lg bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] text-[11px] font-medium flex items-center justify-center gap-1"
+                      >
+                        <Save className="w-3.5 h-3.5 text-sky-400" />
+                        <span>Save .VMP</span>
+                      </button>
+                    )}
+                    {onOpenProjectFile && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onOpenProjectFile();
+                          setSheet(null);
+                        }}
+                        className="min-h-[38px] px-2 py-1.5 rounded-lg bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] text-[11px] font-medium flex items-center justify-center gap-1"
+                      >
+                        <FolderUp className="w-3.5 h-3.5 text-emerald-400" />
+                        <span>Open .VMP</span>
+                      </button>
+                    )}
+                    {onOpenPrint && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onOpenPrint();
+                          setSheet(null);
+                        }}
+                        className="min-h-[38px] px-2 py-1.5 rounded-lg bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] text-[11px] font-medium flex items-center justify-center gap-1"
+                      >
+                        <Printer className="w-3.5 h-3.5 text-amber-400" />
+                        <span>Print PDF</span>
+                      </button>
+                    )}
+                  </div>
+                  {renderPanelContent('export')}
+                </div>
+              )}
             </div>
           </div>
         </div>

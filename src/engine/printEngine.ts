@@ -2,6 +2,7 @@ import { jsPDF } from 'jspdf';
 import { Artboard, VectorDocument } from './types';
 import {
   canExportNativePdfVectors,
+  dispatchExportFile,
   PrintMarksOptions,
   renderArtboardNativePdf,
   serializeArtboardToSvg,
@@ -584,35 +585,10 @@ export async function buildUniversalPrintPdfBytes(
 
 async function dispatchPrintPdfBlob(bytes: Uint8Array, filename: string): Promise<void> {
   const blob = new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' });
-  const api = (window as unknown as {
-    electronAPI?: { saveExportFile?: (name: string, b64: string) => Promise<boolean> };
-  }).electronAPI;
-
-  if (api?.saveExportFile) {
-    let binary = '';
-    const chunk = 0x8000;
-    for (let i = 0; i < bytes.length; i += chunk) {
-      binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
-    }
-    const ok = await api.saveExportFile(filename, btoa(binary));
-    if (ok) return;
+  const res = await dispatchExportFile(blob, filename, { mimeType: 'application/pdf' });
+  if (res.canceled) {
+    throw new Error('Save Print PDF cancelled.');
   }
-
-  const cap = (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
-  if (cap?.isNativePlatform?.() && typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
-    const file = new File([blob], filename, { type: 'application/pdf' });
-    await navigator.share({ files: [file], title: filename });
-    return;
-  }
-
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export async function saveUniversalPrintPdf(

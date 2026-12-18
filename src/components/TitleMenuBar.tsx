@@ -134,6 +134,7 @@ interface TitleMenuBarProps {
   onInsertVectorGrid?: () => void;
   liveSyncEnabled?: boolean;
   onToggleLiveSync?: () => void;
+  selectedAnchorsCount?: number;
 }
 
 export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
@@ -180,6 +181,7 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
   onInsertVectorGrid,
   liveSyncEnabled = true,
   onToggleLiveSync,
+  selectedAnchorsCount = 0,
 }) => {
   const [openMenu, setOpenMenu] = useState<{ name: string; top: number; left: number } | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -1292,6 +1294,96 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
             )}
 
             {/* Tool-specific contextual controls */}
+            {activeTool === 'direct-select' && (
+              <div className="flex items-center gap-1 border-l border-[var(--vm-border)] pl-2 shrink-0">
+                <span className="text-[11px] text-sky-400 font-medium whitespace-nowrap">
+                  Vertex{selectedAnchorsCount > 0 ? ` (${selectedAnchorsCount})` : ''}:
+                </span>
+                <button
+                  type="button"
+                  disabled={selectedAnchorsCount === 0}
+                  onClick={() => onAction('vertex:corner')}
+                  className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-sky-400 text-[10px] disabled:opacity-40 whitespace-nowrap"
+                  title="Convert Selected Vertices to Corner"
+                >
+                  Corner
+                </button>
+                <button
+                  type="button"
+                  disabled={selectedAnchorsCount === 0}
+                  onClick={() => onAction('vertex:smooth')}
+                  className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-sky-400 text-[10px] disabled:opacity-40 whitespace-nowrap"
+                  title="Convert Selected Vertices to Smooth Curve"
+                >
+                  Smooth
+                </button>
+                <button
+                  type="button"
+                  disabled={selectedAnchorsCount === 0}
+                  onClick={() => onAction('vertex:symmetric')}
+                  className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-purple-400 text-[10px] disabled:opacity-40 whitespace-nowrap"
+                  title="Convert Selected Vertices to Symmetric Bezier"
+                >
+                  Symmetric
+                </button>
+                <button
+                  type="button"
+                  disabled={selectedAnchorsCount === 0}
+                  onClick={() => onAction('vertex:retract')}
+                  className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-amber-400 text-[10px] disabled:opacity-40 whitespace-nowrap"
+                  title="Retract Bezier Handles"
+                >
+                  Retract
+                </button>
+                {selectedAnchorsCount >= 2 && (
+                  <button
+                    type="button"
+                    onClick={() => onAction('vertex:avg')}
+                    className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-sky-400 text-[10px] whitespace-nowrap"
+                    title="Average Selected Vertices X & Y"
+                  >
+                    Avg XY
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={!hasSelection}
+                  onClick={() => onAction('vertex:reverse')}
+                  className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-sky-400 text-[10px] disabled:opacity-40 whitespace-nowrap"
+                  title="Reverse Path Direction"
+                >
+                  Reverse
+                </button>
+                <button
+                  type="button"
+                  disabled={!hasSelection}
+                  onClick={() => onAction('vertex:toggle-closed')}
+                  className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-sky-400 text-[10px] disabled:opacity-40 whitespace-nowrap"
+                  title="Toggle Path Open / Closed"
+                >
+                  Open/Close
+                </button>
+                <button
+                  type="button"
+                  disabled={selectedAnchorsCount === 0}
+                  onClick={() => onAction('vertex:split')}
+                  className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-amber-400 text-[10px] disabled:opacity-40 whitespace-nowrap"
+                  title="Split Path at Selected Vertex"
+                >
+                  Split
+                </button>
+                <button
+                  type="button"
+                  disabled={selectedAnchorsCount === 0}
+                  onClick={() => onAction('vertex:delete')}
+                  className="px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/30 hover:bg-rose-500/25 text-rose-300 text-[10px] disabled:opacity-40 whitespace-nowrap"
+                  title="Delete Selected Vertices (Del)"
+                >
+                  Del Vertex
+                </button>
+              </div>
+            )}
+
             {(activeTool === 'polygon' || activeTool === 'star') && (
               <label className="flex items-center gap-1 text-[var(--vm-text-secondary)]">
                 <span>{activeTool === 'polygon' ? 'Sides:' : 'Points:'}</span>

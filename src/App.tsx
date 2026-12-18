@@ -52,7 +52,19 @@ import {
   validateVmpProject,
 } from './import/fileImporter';
 import { AiAssistantPanel } from './panels/AiAssistantPanel';
-import { AssetLibraryPanel, CharacterParagraphPanel, ExportPanel, TransformPanel } from './panels/AdvancedPanels';
+import {
+  ActionsPanel,
+  AppearancePanel,
+  ArtboardsPanel,
+  AssetLibraryPanel,
+  CharacterParagraphPanel,
+  DocumentInfoPanel,
+  ExportPanel,
+  GraphicStylesPanel,
+  HistoryPanel,
+  LinksPanel,
+  TransformPanel,
+} from './panels/AdvancedPanels';
 import {
   AlignPanel,
   ColorPanel,
@@ -67,14 +79,41 @@ import { RightDockPanels } from './panels/RightDockPanels';
 import { GRADIENT_PRESETS, OBJECT_STYLE_PRESETS } from './presets/presetsData';
 import { getToolById } from './tools/toolDefinitions';
 
+export interface ElectronFileSaveResult {
+  ok: boolean;
+  canceled?: boolean;
+  filePath?: string;
+  fileName?: string;
+  error?: string;
+}
+
+export interface ElectronOpenFileResult {
+  canceled: boolean;
+  fileName?: string;
+  filePath?: string;
+  base64Data?: string;
+  textData?: string;
+  error?: string;
+}
+
 declare global {
   interface Window {
     electronAPI?: {
       minimize?: () => void;
       maximize?: () => void;
       close?: () => void;
-      saveVmpFile?: (defaultName: string, content: string) => Promise<boolean>;
-      saveExportFile?: (defaultName: string, base64Data: string, mimeType?: string) => Promise<boolean>;
+      resetVmpPath?: () => void;
+      saveVmpFile?: (
+        defaultName: string,
+        content: string,
+        options?: { silentIfKnown?: boolean; forceDialog?: boolean }
+      ) => Promise<ElectronFileSaveResult | boolean>;
+      saveExportFile?: (
+        defaultName: string,
+        base64Data: string,
+        mimeType?: string
+      ) => Promise<ElectronFileSaveResult | boolean>;
+      openFileDialog?: () => Promise<ElectronOpenFileResult>;
       getPrinters?: () => Promise<Array<{ name: string; displayName?: string; isDefault?: boolean; status?: number }>>;
       printHtml?: (payload: {
         html: string;
@@ -85,7 +124,10 @@ declare global {
         widthMicrons?: number;
         heightMicrons?: number;
       }) => Promise<{ ok: boolean; error?: string }>;
-      onOpenFile?: (cb: (content: string, fileName: string) => void) => (() => void) | void;
+      onOpenFile?: (cb: (content: string, fileName: string, filePath?: string) => void) => (() => void) | void;
+    };
+    VectorMasterAndroid?: {
+      saveFile?: (fileName: string, base64Data: string, mimeType: string, shareAfterSave: boolean) => string;
     };
   }
 }
@@ -141,6 +183,7 @@ export default function App() {
 
   const openVmpInputRef = useRef<HTMLInputElement>(null);
   const importFileInputRef = useRef<HTMLInputElement>(null);
+  const importFileObjectRef = useRef<(file: File) => Promise<void>>(async () => {});
 
   const refreshCustomFonts = useCallback(async () => {
     try {
@@ -181,9 +224,20 @@ export default function App() {
     setTabs((prev) => {
       const idx = prev.findIndex((t) => t.tabId === activeTabId);
       if (idx === -1) return prev;
+      const current = prev[idx];
+      if (
+        current.doc === editor.doc &&
+        current.history === editor.history &&
+        current.historyIndex === editor.historyIndex &&
+        current.selectedIds === editor.selectedIds &&
+        current.view === editor.view &&
+        current.isolatedGroupId === isolatedGroupId
+      ) {
+        return prev;
+      }
       const updated = [...prev];
       updated[idx] = {
-        ...updated[idx],
+        ...current,
         doc: editor.doc,
         history: editor.history,
         historyIndex: editor.historyIndex,
@@ -369,12 +423,15 @@ export default function App() {
     [activeTabId, hydrateTabState, tabs]
   );
 
+  const openDocumentInTabRef = useRef(openDocumentInTab);
+  openDocumentInTabRef.current = openDocumentInTab;
+
   // Listen for Windows Explorer .vmp file open via Electron IPC if present
   useEffect(() => {
     const unsubscribe = window.electronAPI?.onOpenFile?.((content, fileName) => {
       try {
         const parsed = validateVmpProject(content);
-        openDocumentInTab(parsed, `Open ${fileName}`);
+        openDocumentInTabRef.current(parsed, `Open ${fileName}`);
       } catch (err) {
         setStatusMessage(err instanceof Error ? err.message : 'Failed to open .vmp file.');
       }
@@ -382,7 +439,42 @@ export default function App() {
     return () => {
       if (typeof unsubscribe === 'function') unsubscribe();
     };
-  }, [openDocumentInTab, setStatusMessage]);
+  }, [setStatusMessage]);
+
+  const triggerNativeOpenOrInput = useCallback(
+    async (inputRef: React.RefObject<HTMLInputElement | null>, vmpOnly = false) => {
+      if (window.electronAPI?.openFileDialog) {
+        try {
+          const res = await window.electronAPI.openFileDialog();
+          if (res.canceled || !res.fileName) return;
+          if (vmpOnly && res.textData && res.fileName.toLowerCase().endsWith('.vmp')) {
+            try {
+              const parsed = validateVmpProject(res.textData);
+              openDocumentInTab(parsed, `Open ${res.fileName}`);
+            } catch (err) {
+              setStatusMessage(err instanceof Error ? err.message : 'Invalid .vmp file');
+            }
+            return;
+          }
+          if (res.base64Data) {
+            const binStr = atob(res.base64Data);
+            const bytes = new Uint8Array(binStr.length);
+            for (let i = 0; i < binStr.length; i++) {
+              bytes[i] = binStr.charCodeAt(i);
+            }
+            const file = new File([bytes], res.fileName);
+            await importFileObjectRef.current(file);
+            return;
+          }
+        } catch (err) {
+          setStatusMessage(err instanceof Error ? err.message : 'Unable to open file dialog.');
+          return;
+        }
+      }
+      inputRef.current?.click();
+    },
+    [openDocumentInTab, setStatusMessage]
+  );
 
   const swapDefaultOrSelectionColors = useCallback(() => {
     if (editor.selectedObjects.length > 0) {
@@ -487,6 +579,50 @@ export default function App() {
     },
     [editor]
   );
+
+  const handleChangeDefaultFill = useCallback(
+    (hex: string | null) =>
+      editor.setToolOptions((p) =>
+        hex === null ? { ...p, defaultFillNone: true } : { ...p, defaultFill: hex, defaultFillNone: false }
+      ),
+    [editor]
+  );
+
+  const handleChangeDefaultStroke = useCallback(
+    (hex: string | null) =>
+      editor.setToolOptions((p) =>
+        hex === null ? { ...p, defaultStrokeNone: true } : { ...p, defaultStroke: hex, defaultStrokeNone: false }
+      ),
+    [editor]
+  );
+
+  const handleChangeDefaultStrokeWidth = useCallback(
+    (w: number) => editor.setToolOptions((p) => ({ ...p, strokeWidth: w, defaultStrokeNone: w === 0 })),
+    [editor]
+  );
+
+  const handleChangeDockSide = useCallback((side: 'left' | 'right') => {
+    setPanelDockSide(side);
+    setPanelsCollapsed(false);
+    setPanelFloating(false);
+  }, []);
+
+  const handleTogglePanelsCollapse = useCallback(() => {
+    setPanelsCollapsed((v) => !v);
+  }, []);
+
+  const handleTogglePanelFloating = useCallback(() => {
+    setPanelFloating((v) => !v);
+    setPanelsCollapsed(false);
+  }, []);
+
+  const handleRefreshCustomFontsCallback = useCallback(() => {
+    void refreshCustomFonts();
+  }, [refreshCustomFonts]);
+
+  const handleOpenPrintModal = useCallback(() => setPrintModalOpen(true), []);
+  const handleToggleLiveSync = useCallback(() => editor.setLiveSyncEnabled((v) => !v), [editor]);
+  const handleOpenRecolorModal = useCallback(() => setRecolorModalOpen(true), []);
 
   // Global Keyboard Shortcuts
   useEffect(() => {
@@ -627,9 +763,9 @@ export default function App() {
         return;
       }
       if (e.key === 'Delete' || e.key === 'Backspace') {
-        if (editor.activeTool === 'direct-select' && editor.selectedAnchor) {
+        if (editor.activeTool === 'direct-select' && (editor.selectedAnchor || editor.selectedAnchors.length > 0)) {
           e.preventDefault();
-          editor.modifyAnchor('delete', editor.selectedAnchor.objId, editor.selectedAnchor.pointIndex);
+          editor.deleteSelectedAnchors();
           return;
         }
         if (editor.selectedIds.length > 0) {
@@ -639,14 +775,23 @@ export default function App() {
         }
       }
 
-      // Arrow key nudging
-      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key) && editor.selectedIds.length > 0) {
-        e.preventDefault();
-        const step = (e.shiftKey ? 10 : 1) * editor.preferences.nudgeStep;
-        const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
-        const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
-        editor.updateSelectedObjects((o) => ({ x: o.x + dx, y: o.y + dy }), 'Nudge');
-        return;
+      // Arrow key nudging (nudges selected vertices in Direct Selection mode, or objects otherwise)
+      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
+        const hasVertexSel =
+          editor.activeTool === 'direct-select' &&
+          (Boolean(editor.selectedAnchor) || editor.selectedAnchors.length > 0);
+        if (hasVertexSel || editor.selectedIds.length > 0) {
+          e.preventDefault();
+          const step = (e.shiftKey ? 10 : 1) * editor.preferences.nudgeStep;
+          const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
+          const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
+          if (hasVertexSel) {
+            editor.nudgeSelectedAnchors(dx, dy);
+          } else {
+            editor.updateSelectedObjects((o) => ({ x: o.x + dx, y: o.y + dy }), 'Nudge');
+          }
+          return;
+        }
       }
 
       // Customizable Color & Tool shortcuts (single-letter, Shift+Key, or Alt+Key)
@@ -1103,6 +1248,7 @@ export default function App() {
           setIsHomeView(true);
           break;
         case 'file:new':
+          window.electronAPI?.resetVmpPath?.();
           setPresetModal({ open: true, tab: 'documents' });
           break;
         case 'file:templates':
@@ -1112,20 +1258,40 @@ export default function App() {
           setPresetModal({ open: true, tab: 'projects' });
           break;
         case 'file:open':
-          openVmpInputRef.current?.click();
+          void triggerNativeOpenOrInput(openVmpInputRef, true);
           break;
         case 'file:save':
           await editor.saveCurrentProject();
+          if (window.electronAPI?.saveVmpFile) {
+            const res = await window.electronAPI.saveVmpFile(
+              `${editor.doc.name}.vmp`,
+              JSON.stringify(editor.doc, null, 2),
+              { silentIfKnown: true }
+            );
+            if (typeof res === 'object' && res !== null && res.ok && res.filePath) {
+              editor.setStatusMessage(`Saved ${res.filePath}`);
+            }
+          }
           break;
         case 'file:save-as':
         case 'file:save-copy':
           if (window.electronAPI?.saveVmpFile) {
-            await window.electronAPI.saveVmpFile(
-              `${editor.doc.name}.vmp`,
-              JSON.stringify(editor.doc, null, 2)
+            const defaultName =
+              actionId === 'file:save-copy' ? `${editor.doc.name}-copy.vmp` : `${editor.doc.name}.vmp`;
+            const res = await window.electronAPI.saveVmpFile(
+              defaultName,
+              JSON.stringify(editor.doc, null, 2),
+              { forceDialog: true }
             );
+            if (typeof res === 'object' && res !== null) {
+              if (res.canceled) editor.setStatusMessage('Save cancelled');
+              else if (res.ok) editor.setStatusMessage(`Saved ${res.filePath || defaultName}`);
+              else if (res.error) editor.setStatusMessage(res.error);
+            } else if (res === true) {
+              editor.setStatusMessage(`Saved ${defaultName}`);
+            }
           } else {
-            await exportDocument(editor.doc, editor.selectedIds, {
+            const res = await exportDocument(editor.doc, editor.selectedIds, {
               format: 'vmp',
               scope: 'artboard',
               scale: 1,
@@ -1134,10 +1300,12 @@ export default function App() {
               quality: 1,
               filename: actionId === 'file:save-copy' ? `${editor.doc.name}-copy` : editor.doc.name,
             });
+            if (res.canceled) editor.setStatusMessage('Save cancelled');
+            else editor.setStatusMessage(`Saved ${res.location || `${editor.doc.name}.vmp`}`);
           }
           break;
         case 'file:import':
-          importFileInputRef.current?.click();
+          void triggerNativeOpenOrInput(importFileInputRef, false);
           break;
         case 'file:export':
           editor.focusPanel('export');
@@ -1388,6 +1556,36 @@ export default function App() {
             const pts = (o.pathData ?? shapeToPathData(o)).points.map((_, idx) => idx);
             editor.smoothAnchorPoint(o.id, pts, 0.35);
           });
+          break;
+        case 'vertex:corner':
+          editor.setSelectedAnchorsPointType('corner', false);
+          break;
+        case 'vertex:smooth':
+          editor.setSelectedAnchorsPointType('smooth', false);
+          break;
+        case 'vertex:symmetric':
+          editor.setSelectedAnchorsPointType('symmetric', false);
+          break;
+        case 'vertex:retract':
+          editor.setSelectedAnchorsPointType('corner', true);
+          break;
+        case 'vertex:avg':
+          editor.alignSelectedAnchors('average-both');
+          break;
+        case 'vertex:reverse':
+          editor.transformSelectedPathTopology('reverse');
+          break;
+        case 'vertex:toggle-closed':
+          editor.transformSelectedPathTopology('toggle-closed');
+          break;
+        case 'vertex:set-start':
+          editor.transformSelectedPathTopology('set-start');
+          break;
+        case 'vertex:split':
+          editor.transformSelectedPathTopology('split-at-vertex');
+          break;
+        case 'vertex:delete':
+          editor.deleteSelectedAnchors();
           break;
         case 'obj:clip':
           editor.createClippingMask();
@@ -1779,6 +1977,8 @@ export default function App() {
     [editor, openDocumentInTab]
   );
 
+  importFileObjectRef.current = importFileObject;
+
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -1824,6 +2024,12 @@ export default function App() {
       onExpandToPaths={editor.expandSelectedToPaths}
       onRoundAnchorCorners={editor.roundAnchorCorners}
       onSmoothAnchorPoint={editor.smoothAnchorPoint}
+      onUpdateSelectedVertex={editor.updateSelectedVertex}
+      onSetAnchorsPointType={editor.setSelectedAnchorsPointType}
+      onDeleteSelectedAnchors={editor.deleteSelectedAnchors}
+      onAlignSelectedAnchors={editor.alignSelectedAnchors}
+      onTransformPathTopology={editor.transformSelectedPathTopology}
+      onSelectAdjacentVertex={editor.selectAdjacentVertex}
       onApplyRepeatGrid={editor.applyRepeatGrid}
       onRequestOpenQrModal={(x, y) =>
         setQrModalState({
@@ -1836,7 +2042,7 @@ export default function App() {
     />
   );
 
-  // Render panel helper for Mobile Bottom Sheets
+  // Render panel helper for Mobile Bottom Sheets (full 21-panel parity with Desktop dock)
   const renderMobilePanel = (pid: PanelId) => {
     const sharedProps = {
       doc: editor.doc,
@@ -1857,6 +2063,7 @@ export default function App() {
       onStatus: editor.setStatusMessage,
       defaultFillColor: editor.toolOptions.defaultFill,
       defaultStrokeColor: editor.toolOptions.defaultStroke,
+      defaultStrokeWidth: editor.toolOptions.strokeWidth,
       defaultFillNone: editor.toolOptions.defaultFillNone,
       defaultStrokeNone: editor.toolOptions.defaultStrokeNone,
       activeSwatchTarget,
@@ -1870,6 +2077,35 @@ export default function App() {
         editor.setToolOptions((p) =>
           hex === null ? { ...p, defaultStrokeNone: true } : { ...p, defaultStroke: hex, defaultStrokeNone: false }
         ),
+      onChangeDefaultStrokeWidth: (w: number) =>
+        editor.setToolOptions((p) => ({ ...p, strokeWidth: w, defaultStrokeNone: w === 0 })),
+      onOpenPrint: () => setPrintModalOpen(true),
+      onApplyLiveCompound: editor.applyLiveCompoundBoolean,
+      onOffsetPath: editor.offsetSelectedPath,
+      onOutlineStroke: editor.outlineSelectedStroke,
+      onSimplifyPath: editor.simplifySelectedPath,
+      onOpenRecolor: () => setRecolorModalOpen(true),
+      onCreatePattern: editor.createPatternFromSelected,
+      onUpdateGlobalSwatch: editor.updateGlobalSwatchColor,
+      onJoinPaths: editor.joinSelectedPaths,
+      onAverageAnchors: editor.averageSelectedAnchors,
+      onAddAnchorPoints: editor.addAnchorPointsSelected,
+      onSplitIntoGrid: editor.splitSelectedIntoGrid,
+      onExpandAppearance: editor.expandSelectedAppearance,
+      onConvertLivePaint: editor.convertSelectionToLivePaint,
+      activeTool: editor.activeTool,
+      selectedAnchor: editor.selectedAnchor,
+      setSelectedAnchor: editor.setSelectedAnchor,
+      selectedAnchors: editor.selectedAnchors,
+      setSelectedAnchors: editor.setSelectedAnchors,
+      onUpdateSelectedVertex: editor.updateSelectedVertex,
+      onSetAnchorsPointType: editor.setSelectedAnchorsPointType,
+      onDeleteSelectedAnchors: editor.deleteSelectedAnchors,
+      onAlignSelectedAnchors: editor.alignSelectedAnchors,
+      onTransformPathTopology: editor.transformSelectedPathTopology,
+      onSelectAdjacentVertex: editor.selectAdjacentVertex,
+      onRoundAnchorCorners: editor.roundAnchorCorners,
+      onSmoothAnchorPoint: editor.smoothAnchorPoint,
     };
     const advProps = {
       doc: editor.doc,
@@ -1886,41 +2122,91 @@ export default function App() {
       onApplyPalette: editor.applyColorPaletteToSelection,
       onExpandToPaths: editor.expandSelectedToPaths,
       onMutateDocSilent: editor.mutateDocSilent,
+      onStatus: editor.setStatusMessage,
+      onOffsetPath: editor.offsetSelectedPath,
+      onOutlineStroke: editor.outlineSelectedStroke,
+      onSimplifyPath: editor.simplifySelectedPath,
+      onUpdateBlendSteps: editor.updateBlendSteps,
+      onCreateSymbol: editor.createSymbolFromSelection,
+      onInsertSymbol: editor.insertSymbolInstance,
+      onSyncSymbol: editor.syncSymbolInstances,
+      onUnlinkSymbol: editor.unlinkSymbolInstance,
+      onApplyWarpPreset: editor.applyWarpPreset,
+      onApplyPathDistortEffect: editor.applyPathDistortEffect,
+      onReplaceDoc: editor.replaceDocument,
+      liveSyncEnabled: editor.liveSyncEnabled,
+      onToggleLiveSync: () => editor.setLiveSyncEnabled((v) => !v),
+      onApplyGraphicStyle: editor.applyGraphicStyle,
+      onSaveGraphicStyle: editor.saveGraphicStyleFromSelection,
+      onLinkTextFrames: editor.linkThreadedTextFrames,
+      onExpandRepeatGroup: editor.expandSelectedRepeatGroup,
+      onFlipIntertwineCrossing: editor.flipIntertwineCrossing,
+      onUpdateGraphObjectData: editor.updateGraphObjectData,
+      onRunScript: editor.runScriptOnDocument,
+      customFontFamilies,
+      onRefreshCustomFonts: () => {
+        void refreshCustomFonts();
+      },
     };
-    if (pid === 'properties') return <PropertiesPanel {...sharedProps} />;
-    if (pid === 'color') return <ColorPanel {...sharedProps} />;
-    if (pid === 'swatches') return <SwatchesPanel {...sharedProps} />;
-    if (pid === 'stroke') return <StrokePanel {...sharedProps} />;
-    if (pid === 'gradient') return <GradientPanel {...sharedProps} />;
-    if (pid === 'align') return <AlignPanel {...sharedProps} />;
-    if (pid === 'pathfinder') return <PathfinderPanel {...sharedProps} />;
-    if (pid === 'layers') return <LayersPanel {...sharedProps} />;
-    if (pid === 'transform') return <TransformPanel {...advProps} />;
-    if (pid === 'character' || pid === 'paragraph') return <CharacterParagraphPanel {...advProps} />;
-    if (pid === 'assets') return <AssetLibraryPanel {...advProps} />;
-    if (pid === 'export') {
-      return (
-        <ExportPanel
-          doc={editor.doc}
-          selectedIds={editor.selectedIds}
-          onCommitDoc={editor.commitDoc}
-          onStatus={editor.setStatusMessage}
-          onOpenPrint={() => setPrintModalOpen(true)}
-        />
-      );
+    switch (pid) {
+      case 'properties':
+        return <PropertiesPanel {...sharedProps} />;
+      case 'layers':
+        return <LayersPanel {...sharedProps} />;
+      case 'color':
+        return <ColorPanel {...sharedProps} />;
+      case 'swatches':
+        return <SwatchesPanel {...sharedProps} />;
+      case 'stroke':
+        return <StrokePanel {...sharedProps} />;
+      case 'appearance':
+        return <AppearancePanel {...advProps} />;
+      case 'graphic-styles':
+        return <GraphicStylesPanel {...advProps} />;
+      case 'align':
+        return <AlignPanel {...sharedProps} />;
+      case 'pathfinder':
+        return <PathfinderPanel {...sharedProps} />;
+      case 'gradient':
+        return <GradientPanel {...sharedProps} />;
+      case 'transform':
+        return <TransformPanel {...advProps} />;
+      case 'character':
+      case 'paragraph':
+        return <CharacterParagraphPanel {...advProps} />;
+      case 'artboards':
+        return <ArtboardsPanel {...advProps} />;
+      case 'history':
+        return <HistoryPanel {...advProps} />;
+      case 'assets':
+        return <AssetLibraryPanel {...advProps} />;
+      case 'actions':
+        return <ActionsPanel {...advProps} />;
+      case 'links':
+        return <LinksPanel {...advProps} />;
+      case 'export':
+        return (
+          <ExportPanel
+            doc={editor.doc}
+            selectedIds={editor.selectedIds}
+            onCommitDoc={editor.commitDoc}
+            onStatus={editor.setStatusMessage}
+            onOpenPrint={() => setPrintModalOpen(true)}
+          />
+        );
+      case 'doc-info':
+        return <DocumentInfoPanel doc={editor.doc} activeArtboard={editor.activeArtboard} />;
+      case 'ai-assistant':
+        return (
+          <AiAssistantPanel
+            doc={editor.doc}
+            activeArtboard={editor.activeArtboard}
+            activeTool={editor.activeTool}
+            onApplyPalette={editor.applyColorPaletteToSelection}
+            onAddObjects={editor.addObjects}
+          />
+        );
     }
-    if (pid === 'ai-assistant') {
-      return (
-        <AiAssistantPanel
-          doc={editor.doc}
-          activeArtboard={editor.activeArtboard}
-          activeTool={editor.activeTool}
-          onApplyPalette={editor.applyColorPaletteToSelection}
-          onAddObjects={editor.addObjects}
-        />
-      );
-    }
-    return null;
   };
 
   const activeAbIndex = Math.max(
@@ -1935,6 +2221,54 @@ export default function App() {
       d.activeArtboardId = ab.id;
     });
     editor.setStatusMessage(`Active Artboard: ${ab.name}`);
+  };
+
+  const insertQuickQrToCanvas = () => {
+    try {
+      const ab = editor.activeArtboard;
+      const size = Math.max(80, Math.round(editor.toolOptions.qrSize || 220));
+      const res = generateVectorQrObjects({
+        text: editor.toolOptions.qrText,
+        errorCorrectionLevel: editor.toolOptions.qrEcc,
+        moduleStyle: editor.toolOptions.qrStyle,
+        marginModules: editor.toolOptions.qrMargin,
+        fgColor: editor.toolOptions.qrFgColor,
+        bgColor: editor.toolOptions.qrBgColor,
+        transparentBg: editor.toolOptions.qrTransparentBg,
+        x: Math.round(ab.x + (ab.width - size) / 2),
+        y: Math.round(ab.y + (ab.height - size) / 2),
+        size,
+        layerId: editor.doc.activeLayerId || editor.doc.layers[0].id,
+      });
+      editor.addObjects(res.objects, true, `Insert Vector QR (${res.moduleCount}×${res.moduleCount})`);
+      editor.setStatusMessage(`Inserted ${res.moduleCount}×${res.moduleCount} vector QR code onto artboard`);
+    } catch (err) {
+      editor.setStatusMessage(err instanceof Error ? err.message : 'Unable to generate QR code');
+    }
+  };
+
+  const insertQuickVectorGridToCanvas = () => {
+    const ab = editor.activeArtboard;
+    const w = Math.min(480, Math.max(180, Math.round(ab.width * 0.5)));
+    const h = Math.min(480, Math.max(180, Math.round(ab.height * 0.5)));
+    const res = generateVectorGridObjects({
+      x: Math.round(ab.x + (ab.width - w) / 2),
+      y: Math.round(ab.y + (ab.height - h) / 2),
+      width: w,
+      height: h,
+      pattern: editor.toolOptions.vectorGridPattern,
+      cols: editor.toolOptions.vectorGridCols,
+      rows: editor.toolOptions.vectorGridRows,
+      strokeColor: editor.toolOptions.defaultStroke,
+      strokeWidth: Math.max(1, editor.toolOptions.strokeWidth || 1.5),
+      dotRadius: editor.toolOptions.vectorGridDotRadius,
+      fillColor: editor.toolOptions.defaultFillNone ? editor.toolOptions.defaultStroke : editor.toolOptions.defaultFill,
+      includeBorder: editor.toolOptions.vectorGridIncludeBorder,
+      opacity: editor.toolOptions.defaultOpacity ?? 1,
+      layerId: editor.doc.activeLayerId || editor.doc.layers[0].id,
+    });
+    editor.addObjects(res.objects, true, `Generate Vector ${editor.toolOptions.vectorGridPattern} Grid`);
+    editor.setStatusMessage(`Generated ${res.rootGroup.name} (${res.elementCount} vector objects)`);
   };
 
   return (
@@ -1953,13 +2287,24 @@ export default function App() {
           doc={editor.doc}
           activeTool={editor.activeTool}
           setActiveTool={editor.setActiveTool}
+          toolOptions={editor.toolOptions}
+          setToolOptions={editor.setToolOptions}
           selectedObjects={editor.selectedObjects}
           canUndo={editor.historyIndex > 0}
           canRedo={editor.historyIndex < editor.history.length - 1}
           onUndo={editor.undo}
           onRedo={editor.redo}
           onSave={editor.saveCurrentProject}
-          onImportFile={() => importFileInputRef.current?.click()}
+          onSaveAsFile={() => {
+            void handleMenuAction('file:save-as');
+          }}
+          onOpenProjectFile={() => {
+            void triggerNativeOpenOrInput(openVmpInputRef, true);
+          }}
+          onImportFile={() => {
+            void triggerNativeOpenOrInput(importFileInputRef, false);
+          }}
+          onOpenPrint={() => setPrintModalOpen(true)}
           onDuplicate={editor.duplicateSelected}
           onDeleteSelected={editor.deleteSelected}
           onGroup={editor.groupSelected}
@@ -2004,6 +2349,10 @@ export default function App() {
           onApplyQuickGradient={handleApplyQuickGradient}
           drawMode={editor.toolOptions.drawMode}
           onChangeDrawMode={handleChangeDrawMode}
+          onOpenQrModal={() => setQrModalState({ open: true, targetPosition: null })}
+          onInsertQuickQr={insertQuickQrToCanvas}
+          onInsertVectorGrid={insertQuickVectorGridToCanvas}
+          onApplyRepeatGrid={editor.applyRepeatGrid}
         >
           {canvasElement}
         </MobileWorkspace>
@@ -2139,6 +2488,7 @@ export default function App() {
               }}
               liveSyncEnabled={editor.liveSyncEnabled}
               onToggleLiveSync={() => editor.setLiveSyncEnabled((v) => !v)}
+              selectedAnchorsCount={editor.selectedAnchors.length || (editor.selectedAnchor ? 1 : 0)}
             />
           )}
 
@@ -2147,8 +2497,8 @@ export default function App() {
             <StartWorkspace
               currentDoc={editor.doc}
               onOpenNewDialog={() => setPresetModal({ open: true, tab: 'documents' })}
-              onOpenFileDialog={() => openVmpInputRef.current?.click()}
-              onImportFileDialog={() => importFileInputRef.current?.click()}
+              onOpenFileDialog={() => void triggerNativeOpenOrInput(openVmpInputRef, true)}
+              onImportFileDialog={() => void triggerNativeOpenOrInput(importFileInputRef, false)}
               onOpenDocument={(newDoc, label) => openDocumentInTab(newDoc, label)}
               onReturnToCanvas={() => {
                 if (tabs.length === 0) {
@@ -2206,32 +2556,15 @@ export default function App() {
                     activeSwatchTarget={activeSwatchTarget}
                     onChangeSwatchTarget={setActiveSwatchTarget}
                     onSwapDefaultColors={swapDefaultOrSelectionColors}
-                    onChangeDefaultFill={(hex) =>
-                      editor.setToolOptions((p) =>
-                        hex === null ? { ...p, defaultFillNone: true } : { ...p, defaultFill: hex, defaultFillNone: false }
-                      )
-                    }
-                    onChangeDefaultStroke={(hex) =>
-                      editor.setToolOptions((p) =>
-                        hex === null ? { ...p, defaultStrokeNone: true } : { ...p, defaultStroke: hex, defaultStrokeNone: false }
-                      )
-                    }
-                    onChangeDefaultStrokeWidth={(w) =>
-                      editor.setToolOptions((p) => ({ ...p, strokeWidth: w, defaultStrokeNone: w === 0 }))
-                    }
+                    onChangeDefaultFill={handleChangeDefaultFill}
+                    onChangeDefaultStroke={handleChangeDefaultStroke}
+                    onChangeDefaultStrokeWidth={handleChangeDefaultStrokeWidth}
                     dockSide={panelDockSide}
-                    onChangeDockSide={(side) => {
-                      setPanelDockSide(side);
-                      setPanelsCollapsed(false);
-                      setPanelFloating(false);
-                    }}
+                    onChangeDockSide={handleChangeDockSide}
                     collapsed={panelsCollapsed}
-                    onToggleCollapse={() => setPanelsCollapsed((v) => !v)}
+                    onToggleCollapse={handleTogglePanelsCollapse}
                     floating={panelFloating}
-                    onToggleFloating={() => {
-                      setPanelFloating((v) => !v);
-                      setPanelsCollapsed(false);
-                    }}
+                    onToggleFloating={handleTogglePanelFloating}
                     onOffsetPath={editor.offsetSelectedPath}
                     onOutlineStroke={editor.outlineSelectedStroke}
                     onSimplifyPath={editor.simplifySelectedPath}
@@ -2241,17 +2574,15 @@ export default function App() {
                     onSyncSymbol={editor.syncSymbolInstances}
                     onUnlinkSymbol={editor.unlinkSymbolInstance}
                     customFontFamilies={customFontFamilies}
-                    onRefreshCustomFonts={() => {
-                      void refreshCustomFonts();
-                    }}
-                    onOpenPrint={() => setPrintModalOpen(true)}
+                    onRefreshCustomFonts={handleRefreshCustomFontsCallback}
+                    onOpenPrint={handleOpenPrintModal}
                     onApplyLiveCompound={editor.applyLiveCompoundBoolean}
                     onApplyWarpPreset={editor.applyWarpPreset}
                     onApplyPathDistortEffect={editor.applyPathDistortEffect}
                     onReplaceDoc={editor.replaceDocument}
                     liveSyncEnabled={editor.liveSyncEnabled}
-                    onToggleLiveSync={() => editor.setLiveSyncEnabled((v) => !v)}
-                    onOpenRecolor={() => setRecolorModalOpen(true)}
+                    onToggleLiveSync={handleToggleLiveSync}
+                    onOpenRecolor={handleOpenRecolorModal}
                     onCreatePattern={editor.createPatternFromSelected}
                     onUpdateGlobalSwatch={editor.updateGlobalSwatchColor}
                     onJoinPaths={editor.joinSelectedPaths}
@@ -2267,6 +2598,18 @@ export default function App() {
                     onFlipIntertwineCrossing={editor.flipIntertwineCrossing}
                     onUpdateGraphObjectData={editor.updateGraphObjectData}
                     onRunScript={editor.runScriptOnDocument}
+                    selectedAnchor={editor.selectedAnchor}
+                    setSelectedAnchor={editor.setSelectedAnchor}
+                    selectedAnchors={editor.selectedAnchors}
+                    setSelectedAnchors={editor.setSelectedAnchors}
+                    onUpdateSelectedVertex={editor.updateSelectedVertex}
+                    onSetAnchorsPointType={editor.setSelectedAnchorsPointType}
+                    onDeleteSelectedAnchors={editor.deleteSelectedAnchors}
+                    onAlignSelectedAnchors={editor.alignSelectedAnchors}
+                    onTransformPathTopology={editor.transformSelectedPathTopology}
+                    onSelectAdjacentVertex={editor.selectAdjacentVertex}
+                    onRoundAnchorCorners={editor.roundAnchorCorners}
+                    onSmoothAnchorPoint={editor.smoothAnchorPoint}
                   />
                 ) : null;
 

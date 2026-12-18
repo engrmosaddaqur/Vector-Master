@@ -15,7 +15,7 @@ import {
 import { nextId } from '../engine/pathEngine';
 import { ProjectSummary, VectorDocument } from '../engine/types';
 import { renderDocumentThumbnailSvg } from '../export/exportEngine';
-import { DESIGN_TEMPLATES } from '../presets/templatesData';
+import { DESIGN_TEMPLATES, getTemplateThumbnailUrl } from '../presets/templatesData';
 import {
   deleteProjectFromStore,
   listProjectsFromStore,
@@ -57,6 +57,8 @@ export const StartWorkspace: React.FC<StartWorkspaceProps> = ({
   onOpenAi,
 }) => {
   const [section, setSection] = useState<'recent' | 'templates'>('recent');
+  const [templateCat, setTemplateCat] = useState<string>('All');
+  const [templateLimit, setTemplateLimit] = useState<number>(25);
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
   const [query, setQuery] = useState('');
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
@@ -80,21 +82,22 @@ export const StartWorkspace: React.FC<StartWorkspaceProps> = ({
     refreshProjects();
   }, []);
 
-  const templateCards = useMemo(
-    () =>
-      DESIGN_TEMPLATES.map((tpl) => {
-        const built = tpl.build();
-        return {
-          tpl,
-          thumbUrl: svgToDataUrl(renderDocumentThumbnailSvg(built)),
-        };
-      }),
-    []
-  );
-
   const currentDocThumb = useMemo(
     () => svgToDataUrl(renderDocumentThumbnailSvg(currentDoc)),
     [currentDoc]
+  );
+
+  const templateCategoryCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const tpl of DESIGN_TEMPLATES) {
+      map.set(tpl.category, (map.get(tpl.category) ?? 0) + 1);
+    }
+    return map;
+  }, []);
+
+  const templateCategories = useMemo(
+    () => ['All', ...Array.from(templateCategoryCounts.keys())],
+    [templateCategoryCounts]
   );
 
   const filteredProjects = useMemo(() => {
@@ -105,14 +108,22 @@ export const StartWorkspace: React.FC<StartWorkspaceProps> = ({
 
   const filteredTemplates = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return templateCards;
-    return templateCards.filter(
-      ({ tpl }) =>
+    return DESIGN_TEMPLATES.filter((tpl) => {
+      const catOk = templateCat === 'All' || tpl.category === templateCat;
+      const qOk =
+        !q ||
         tpl.name.toLowerCase().includes(q) ||
         tpl.category.toLowerCase().includes(q) ||
-        tpl.description.toLowerCase().includes(q)
-    );
-  }, [templateCards, query]);
+        tpl.description.toLowerCase().includes(q) ||
+        `${tpl.width}x${tpl.height}`.includes(q);
+      return catOk && qOk;
+    });
+  }, [templateCat, query]);
+
+  const visibleTemplates = useMemo(
+    () => filteredTemplates.slice(0, templateLimit),
+    [filteredTemplates, templateLimit]
+  );
 
   return (
     <div className="flex-1 min-h-0 flex bg-[var(--vm-bg-app)] text-[var(--vm-text-primary)] overflow-hidden select-none">
@@ -425,24 +436,32 @@ export const StartWorkspace: React.FC<StartWorkspaceProps> = ({
                   </button>
                 </div>
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-4">
-                  {templateCards.slice(0, 5).map(({ tpl, thumbUrl }) => (
-                    <button
-                      key={tpl.id}
-                      type="button"
-                      onClick={() => onOpenDocument(tpl.build(), `Template: ${tpl.name}`)}
-                      className="text-left rounded-lg border border-[var(--vm-border)] bg-[var(--vm-bg-panel)] overflow-hidden hover:border-sky-500 transition-colors flex flex-col"
-                    >
-                      <div className="aspect-[4/3] bg-white/95 p-2 flex items-center justify-center overflow-hidden">
-                        <img src={thumbUrl} alt={tpl.name} className="max-w-full max-h-full object-contain" />
-                      </div>
-                      <div className="p-2.5 space-y-0.5">
-                        <div className="text-xs font-medium truncate text-[var(--vm-text-primary)]">{tpl.name}</div>
-                        <div className="text-[10px] text-[var(--vm-text-muted)]">
-                          {tpl.category} · {tpl.width}×{tpl.height}
+                  {[
+                    DESIGN_TEMPLATES.find((t) => t.id === 'tpl_biz_card'),
+                    DESIGN_TEMPLATES.find((t) => t.id === 'tpl_id_card'),
+                    DESIGN_TEMPLATES.find((t) => t.id === 'tpl_leaf_corporate_a5'),
+                    DESIGN_TEMPLATES.find((t) => t.id === 'tpl_bro_corporate_trifold'),
+                    DESIGN_TEMPLATES.find((t) => t.id === 'tpl_ban_web_hero'),
+                  ]
+                    .filter((x): x is NonNullable<typeof x> => Boolean(x))
+                    .map((tpl) => (
+                      <button
+                        key={tpl.id}
+                        type="button"
+                        onClick={() => onOpenDocument(tpl.build(), `Template: ${tpl.name}`)}
+                        className="text-left rounded-lg border border-[var(--vm-border)] bg-[var(--vm-bg-panel)] overflow-hidden hover:border-sky-500 transition-colors flex flex-col"
+                      >
+                        <div className="aspect-[4/3] bg-white/95 p-2 flex items-center justify-center overflow-hidden">
+                          <img src={getTemplateThumbnailUrl(tpl)} alt={tpl.name} className="max-w-full max-h-full object-contain" />
                         </div>
-                      </div>
-                    </button>
-                  ))}
+                        <div className="p-2.5 space-y-0.5">
+                          <div className="text-xs font-medium truncate text-[var(--vm-text-primary)]">{tpl.name}</div>
+                          <div className="text-[10px] font-mono-tabular text-[var(--vm-text-muted)]">
+                            {tpl.category} · {tpl.width}×{tpl.height}
+                          </div>
+                        </div>
+                      </button>
+                    ))}
                 </div>
               </div>
               {loading && projects.length === 0 && (
@@ -452,25 +471,62 @@ export const StartWorkspace: React.FC<StartWorkspaceProps> = ({
           )}
 
           {section === 'templates' && (
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4">
-              {filteredTemplates.map(({ tpl, thumbUrl }) => (
-                <button
-                  key={tpl.id}
-                  type="button"
-                  onClick={() => onOpenDocument(tpl.build(), `Template: ${tpl.name}`)}
-                  className="text-left rounded-lg border border-[var(--vm-border)] bg-[var(--vm-bg-panel)] overflow-hidden hover:border-sky-500 transition-colors flex flex-col"
-                >
-                  <div className="aspect-[4/3] bg-white/95 p-2 flex items-center justify-center overflow-hidden">
-                    <img src={thumbUrl} alt={tpl.name} className="max-w-full max-h-full object-contain" />
-                  </div>
-                  <div className="p-2.5 space-y-1">
-                    <div className="text-xs font-semibold truncate text-[var(--vm-text-primary)]">{tpl.name}</div>
-                    <div className="text-[10px] text-[var(--vm-text-muted)]">
-                      {tpl.category} · {tpl.width}×{tpl.height} px
+            <div className="space-y-4">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {templateCategories.map((cat) => {
+                  const count = cat === 'All' ? DESIGN_TEMPLATES.length : templateCategoryCounts.get(cat) ?? 0;
+                  return (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => {
+                        setTemplateCat(cat);
+                        setTemplateLimit(cat === 'All' ? 25 : 48);
+                      }}
+                      className={`px-2.5 py-1 rounded-md text-xs font-medium border whitespace-nowrap shrink-0 transition-colors ${
+                        templateCat === cat
+                          ? 'bg-sky-600 text-white border-sky-500'
+                          : 'bg-[var(--vm-bg-panel)] text-[var(--vm-text-secondary)] border-[var(--vm-border)] hover:border-sky-500/60'
+                      }`}
+                    >
+                      {cat} <span className="font-mono-tabular opacity-80">({count})</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4">
+                {visibleTemplates.map((tpl) => (
+                  <button
+                    key={tpl.id}
+                    type="button"
+                    onClick={() => onOpenDocument(tpl.build(), `Template: ${tpl.name}`)}
+                    className="text-left rounded-lg border border-[var(--vm-border)] bg-[var(--vm-bg-panel)] overflow-hidden hover:border-sky-500 transition-colors flex flex-col"
+                  >
+                    <div className="aspect-[4/3] bg-white/95 p-2 flex items-center justify-center overflow-hidden">
+                      <img src={getTemplateThumbnailUrl(tpl)} alt={tpl.name} loading="lazy" className="max-w-full max-h-full object-contain" />
                     </div>
-                  </div>
-                </button>
-              ))}
+                    <div className="p-2.5 space-y-1">
+                      <div className="text-xs font-semibold truncate text-[var(--vm-text-primary)]">{tpl.name}</div>
+                      <div className="text-[10px] font-mono-tabular text-[var(--vm-text-muted)] truncate">
+                        {tpl.category} · {tpl.width}×{tpl.height} px
+                      </div>
+                    </div>
+                  </button>
+                ))}
+              </div>
+
+              {visibleTemplates.length < filteredTemplates.length && (
+                <div className="flex justify-center pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setTemplateLimit((n) => n + 25)}
+                    className="px-4 py-2 rounded-lg bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] hover:border-sky-500 text-xs font-medium whitespace-nowrap shrink-0"
+                  >
+                    Load More ({filteredTemplates.length - visibleTemplates.length} remaining)
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </div>

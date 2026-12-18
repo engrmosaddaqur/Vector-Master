@@ -15,23 +15,34 @@ import {
 import {
   addAnchorAtSegment,
   addMidpointAnchorsToPath,
+  alignAnchorPointsOnPath,
   applyCornerRadiusToPath,
   applySmoothToAnchor,
   averageAnchorPointsOnPath,
   computePathBoundingBox,
   deleteAnchorAt,
+  deleteSelectedAnchorsOnPath,
+  distributeAnchorPointsOnPath,
   generateBlendObjects,
   joinOpenObjects,
   nextId,
   normalizePathToOrigin,
+  nudgeAnchorPointsOnPath,
   offsetPathData,
   outlineObjectStroke,
+  retractAnchorHandlesOnPath,
+  reversePathDirection,
+  setAnchorPointTypeOnPath,
+  setFirstVertexOnPath,
   shapeToPathData,
   simplifyPathData,
   smoothPathPoints,
   splitObjectBoundsIntoGrid,
   splitPathAtSegment,
+  splitPathAtVertex,
   toggleAnchorPointType,
+  togglePathClosed,
+  updateAnchorVertexOnPath,
 } from '../engine/pathEngine';
 import {
   BUILTIN_GRAPHIC_STYLES,
@@ -64,6 +75,7 @@ import {
   runVectorMasterScript,
 } from '../engine/universalStudioEngine';
 import {
+  AnchorPoint,
   ArrowHeadType,
   Artboard,
   EditorPreferences,
@@ -1648,6 +1660,332 @@ export function useVectorEditor() {
     [commitDoc]
   );
 
+  const getActiveAnchorMap = useCallback((): Map<string, number[]> => {
+    const byObj = new Map<string, number[]>();
+    for (const a of selectedAnchors) {
+      const list = byObj.get(a.objId) ?? [];
+      if (!list.includes(a.pointIndex)) list.push(a.pointIndex);
+      byObj.set(a.objId, list);
+    }
+    if (byObj.size === 0 && selectedAnchor) {
+      byObj.set(selectedAnchor.objId, [selectedAnchor.pointIndex]);
+    }
+    return byObj;
+  }, [selectedAnchor, selectedAnchors]);
+
+  const updateSelectedVertex = useCallback(
+    (
+      objId: string,
+      pointIndex: number,
+      patch: {
+        worldX?: number;
+        worldY?: number;
+        pointType?: AnchorPoint['pointType'];
+        inHandle?: { dx: number; dy: number } | null;
+        outHandle?: { dx: number; dy: number } | null;
+        retractHandles?: boolean;
+      }
+    ) => {
+      commitDoc((draft) => {
+        const obj = draft.objects[objId];
+        if (!obj || obj.locked || obj.type === 'group' || obj.type === 'image' || obj.type === 'text') return;
+        let pd = obj.pathData ?? shapeToPathData(obj);
+        if (pointIndex < 0 || pointIndex >= pd.points.length) return;
+
+        let localX: number | undefined;
+        let localY: number | undefined;
+        if (patch.worldX !== undefined || patch.worldY !== undefined) {
+          let pOffX = 0;
+          let pOffY = 0;
+          let pId = obj.parentId;
+          while (pId && draft.objects[pId]) {
+            pOffX += draft.objects[pId].x;
+            pOffY += draft.objects[pId].y;
+            pId = draft.objects[pId].parentId;
+          }
+          const curPt = pd.points[pointIndex];
+          const cx = obj.width / 2;
+          const cy = obj.height / 2;
+          const sx = obj.scaleX ?? 1;
+          const sy = obj.scaleY ?? 1;
+          const rad = ((obj.rotation ?? 0) * Math.PI) / 180;
+          const cos = Math.cos(rad);
+          const sin = Math.sin(rad);
+          const curWorldX =
+            pOffX + obj.x + cx + (curPt.x - cx) * sx * cos - (curPt.y - cy) * sy * sin;
+          const curWorldY =
+            pOffY + obj.y + cy + (curPt.x - cx) * sx * sin + (curPt.y - cy) * sy * cos;
+          const targetWX = patch.worldX !== undefined ? patch.worldX : curWorldX;
+          const targetWY = patch.worldY !== undefined ? patch.worldY : curWorldY;
+          const dxW = targetWX - (pOffX + obj.x + cx);
+          const dyW = targetWY - (pOffY + obj.y + cy);
+          const rotBackX = dxW * cos + dyW * sin;
+          const rotBackY = -dxW * sin + dyW * cos;
+          localX = cx + (Math.abs(sx) > 1e-6 ? rotBackX / sx : rotBackX);
+          localY = cy + (Math.abs(sy) > 1e-6 ? rotBackY / sy : rotBackY);
+        }
+
+        if (patch.retractHandles) {
+          pd = retractAnchorHandlesOnPath(pd, [pointIndex]);
+        } else {
+          pd = updateAnchorVertexOnPath(pd, pointIndex, {
+            x: localX,
+            y: localY,
+            pointType: patch.pointType,
+            inHandle: patch.inHandle,
+            outHandle: patch.outHandle,
+          });
+        }
+        const norm = normalizePathToOrigin(pd);
+        obj.type = 'path';
+        obj.x += norm.offsetX;
+        obj.y += norm.offsetY;
+        obj.width = norm.width;
+        obj.height = norm.height;
+        obj.pathData = norm.normalized;
+      }, 'Edit Vertex');
+    },
+    [commitDoc]
+  );
+
+  const setSelectedAnchorsPointType = useCallback(
+    (targetType: AnchorPoint['pointType'], retractHandles = false) => {
+      const byObj = getActiveAnchorMap();
+      if (byObj.size === 0) {
+        setStatusMessage('Select one or more vertices with Direct Selection (A) first.');
+        return;
+      }
+      commitDoc((draft) => {
+        for (const [objId, indices] of byObj.entries()) {
+          const obj = draft.objects[objId];
+          if (!obj || obj.locked || obj.type === 'group' || obj.type === 'image' || obj.type === 'text') continue;
+          let pd = obj.pathData ?? shapeToPathData(obj);
+          if (retractHandles) {
+            pd = retractAnchorHandlesOnPath(pd, indices);
+          } else {
+            for (const idx of indices) {
+              pd = setAnchorPointTypeOnPath(pd, idx, targetType);
+            }
+          }
+          const norm = normalizePathToOrigin(pd);
+          obj.type = 'path';
+          obj.x += norm.offsetX;
+          obj.y += norm.offsetY;
+          obj.width = norm.width;
+          obj.height = norm.height;
+          obj.pathData = norm.normalized;
+        }
+      }, retractHandles ? 'Retract Vertex Handles' : `Convert Vertex (${targetType})`);
+      setStatusMessage(
+        retractHandles
+          ? 'Retracted Bezier handles to sharp corner'
+          : `Converted selected vertices to ${targetType}`
+      );
+    },
+    [commitDoc, getActiveAnchorMap]
+  );
+
+  const deleteSelectedAnchors = useCallback(() => {
+    const byObj = getActiveAnchorMap();
+    if (byObj.size === 0) return;
+    const nextSel: Array<{ objId: string; pointIndex: number }> = [];
+    commitDoc((draft) => {
+      for (const [objId, indices] of byObj.entries()) {
+        const obj = draft.objects[objId];
+        if (!obj || obj.locked || obj.type === 'group' || obj.type === 'image' || obj.type === 'text') continue;
+        const basePd = obj.pathData ?? shapeToPathData(obj);
+        const updated = deleteSelectedAnchorsOnPath(basePd, indices);
+        const norm = normalizePathToOrigin(updated);
+        obj.type = 'path';
+        obj.x += norm.offsetX;
+        obj.y += norm.offsetY;
+        obj.width = norm.width;
+        obj.height = norm.height;
+        obj.pathData = norm.normalized;
+        if (norm.normalized.points.length > 0) {
+          const minIdx = Math.min(...indices);
+          const clampIdx = Math.max(0, Math.min(norm.normalized.points.length - 1, minIdx - 1));
+          nextSel.push({ objId, pointIndex: clampIdx });
+        }
+      }
+    }, 'Delete Vertices');
+    setSelectedAnchors(nextSel);
+    setSelectedAnchor(nextSel[0] ?? null);
+    setStatusMessage('Deleted selected vertex point(s)');
+  }, [commitDoc, getActiveAnchorMap]);
+
+  const nudgeSelectedAnchors = useCallback(
+    (dx: number, dy: number) => {
+      const byObj = getActiveAnchorMap();
+      if (byObj.size === 0) return;
+      commitDoc((draft) => {
+        for (const [objId, indices] of byObj.entries()) {
+          const obj = draft.objects[objId];
+          if (!obj || obj.locked || obj.type === 'group' || obj.type === 'image' || obj.type === 'text') continue;
+          const basePd = obj.pathData ?? shapeToPathData(obj);
+          const nudged = nudgeAnchorPointsOnPath(basePd, indices, dx, dy);
+          const norm = normalizePathToOrigin(nudged);
+          obj.type = 'path';
+          obj.x += norm.offsetX;
+          obj.y += norm.offsetY;
+          obj.width = norm.width;
+          obj.height = norm.height;
+          obj.pathData = norm.normalized;
+        }
+      }, 'Nudge Vertex');
+    },
+    [commitDoc, getActiveAnchorMap]
+  );
+
+  const alignSelectedAnchors = useCallback(
+    (
+      mode:
+        | 'left'
+        | 'center'
+        | 'right'
+        | 'top'
+        | 'middle'
+        | 'bottom'
+        | 'average-h'
+        | 'average-v'
+        | 'average-both'
+        | 'distribute-h'
+        | 'distribute-v'
+    ) => {
+      const byObj = getActiveAnchorMap();
+      if (byObj.size === 0) {
+        setStatusMessage('Select 2+ vertices with Direct Selection (A) to align or distribute.');
+        return;
+      }
+      commitDoc((draft) => {
+        for (const [objId, indices] of byObj.entries()) {
+          const obj = draft.objects[objId];
+          if (!obj || obj.locked || indices.length < 2) continue;
+          const basePd = obj.pathData ?? shapeToPathData(obj);
+          let nextPd = basePd;
+          if (mode === 'average-h') nextPd = averageAnchorPointsOnPath(basePd, indices, 'horizontal');
+          else if (mode === 'average-v') nextPd = averageAnchorPointsOnPath(basePd, indices, 'vertical');
+          else if (mode === 'average-both') nextPd = averageAnchorPointsOnPath(basePd, indices, 'both');
+          else if (mode === 'distribute-h') nextPd = distributeAnchorPointsOnPath(basePd, indices, 'horizontal');
+          else if (mode === 'distribute-v') nextPd = distributeAnchorPointsOnPath(basePd, indices, 'vertical');
+          else nextPd = alignAnchorPointsOnPath(basePd, indices, mode);
+
+          const norm = normalizePathToOrigin(nextPd);
+          obj.type = 'path';
+          obj.x += norm.offsetX;
+          obj.y += norm.offsetY;
+          obj.width = norm.width;
+          obj.height = norm.height;
+          obj.pathData = norm.normalized;
+        }
+      }, `Vertices: ${mode}`);
+      setStatusMessage(`Applied vertex ${mode}`);
+    },
+    [commitDoc, getActiveAnchorMap]
+  );
+
+  const transformSelectedPathTopology = useCallback(
+    (op: 'reverse' | 'toggle-closed' | 'set-start' | 'split-at-vertex') => {
+      const targetAnchor = selectedAnchor ?? selectedAnchors[0] ?? null;
+      const targetObj = targetAnchor ? doc.objects[targetAnchor.objId] : selectedObjects[0];
+      if (!targetObj || targetObj.locked || targetObj.type === 'group' || targetObj.type === 'image' || targetObj.type === 'text') {
+        setStatusMessage('Select a shape or path first.');
+        return;
+      }
+
+      if (op === 'split-at-vertex') {
+        if (!targetAnchor) {
+          setStatusMessage('Select a vertex point first to split path.');
+          return;
+        }
+        commitDoc((draft) => {
+          const obj = draft.objects[targetObj.id];
+          if (!obj) return;
+          const basePd = obj.pathData ?? shapeToPathData(obj);
+          const parts = splitPathAtVertex(basePd, targetAnchor.pointIndex);
+          const norm0 = normalizePathToOrigin(parts[0]);
+          obj.type = 'path';
+          obj.x += norm0.offsetX;
+          obj.y += norm0.offsetY;
+          obj.width = norm0.width;
+          obj.height = norm0.height;
+          obj.pathData = norm0.normalized;
+          obj.fill = createDefaultFill({ type: 'none' });
+          if (obj.stroke.type === 'none') obj.stroke = createDefaultStroke();
+          if (parts[1]) {
+            const norm1 = normalizePathToOrigin(parts[1]);
+            const secondObj = createVectorObject('path', obj.layerId, {
+              name: `${obj.name} Split`,
+              x: obj.x - norm0.offsetX + norm1.offsetX,
+              y: obj.y - norm0.offsetY + norm1.offsetY,
+              width: norm1.width,
+              height: norm1.height,
+              pathData: norm1.normalized,
+              fill: createDefaultFill({ type: 'none' }),
+              stroke: structuredClone(obj.stroke),
+            });
+            draft.objects[secondObj.id] = secondObj;
+            draft.layers.find((l) => l.id === obj.layerId)?.objectIds.push(secondObj.id);
+          }
+        }, 'Split Path at Vertex');
+        setStatusMessage('Split path at selected vertex');
+        return;
+      }
+
+      commitDoc((draft) => {
+        const obj = draft.objects[targetObj.id];
+        if (!obj) return;
+        let pd = obj.pathData ?? shapeToPathData(obj);
+        if (op === 'reverse') {
+          pd = reversePathDirection(pd);
+        } else if (op === 'toggle-closed') {
+          pd = togglePathClosed(pd);
+        } else if (op === 'set-start' && targetAnchor) {
+          pd = setFirstVertexOnPath(pd, targetAnchor.pointIndex);
+        }
+        const norm = normalizePathToOrigin(pd);
+        obj.type = 'path';
+        obj.x += norm.offsetX;
+        obj.y += norm.offsetY;
+        obj.width = norm.width;
+        obj.height = norm.height;
+        obj.pathData = norm.normalized;
+      }, `Path ${op}`);
+
+      if (op === 'set-start' && targetAnchor) {
+        const nextFirst = { objId: targetObj.id, pointIndex: 0 };
+        setSelectedAnchor(nextFirst);
+        setSelectedAnchors([nextFirst]);
+      }
+      setStatusMessage(
+        op === 'reverse'
+          ? 'Reversed path vertex direction'
+          : op === 'toggle-closed'
+            ? 'Toggled path Open / Closed'
+            : 'Set selected vertex as Start (#1)'
+      );
+    },
+    [commitDoc, doc.objects, selectedAnchor, selectedAnchors, selectedObjects]
+  );
+
+  const selectAdjacentVertex = useCallback(
+    (delta: -1 | 1) => {
+      const targetAnchor = selectedAnchor ?? selectedAnchors[0] ?? null;
+      const obj = targetAnchor
+        ? doc.objects[targetAnchor.objId]
+        : selectedObjects.find((o) => o.type !== 'group' && o.type !== 'image' && o.type !== 'text');
+      if (!obj) return;
+      const pd = obj.pathData ?? shapeToPathData(obj);
+      if (pd.points.length === 0) return;
+      const curIdx = targetAnchor && targetAnchor.objId === obj.id ? targetAnchor.pointIndex : 0;
+      const nextIdx = (curIdx + delta + pd.points.length) % pd.points.length;
+      const nextSel = { objId: obj.id, pointIndex: nextIdx };
+      setSelectedAnchor(nextSel);
+      setSelectedAnchors([nextSel]);
+    },
+    [doc.objects, selectedAnchor, selectedAnchors, selectedObjects]
+  );
+
   const applyRepeatGrid = useCallback(
     (rows: number, cols: number, gap: number, radialCount = 0, brickStagger = false) => {
       const base = selectedObjects[0];
@@ -2721,6 +3059,13 @@ export function useVectorEditor() {
       modifyAnchor,
       roundAnchorCorners,
       smoothAnchorPoint,
+      updateSelectedVertex,
+      setSelectedAnchorsPointType,
+      deleteSelectedAnchors,
+      nudgeSelectedAnchors,
+      alignSelectedAnchors,
+      transformSelectedPathTopology,
+      selectAdjacentVertex,
       applyRepeatGrid,
       offsetSelectedPath,
       outlineSelectedStroke,
@@ -2824,6 +3169,13 @@ export function useVectorEditor() {
       modifyAnchor,
       roundAnchorCorners,
       smoothAnchorPoint,
+      updateSelectedVertex,
+      setSelectedAnchorsPointType,
+      deleteSelectedAnchors,
+      nudgeSelectedAnchors,
+      alignSelectedAnchors,
+      transformSelectedPathTopology,
+      selectAdjacentVertex,
       applyRepeatGrid,
       offsetSelectedPath,
       outlineSelectedStroke,

@@ -55,6 +55,7 @@ import {
   WIDTH_PROFILE_PRESETS,
   addAnchorAtSegment,
   addMidpointAnchorsToPath,
+  alignAnchorPointsOnPath,
   applyCornerRadiusToPath,
   applyCustomHandleToAnchor,
   applySmoothToAnchor,
@@ -62,18 +63,28 @@ import {
   buildVariableWidthOutlinePathData,
   computeAnchorCornerInfo,
   deleteAnchorAt,
+  deleteSelectedAnchorsOnPath,
+  distributeAnchorPointsOnPath,
   findClosestSegmentOnPath,
   generateBlendObjects,
   joinOpenObjects,
+  nudgeAnchorPointsOnPath,
   offsetPathData,
   outlineObjectStroke,
   pathDataToSvgD,
+  retractAnchorHandlesOnPath,
+  reversePathDirection,
+  setAnchorPointTypeOnPath,
+  setFirstVertexOnPath,
   shapeToPathData,
   simplifyPathData,
   splitObjectBoundsIntoGrid,
   splitPathAtSegment,
+  splitPathAtVertex,
   svgDToPathData,
   toggleAnchorPointType,
+  togglePathClosed,
+  updateAnchorVertexOnPath,
 } from '../src/engine/pathEngine';
 import { resolveShortcutMatch } from '../src/engine/shortcutRegistry';
 import {
@@ -169,6 +180,7 @@ import {
 } from '../src/import/fileImporter';
 import {
   CORNER_RADIUS_PRESETS,
+  DOCUMENT_PRESETS,
   EXPORT_PRESETS,
   GRADIENT_PRESETS,
   OBJECT_STYLE_PRESETS,
@@ -176,7 +188,7 @@ import {
   SMOOTH_TENSION_PRESETS,
   STROKE_PRESETS,
 } from '../src/presets/presetsData';
-import { DESIGN_TEMPLATES } from '../src/presets/templatesData';
+import { DESIGN_TEMPLATES, getTemplateThumbnailUrl } from '../src/presets/templatesData';
 import {
   BUILTIN_GRAPHIC_STYLES,
   evaluateObjectAppearanceStack,
@@ -2581,6 +2593,288 @@ test('Universal Studio Suite: Live Repeat, Intertwine, Spine Blend, 7-Type Graph
   );
   const roundTrip = extractEmbeddedVmpFromAiBuffer(new Uint8Array(pdfBytes).buffer);
   assert.ok(roundTrip && roundTrip.name === 'Universal Studio Deck');
+});
+
+test('Vertex Editing Control: Point Type, Handles, Nudge, Align/Distribute, Topology & Batch Delete', () => {
+  // 1. Base square path (4 vertices)
+  let sq = svgDToPathData('M 0 0 L 100 0 L 100 100 L 0 100 Z');
+  assert.equal(sq.points.length, 4);
+
+  // Convert vertex 1 to smooth -> generates collinear tangent handles
+  sq = setAnchorPointTypeOnPath(sq, 1, 'smooth');
+  assert.equal(sq.points[1].pointType, 'smooth');
+  assert.ok(sq.points[1].inHandle && sq.points[1].outHandle, 'Smooth conversion must synthesize handles if retracted');
+
+  // Update vertex 1 outHandle under symmetric mode -> mirrors inHandle automatically
+  sq = updateAnchorVertexOnPath(sq, 1, {
+    pointType: 'symmetric',
+    outHandle: { dx: 18, dy: 24 },
+  });
+  assert.equal(sq.points[1].pointType, 'symmetric');
+  assert.deepEqual(sq.points[1].outHandle, { dx: 18, dy: 24 });
+  assert.deepEqual(sq.points[1].inHandle, { dx: -18, dy: -24 });
+
+  // Retract handles -> resets to corner with null handles
+  sq = retractAnchorHandlesOnPath(sq, [1]);
+  assert.equal(sq.points[1].pointType, 'corner');
+  assert.equal(sq.points[1].inHandle, undefined);
+  assert.equal(sq.points[1].outHandle, undefined);
+
+  // 2. Nudge selected vertices
+  const nudged = nudgeAnchorPointsOnPath(sq, [0, 1], 12, -8);
+  assert.equal(nudged.points[0].x, 12);
+  assert.equal(nudged.points[0].y, -8);
+  assert.equal(nudged.points[1].x, 112);
+  assert.equal(nudged.points[1].y, -8);
+  assert.equal(nudged.points[2].x, 100); // untouched
+
+  // 3. Multi-vertex Align & Distribute
+  const poly5 = svgDToPathData('M 10 20 L 40 80 L 70 10 L 130 90 L 10 120 Z');
+  const alignedLeft = alignAnchorPointsOnPath(poly5, [1, 2, 3], 'left');
+  assert.equal(alignedLeft.points[1].x, 40);
+  assert.equal(alignedLeft.points[2].x, 40);
+  assert.equal(alignedLeft.points[3].x, 40);
+
+  const distH = distributeAnchorPointsOnPath(poly5, [1, 2, 3], 'horizontal');
+  // x values 40, 70, 130 sorted => 40, 85, 130
+  assert.equal(distH.points[2].x, 85);
+
+  // 4. Reverse, Set First Vertex, Open/Close, Split at Vertex, Batch Delete
+  const withHandle = updateAnchorVertexOnPath(sq, 0, { outHandle: { dx: 15, dy: 5 } });
+  const reversed = reversePathDirection(withHandle);
+  assert.equal(reversed.points[0].x, withHandle.points[3].x);
+  assert.deepEqual(reversed.points[3].inHandle, { dx: 15, dy: 5 });
+
+  const rotatedStart = setFirstVertexOnPath(sq, 2);
+  assert.equal(rotatedStart.points[0].x, 100);
+  assert.equal(rotatedStart.points[0].y, 100);
+
+  const opened = togglePathClosed(sq);
+  assert.equal(opened.closed, false);
+  const reclosed = togglePathClosed(opened);
+  assert.equal(reclosed.closed, true);
+
+  // Split closed path at vertex 1 -> 1 open contour starting & ending around vertex 1
+  const splitClosed = splitPathAtVertex(sq, 1);
+  assert.equal(splitClosed.length, 1);
+  assert.equal(splitClosed[0].closed, false);
+  assert.equal(splitClosed[0].points.length, 5);
+
+  // Split open path at interior vertex -> 2 open contours
+  const splitOpen = splitPathAtVertex(opened, 2);
+  assert.equal(splitOpen.length, 2);
+  assert.equal(splitOpen[0].points.length, 3);
+  assert.equal(splitOpen[1].points.length, 2);
+
+  // Batch delete preserves minimum 2 vertices
+  const batchDel = deleteSelectedAnchorsOnPath(poly5, [1, 3]);
+  assert.equal(batchDel.points.length, 3);
+
+  // 5. UI & App Wiring Checks
+  const canvasText = fs.readFileSync(path.resolve(process.cwd(), 'src/canvas/VectorCanvas.tsx'), 'utf8');
+  assert.ok(canvasText.includes('Floating Vertex Editing Control HUD') && canvasText.includes('onUpdateSelectedVertex'), 'VectorCanvas must render Floating Vertex Editing HUD');
+
+  const coreText = fs.readFileSync(path.resolve(process.cwd(), 'src/panels/CoreDesignPanels.tsx'), 'utf8');
+  assert.ok(coreText.includes('Vertex &amp; Anchor Control') && coreText.includes('onAlignSelectedAnchors'), 'PropertiesPanel must render Vertex & Anchor Control section');
+
+  const menuText = fs.readFileSync(path.resolve(process.cwd(), 'src/components/TitleMenuBar.tsx'), 'utf8');
+  assert.ok(menuText.includes("activeTool === 'direct-select'") && menuText.includes('vertex:symmetric'), 'TitleMenuBar must expose Direct Selection vertex quick actions');
+
+  const appText = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+  assert.ok(appText.includes('editor.nudgeSelectedAnchors') && appText.includes('editor.deleteSelectedAnchors'), 'App.tsx must wire vertex keyboard nudging and multi-vertex deletion');
+});
+
+test('Windows & Android Full Toolset (46 Tools) & Full 21-Panel Parity Verification', () => {
+  const root = process.cwd();
+  const canvasText = fs.readFileSync(path.resolve(root, 'src/canvas/VectorCanvas.tsx'), 'utf8');
+  const appText = fs.readFileSync(path.resolve(root, 'src/App.tsx'), 'utf8');
+  const rightDockText = fs.readFileSync(path.resolve(root, 'src/panels/RightDockPanels.tsx'), 'utf8');
+  const mobileText = fs.readFileSync(path.resolve(root, 'src/components/MobileWorkspace.tsx'), 'utf8');
+
+  // 1. Every leaf tool must have a concrete canvas handler
+  assert.ok(ALL_TOOLS.length >= 46, 'Expected complete vector studio toolset');
+  for (const tool of ALL_TOOLS) {
+    assert.ok(
+      canvasText.includes(`'${tool.id}'`),
+      `VectorCanvas.tsx must handle tool "${tool.id}"`
+    );
+  }
+
+  // Group drill-down includes sculptural & typography tools
+  assert.ok(
+    canvasText.includes("activeTool === 'touch-type'") &&
+      canvasText.includes("activeTool === 'liquify'") &&
+      canvasText.includes("activeTool === 'puppet-warp'"),
+    'VectorCanvas hitTestWorld must target children inside groups for touch-type, liquify, and puppet-warp'
+  );
+
+  // Rulers overlay must not be blocked on touch/Android layouts when view.showRulers is enabled
+  assert.equal(
+    canvasText.includes('view.showRulers && !isTouchLayout'),
+    false,
+    'RulersOverlay must render on touch/Android devices whenever view.showRulers is enabled'
+  );
+  assert.ok(canvasText.includes('Undo Pt') && canvasText.includes('Finish Open'), 'Touch Pen finish HUD must expose Undo Pt and Finish Open');
+
+  // 2. All 21 panels must exist in Desktop RightDockPanels, App renderMobilePanel, and MobileWorkspace
+  const allPanels = [
+    'properties',
+    'layers',
+    'color',
+    'swatches',
+    'stroke',
+    'appearance',
+    'graphic-styles',
+    'align',
+    'pathfinder',
+    'gradient',
+    'transform',
+    'character',
+    'paragraph',
+    'artboards',
+    'history',
+    'assets',
+    'actions',
+    'links',
+    'export',
+    'doc-info',
+    'ai-assistant',
+  ];
+  for (const pid of allPanels) {
+    assert.ok(rightDockText.includes(`'${pid}'`), `RightDockPanels must support panel "${pid}"`);
+    assert.ok(appText.includes(`'${pid}'`), `App renderMobilePanel must support panel "${pid}"`);
+    if (pid !== 'paragraph') {
+      assert.ok(mobileText.includes(`'${pid}'`), `MobileWorkspace must expose UI entry for panel "${pid}"`);
+    }
+  }
+  assert.ok(mobileText.includes('Print PDF') && mobileText.includes('Save .VMP'), 'MobileWorkspace must provide Print PDF and Save .VMP actions');
+});
+
+test('Multi-Format Export (9 Formats) + Windows Electron & Android Native Save/Open Bridges', () => {
+  const doc = createNewDocument({ name: 'Cross Platform Deck', width: 800, height: 600, artboardCount: 2 });
+  const allFormats = ['svg', 'png', 'jpg', 'webp', 'pdf', 'eps', 'ai', 'dxf', 'vmp'] as const;
+
+  const plan = buildBatchExportPlan(doc, 'brand-kit', [...allFormats]);
+  // 2 artboards x 5 per-artboard formats (svg, png, jpg, webp, eps) + 4 doc-level (pdf, ai, dxf, vmp) = 14
+  assert.equal(plan.length, 14);
+  for (const fmt of allFormats) {
+    assert.ok(
+      plan.some((item) => item.format === fmt && item.filename.endsWith(`.${fmt}`)),
+      `Batch export plan must generate .${fmt} files`
+    );
+  }
+
+  // EPS, DXF, SVG, AI round-trip, & Developer Handoff outputs
+  const eps = serializeArtboardToEps(doc, doc.artboards[0]);
+  assert.ok(eps.startsWith('%!PS-Adobe-3.0 EPSF-3.0'));
+  const dxf = serializeDocumentToDxf(doc);
+  assert.ok(dxf.includes('ENTITIES') && dxf.includes('EOF'));
+  const aiBytes = buildPressVectorPdfBytes(doc, [], false, undefined, { embedVmpRoundTrip: true });
+  const aiAb = aiBytes.buffer.slice(aiBytes.byteOffset, aiBytes.byteOffset + aiBytes.byteLength) as ArrayBuffer;
+  const aiRoundTrip = extractEmbeddedVmpFromAiBuffer(aiAb);
+  assert.equal(aiRoundTrip?.name, 'Cross Platform Deck');
+  assert.ok(generateDeveloperHandoffCode(doc, [], 'react-tsx').includes('export const VectorGraphic'));
+  assert.ok(generateDeveloperHandoffCode(doc, [], 'css-tokens').includes(':root'));
+
+  // Verify Windows Electron IPC & Android native Downloads/FileProvider bridge wiring
+  const root = process.cwd();
+  const mainCjs = fs.readFileSync(path.resolve(root, 'desktop/main.cjs'), 'utf8');
+  const preloadCjs = fs.readFileSync(path.resolve(root, 'desktop/preload.cjs'), 'utf8');
+  const androidCfg = fs.readFileSync(path.resolve(root, 'scripts/configure-android.mjs'), 'utf8');
+  const exportEng = fs.readFileSync(path.resolve(root, 'src/export/exportEngine.ts'), 'utf8');
+
+  assert.ok(mainCjs.includes('requestSingleInstanceLock') && mainCjs.includes("ipcMain.handle('vm:open-file-dialog'"));
+  assert.ok(mainCjs.includes('silentIfKnown') && mainCjs.includes('canceled: true'));
+  assert.ok(preloadCjs.includes('openFileDialog') && preloadCjs.includes('resetVmpPath'));
+  assert.ok(androidCfg.includes('VectorMasterStorageBridge') && androidCfg.includes('MediaStore.Downloads') && androidCfg.includes('VectorMasterAndroid'));
+  assert.ok(exportEng.includes('VectorMasterAndroid') && exportEng.includes('if (res.canceled)'));
+});
+
+test('React Effect Update-Loop Guards (RightDockPanels, App Tab Sync, Canvas ResizeObserver)', () => {
+  const root = process.cwd();
+  const rightDockText = fs.readFileSync(path.resolve(root, 'src/panels/RightDockPanels.tsx'), 'utf8');
+  const appText = fs.readFileSync(path.resolve(root, 'src/App.tsx'), 'utf8');
+  const canvasText = fs.readFileSync(path.resolve(root, 'src/canvas/VectorCanvas.tsx'), 'utf8');
+  const advText = fs.readFileSync(path.resolve(root, 'src/panels/AdvancedPanels.tsx'), 'utf8');
+
+  assert.ok(
+    rightDockText.includes('lastHandledFocusNonceRef') &&
+      rightDockText.includes('[props.panelFocusNonce, props.activeRightPanel]'),
+    'RightDockPanels focus effect must gate on lastHandledFocusNonceRef and avoid depending on props.onToggleCollapse/props.collapsed'
+  );
+  assert.ok(
+    appText.includes('current.doc === editor.doc') && appText.includes('return prev;'),
+    'App tab sync effect must bail out without allocating when tab snapshot references are unchanged'
+  );
+  assert.ok(
+    canvasText.includes('Math.abs(prev.width - nextW) < 0.01 && Math.abs(prev.height - nextH) < 0.01'),
+    'VectorCanvas ResizeObserver must bail out when viewport dimensions have not changed'
+  );
+  assert.ok(
+    advText.includes('prev.filename === nextName ? prev'),
+    'ExportPanel filename sync effect must bail out when slug is unchanged'
+  );
+});
+
+test('100+ Offline Universal Editable Templates (>=10 Per Category, Multi-Artboard, Thumbnails)', () => {
+  assert.ok(
+    DESIGN_TEMPLATES.length >= 100,
+    `Expected at least 100 offline templates, got ${DESIGN_TEMPLATES.length}`
+  );
+  assert.ok(DOCUMENT_PRESETS.length >= 30, `Expected expanded document presets, got ${DOCUMENT_PRESETS.length}`);
+
+  const ids = new Set<string>();
+  const categoryCounts = new Map<string, number>();
+
+  for (const tpl of DESIGN_TEMPLATES) {
+    assert.ok(!ids.has(tpl.id), `Duplicate template id detected: ${tpl.id}`);
+    ids.add(tpl.id);
+    categoryCounts.set(tpl.category, (categoryCounts.get(tpl.category) ?? 0) + 1);
+
+    const doc = tpl.build();
+    const objs = Object.values(doc.objects);
+    assert.ok(doc.artboards.length >= 1, `${tpl.id} must create at least one artboard`);
+    assert.ok(objs.length >= 4, `${tpl.id} must contain rich editable objects`);
+    assert.ok(
+      objs.some((o) => o.type === 'text' && (o.text ?? '').trim().length > 0),
+      `${tpl.id} must include editable text objects`
+    );
+    for (const o of objs) {
+      assert.ok(Number.isFinite(o.x) && Number.isFinite(o.y) && o.width >= 1 && o.height >= 1);
+    }
+    const thumbUrl = getTemplateThumbnailUrl(tpl);
+    assert.ok(thumbUrl.startsWith('data:image/svg+xml;charset=utf-8,'), `${tpl.id} must produce SVG thumbnail URL`);
+  }
+
+  const requiredTenPlusCategories = [
+    'Visiting Card',
+    'ID Card',
+    'Leaflet & Flyer',
+    'Brochure',
+    'Booklet & Catalog',
+    'Banner',
+    'Certificate',
+    'Invoice & Stationery',
+    'Social Media & YouTube',
+    'Poster & Invitation',
+    'Logo, Packaging & Apparel',
+  ];
+
+  for (const cat of requiredTenPlusCategories) {
+    const count = categoryCounts.get(cat) ?? 0;
+    assert.ok(count >= 10, `Category "${cat}" expected >= 10 presets, got ${count}`);
+  }
+
+  const booklets = DESIGN_TEMPLATES.filter((t) => t.category === 'Booklet & Catalog');
+  assert.ok(
+    booklets.every((b) => b.build().artboards.length >= 2),
+    'Booklet & Catalog templates must build multi-artboard cover + spread documents'
+  );
+  const brochures = DESIGN_TEMPLATES.filter((t) => t.category === 'Brochure');
+  assert.ok(
+    brochures.every((b) => b.build().artboards.length >= 2),
+    'Brochure templates must build 2-artboard outside & inside spreads'
+  );
 });
 
 async function runAll() {

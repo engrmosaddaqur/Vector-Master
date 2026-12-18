@@ -44,7 +44,7 @@ import {
   shapeToPathData,
   WIDTH_PROFILE_PRESETS,
 } from '../engine/pathEngine';
-import { Artboard, GradientDef, StrokeAlignMode, VectorDocument, VectorObject } from '../engine/types';
+import { AnchorPoint, Artboard, GradientDef, StrokeAlignMode, ToolId, VectorDocument, VectorObject } from '../engine/types';
 import {
   CORNER_RADIUS_PRESETS,
   GRADIENT_PRESETS,
@@ -92,15 +92,66 @@ interface SharedPanelProps {
   onSplitIntoGrid?: (rows?: number, cols?: number) => void;
   onExpandAppearance?: () => void;
   onConvertLivePaint?: (gapSize?: 'small' | 'medium' | 'large') => void;
+  activeTool?: ToolId;
+  selectedAnchor?: { objId: string; pointIndex: number } | null;
+  setSelectedAnchor?: (a: { objId: string; pointIndex: number } | null) => void;
+  selectedAnchors?: Array<{ objId: string; pointIndex: number }>;
+  setSelectedAnchors?: (list: Array<{ objId: string; pointIndex: number }>) => void;
+  onUpdateSelectedVertex?: (
+    objId: string,
+    pointIndex: number,
+    patch: {
+      worldX?: number;
+      worldY?: number;
+      pointType?: AnchorPoint['pointType'];
+      inHandle?: { dx: number; dy: number } | null;
+      outHandle?: { dx: number; dy: number } | null;
+      retractHandles?: boolean;
+    }
+  ) => void;
+  onSetAnchorsPointType?: (targetType: AnchorPoint['pointType'], retractHandles?: boolean) => void;
+  onDeleteSelectedAnchors?: () => void;
+  onAlignSelectedAnchors?: (
+    mode:
+      | 'left'
+      | 'center'
+      | 'right'
+      | 'top'
+      | 'middle'
+      | 'bottom'
+      | 'average-h'
+      | 'average-v'
+      | 'average-both'
+      | 'distribute-h'
+      | 'distribute-v'
+  ) => void;
+  onTransformPathTopology?: (op: 'reverse' | 'toggle-closed' | 'set-start' | 'split-at-vertex') => void;
+  onSelectAdjacentVertex?: (delta: -1 | 1) => void;
+  onRoundAnchorCorners?: (objId: string, pointIndices: number[], radius: number) => void;
+  onSmoothAnchorPoint?: (objId: string, pointIndices: number[], tension?: number) => void;
 }
 
 export const PropertiesPanel: React.FC<SharedPanelProps> = ({
   doc,
+  activeArtboard,
   selectedObjects,
   onUpdateSelected,
   onAlign,
   onAddObjects,
   onStatus,
+  activeTool,
+  selectedAnchor,
+  setSelectedAnchor,
+  selectedAnchors = [],
+  setSelectedAnchors,
+  onUpdateSelectedVertex,
+  onSetAnchorsPointType,
+  onDeleteSelectedAnchors,
+  onAlignSelectedAnchors,
+  onTransformPathTopology,
+  onSelectAdjacentVertex,
+  onRoundAnchorCorners,
+  onSmoothAnchorPoint,
 }) => {
   const [tracing, setTracing] = useState(false);
   const obj = selectedObjects[0];
@@ -200,6 +251,392 @@ export const PropertiesPanel: React.FC<SharedPanelProps> = ({
           </div>
         )}
       </div>
+
+      {/* Vertex & Anchor Control */}
+      {obj.type !== 'group' && obj.type !== 'image' && obj.type !== 'text' && (
+        (() => {
+          const pd = obj.pathData ?? shapeToPathData(obj);
+          if (pd.points.length === 0) return null;
+          const activeSel =
+            (selectedAnchor && selectedAnchor.objId === obj.id ? selectedAnchor : null) ??
+            selectedAnchors.find((a) => a.objId === obj.id) ??
+            null;
+          const showDetailedVertex =
+            Boolean(activeSel) ||
+            activeTool === 'direct-select' ||
+            activeTool === 'pen' ||
+            activeTool === 'convert-anchor' ||
+            activeTool === 'add-anchor' ||
+            activeTool === 'delete-anchor' ||
+            obj.type === 'path';
+
+          if (!showDetailedVertex) return null;
+
+          const activeIdx = activeSel ? Math.max(0, Math.min(pd.points.length - 1, activeSel.pointIndex)) : 0;
+          const pt = pd.points[activeIdx];
+          let pOffX = 0;
+          let pOffY = 0;
+          let pId = obj.parentId;
+          while (pId && doc.objects[pId]) {
+            pOffX += doc.objects[pId].x;
+            pOffY += doc.objects[pId].y;
+            pId = doc.objects[pId].parentId;
+          }
+          const cx = obj.width / 2;
+          const cy = obj.height / 2;
+          const sx = obj.scaleX ?? 1;
+          const sy = obj.scaleY ?? 1;
+          const rad = ((obj.rotation ?? 0) * Math.PI) / 180;
+          const cos = Math.cos(rad);
+          const sin = Math.sin(rad);
+          const worldX = pOffX + obj.x + cx + (pt.x - cx) * sx * cos - (pt.y - cy) * sy * sin;
+          const worldY = pOffY + obj.y + cy + (pt.x - cx) * sx * sin + (pt.y - cy) * sy * cos;
+          const relX = Number((worldX - activeArtboard.x).toFixed(1));
+          const relY = Number((worldY - activeArtboard.y).toFixed(1));
+          const objSelectedIndices = selectedAnchors
+            .filter((a) => a.objId === obj.id)
+            .map((a) => a.pointIndex);
+          const multiCount = objSelectedIndices.length > 0 ? objSelectedIndices.length : activeSel ? 1 : 0;
+
+          const ensureVertexActive = () => {
+            if (!activeSel) {
+              const first = { objId: obj.id, pointIndex: activeIdx };
+              setSelectedAnchor?.(first);
+              setSelectedAnchors?.([first]);
+            }
+          };
+
+          return (
+            <div className="p-2.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] space-y-2.5">
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-[11px] font-semibold text-sky-400">Vertex &amp; Anchor Control</span>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      ensureVertexActive();
+                      onSelectAdjacentVertex?.(-1);
+                    }}
+                    className="w-5 h-5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-sky-400 text-[11px] flex items-center justify-center"
+                    title="Previous Vertex"
+                  >
+                    ‹
+                  </button>
+                  <button
+                    type="button"
+                    onClick={ensureVertexActive}
+                    className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-[10px] font-mono-tabular whitespace-nowrap"
+                    title="Select Active Vertex"
+                  >
+                    #{activeIdx + 1} / {pd.points.length}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      ensureVertexActive();
+                      onSelectAdjacentVertex?.(1);
+                    }}
+                    className="w-5 h-5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-sky-400 text-[11px] flex items-center justify-center"
+                    title="Next Vertex"
+                  >
+                    ›
+                  </button>
+                </div>
+              </div>
+
+              {/* Vertex Coordinates */}
+              <div className="grid grid-cols-2 gap-1.5">
+                <label className="flex items-center justify-between gap-1 px-2 py-1 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)]">
+                  <span className="text-[10px] text-[var(--vm-text-muted)]">V-X</span>
+                  <input
+                    type="number"
+                    step={0.5}
+                    value={relX}
+                    onChange={(e) => {
+                      ensureVertexActive();
+                      const val = Number(e.target.value);
+                      if (Number.isFinite(val)) {
+                        onUpdateSelectedVertex?.(obj.id, activeIdx, { worldX: activeArtboard.x + val });
+                      }
+                    }}
+                    className="w-16 text-right bg-transparent font-mono-tabular text-[var(--vm-text-primary)] focus:outline-none"
+                  />
+                </label>
+                <label className="flex items-center justify-between gap-1 px-2 py-1 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)]">
+                  <span className="text-[10px] text-[var(--vm-text-muted)]">V-Y</span>
+                  <input
+                    type="number"
+                    step={0.5}
+                    value={relY}
+                    onChange={(e) => {
+                      ensureVertexActive();
+                      const val = Number(e.target.value);
+                      if (Number.isFinite(val)) {
+                        onUpdateSelectedVertex?.(obj.id, activeIdx, { worldY: activeArtboard.y + val });
+                      }
+                    }}
+                    className="w-16 text-right bg-transparent font-mono-tabular text-[var(--vm-text-primary)] focus:outline-none"
+                  />
+                </label>
+              </div>
+
+              {/* Point Type & Retract */}
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[10px] text-[var(--vm-text-muted)]">
+                  <span>Vertex Type</span>
+                  <span className="font-mono-tabular">{pd.closed ? 'Closed' : 'Open'} Path</span>
+                </div>
+                <div className="grid grid-cols-4 gap-1">
+                  {(['corner', 'smooth', 'symmetric'] as const).map((t) => (
+                    <button
+                      key={t}
+                      type="button"
+                      onClick={() => {
+                        ensureVertexActive();
+                        if (multiCount > 1 && onSetAnchorsPointType) onSetAnchorsPointType(t, false);
+                        else onUpdateSelectedVertex?.(obj.id, activeIdx, { pointType: t });
+                      }}
+                      className={`px-1.5 py-1 rounded border text-[10px] capitalize whitespace-nowrap ${
+                        pt.pointType === t
+                          ? 'bg-sky-500/20 border-sky-400 text-sky-300 font-medium'
+                          : 'bg-[var(--vm-bg-app)] border-[var(--vm-border)] hover:border-sky-400'
+                      }`}
+                    >
+                      {t}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      ensureVertexActive();
+                      if (multiCount > 1 && onSetAnchorsPointType) onSetAnchorsPointType('corner', true);
+                      else onUpdateSelectedVertex?.(obj.id, activeIdx, { retractHandles: true });
+                    }}
+                    className="px-1.5 py-1 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-amber-400 text-[10px] whitespace-nowrap"
+                    title="Retract In & Out Bezier handles to zero"
+                  >
+                    Retract
+                  </button>
+                </div>
+              </div>
+
+              {/* Bezier Handle Offsets */}
+              <div className="space-y-1">
+                <div className="text-[10px] text-[var(--vm-text-muted)]">Bezier Handles (dX / dY)</div>
+                <div className="grid grid-cols-[28px_1fr_1fr_20px] gap-1 items-center">
+                  <span className="text-[10px] text-sky-300">In</span>
+                  <input
+                    type="number"
+                    step={1}
+                    value={Number((pt.inHandle?.dx ?? 0).toFixed(1))}
+                    onChange={(e) => {
+                      ensureVertexActive();
+                      const val = Number(e.target.value) || 0;
+                      onUpdateSelectedVertex?.(obj.id, activeIdx, {
+                        inHandle: { dx: val, dy: pt.inHandle?.dy ?? 0 },
+                      });
+                    }}
+                    className="w-full px-1 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-right font-mono-tabular text-[10px]"
+                    title="In Handle dX"
+                  />
+                  <input
+                    type="number"
+                    step={1}
+                    value={Number((pt.inHandle?.dy ?? 0).toFixed(1))}
+                    onChange={(e) => {
+                      ensureVertexActive();
+                      const val = Number(e.target.value) || 0;
+                      onUpdateSelectedVertex?.(obj.id, activeIdx, {
+                        inHandle: { dx: pt.inHandle?.dx ?? 0, dy: val },
+                      });
+                    }}
+                    className="w-full px-1 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-right font-mono-tabular text-[10px]"
+                    title="In Handle dY"
+                  />
+                  <button
+                    type="button"
+                    disabled={!pt.inHandle}
+                    onClick={() => onUpdateSelectedVertex?.(obj.id, activeIdx, { inHandle: null })}
+                    className="h-5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-rose-400 text-[10px] disabled:opacity-30"
+                    title="Clear In Handle"
+                  >
+                    ×
+                  </button>
+                </div>
+                <div className="grid grid-cols-[28px_1fr_1fr_20px] gap-1 items-center">
+                  <span className="text-[10px] text-emerald-300">Out</span>
+                  <input
+                    type="number"
+                    step={1}
+                    value={Number((pt.outHandle?.dx ?? 0).toFixed(1))}
+                    onChange={(e) => {
+                      ensureVertexActive();
+                      const val = Number(e.target.value) || 0;
+                      onUpdateSelectedVertex?.(obj.id, activeIdx, {
+                        outHandle: { dx: val, dy: pt.outHandle?.dy ?? 0 },
+                      });
+                    }}
+                    className="w-full px-1 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-right font-mono-tabular text-[10px]"
+                    title="Out Handle dX"
+                  />
+                  <input
+                    type="number"
+                    step={1}
+                    value={Number((pt.outHandle?.dy ?? 0).toFixed(1))}
+                    onChange={(e) => {
+                      ensureVertexActive();
+                      const val = Number(e.target.value) || 0;
+                      onUpdateSelectedVertex?.(obj.id, activeIdx, {
+                        outHandle: { dx: pt.outHandle?.dx ?? 0, dy: val },
+                      });
+                    }}
+                    className="w-full px-1 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-right font-mono-tabular text-[10px]"
+                    title="Out Handle dY"
+                  />
+                  <button
+                    type="button"
+                    disabled={!pt.outHandle}
+                    onClick={() => onUpdateSelectedVertex?.(obj.id, activeIdx, { outHandle: null })}
+                    className="h-5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-rose-400 text-[10px] disabled:opacity-30"
+                    title="Clear Out Handle"
+                  >
+                    ×
+                  </button>
+                </div>
+              </div>
+
+              {/* Multi-Vertex Alignment & Distribution */}
+              {multiCount >= 2 && (
+                <div className="space-y-1 pt-1 border-t border-[var(--vm-border-subtle)]">
+                  <div className="text-[10px] text-sky-300">
+                    Align &amp; Distribute ({multiCount} vertices)
+                  </div>
+                  <div className="grid grid-cols-6 gap-1">
+                    {(
+                      [
+                        ['left', 'L'],
+                        ['center', 'C'],
+                        ['right', 'R'],
+                        ['top', 'T'],
+                        ['middle', 'M'],
+                        ['bottom', 'B'],
+                      ] as const
+                    ).map(([mode, shortLabel]) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => onAlignSelectedAnchors?.(mode)}
+                        className="py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-sky-400 text-[10px] font-mono-tabular"
+                        title={`Align vertices ${mode}`}
+                      >
+                        {shortLabel}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="grid grid-cols-3 gap-1">
+                    <button
+                      type="button"
+                      onClick={() => onAlignSelectedAnchors?.('distribute-h')}
+                      className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-sky-400 text-[10px] whitespace-nowrap"
+                    >
+                      Dist H
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onAlignSelectedAnchors?.('distribute-v')}
+                      className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-sky-400 text-[10px] whitespace-nowrap"
+                    >
+                      Dist V
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onAlignSelectedAnchors?.('average-both')}
+                      className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-sky-400 text-[10px] whitespace-nowrap"
+                    >
+                      Avg XY
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Path Topology & Vertex Actions */}
+              <div className="space-y-1 pt-1 border-t border-[var(--vm-border-subtle)]">
+                <div className="grid grid-cols-2 gap-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      ensureVertexActive();
+                      onTransformPathTopology?.('set-start');
+                    }}
+                    className="px-1.5 py-1 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-emerald-400 text-[10px] whitespace-nowrap"
+                  >
+                    Set Start (#1)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onTransformPathTopology?.('reverse')}
+                    className="px-1.5 py-1 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-sky-400 text-[10px] whitespace-nowrap"
+                  >
+                    Reverse Path
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onTransformPathTopology?.('toggle-closed')}
+                    className="px-1.5 py-1 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-sky-400 text-[10px] whitespace-nowrap"
+                  >
+                    {pd.closed ? 'Open Path' : 'Close Path'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      ensureVertexActive();
+                      onTransformPathTopology?.('split-at-vertex');
+                    }}
+                    className="px-1.5 py-1 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-amber-400 text-[10px] whitespace-nowrap"
+                  >
+                    Split Vertex
+                  </button>
+                </div>
+                <div className="grid grid-cols-3 gap-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      ensureVertexActive();
+                      const indices = objSelectedIndices.length > 0 ? objSelectedIndices : [activeIdx];
+                      onRoundAnchorCorners?.(obj.id, indices, 8);
+                    }}
+                    className="px-1.5 py-1 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-amber-400 text-[10px] whitespace-nowrap"
+                  >
+                    Round 8px
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      ensureVertexActive();
+                      const indices = objSelectedIndices.length > 0 ? objSelectedIndices : [activeIdx];
+                      onSmoothAnchorPoint?.(obj.id, indices, 0.35);
+                    }}
+                    className="px-1.5 py-1 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-emerald-400 text-[10px] whitespace-nowrap"
+                  >
+                    Smooth
+                  </button>
+                  <button
+                    type="button"
+                    disabled={pd.points.length <= 2}
+                    onClick={() => {
+                      ensureVertexActive();
+                      onDeleteSelectedAnchors?.();
+                    }}
+                    className="px-1.5 py-1 rounded bg-rose-500/10 border border-rose-500/30 hover:bg-rose-500/20 text-rose-300 text-[10px] disabled:opacity-40 whitespace-nowrap"
+                  >
+                    Delete
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })()
+      )}
 
       {/* 1-Click Quick Style Presets */}
       <div className="space-y-1.5">
