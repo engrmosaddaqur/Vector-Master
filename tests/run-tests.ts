@@ -2814,6 +2814,15 @@ test('React Effect Update-Loop Guards (RightDockPanels, App Tab Sync, Canvas Res
     advText.includes('prev.filename === nextName ? prev'),
     'ExportPanel filename sync effect must bail out when slug is unchanged'
   );
+
+  const modalText = fs.readFileSync(path.resolve(root, 'src/components/PresetTemplateModal.tsx'), 'utf8');
+  const earlyReturnIdx = modalText.indexOf('if (!isOpen) return null;');
+  assert.ok(earlyReturnIdx > -1, 'PresetTemplateModal must have early return when closed');
+  const afterReturn = modalText.slice(earlyReturnIdx);
+  assert.ok(
+    !/\b(useState|useEffect|useMemo|useCallback|useRef)\s*\(/.test(afterReturn),
+    'PresetTemplateModal must not call any React hooks after if (!isOpen) return null;'
+  );
 });
 
 test('100+ Offline Universal Editable Templates (>=10 Per Category, Multi-Artboard, Thumbnails)', () => {
@@ -2875,6 +2884,37 @@ test('100+ Offline Universal Editable Templates (>=10 Per Category, Multi-Artboa
     brochures.every((b) => b.build().artboards.length >= 2),
     'Brochure templates must build 2-artboard outside & inside spreads'
   );
+});
+
+test('PresetTemplateModal Interactive Preview, Use Template Action & Category Filter Tabs', () => {
+  const root = process.cwd();
+  const modalText = fs.readFileSync(path.resolve(root, 'src/components/PresetTemplateModal.tsx'), 'utf8');
+
+  // Rules of Hooks safety
+  const earlyReturnIdx = modalText.indexOf('if (!isOpen) return null;');
+  assert.ok(earlyReturnIdx > -1);
+  assert.ok(
+    !/\b(useState|useEffect|useMemo|useCallback|useRef)\s*\(/.test(modalText.slice(earlyReturnIdx)),
+    'No React hooks may be called after if (!isOpen) return null;'
+  );
+
+  // Exact button label & interactive preview features
+  assert.ok(modalText.includes('Use Template'), 'Card and preview must expose a quick Use Template button');
+  assert.ok(!modalText.includes('Use &amp; Edit Template'), 'Legacy button label should be replaced with Use Template');
+  assert.ok(modalText.includes('Interactive preview for'), 'Modal must render an interactive template preview lightbox');
+  assert.ok(modalText.includes('serializeArtboardToSvg'), 'Interactive preview must render real vector SVG per artboard');
+  assert.ok(modalText.includes('previewArtboardIndex'), 'Preview lightbox must support multi-artboard page switching');
+  assert.ok(modalText.includes('previewZoom'), 'Preview lightbox must support zoom controls');
+
+  // Prioritized category filter tabs & search clear controls
+  assert.ok(modalText.includes("'Visiting Card'"), 'Filter tabs must include Visiting Card');
+  assert.ok(modalText.includes("'ID Card'"), 'Filter tabs must include ID Card');
+  assert.ok(modalText.includes("'Booklet & Catalog'"), 'Filter tabs must include Booklet & Catalog');
+  assert.ok(modalText.includes("'Banner'"), 'Filter tabs must include Banner');
+  assert.ok(modalText.includes('role="tablist"'), 'Category filter bar must expose tablist semantics');
+  assert.ok(modalText.includes('Clear template search'), 'Template search must expose a clear button');
+  assert.ok(modalText.includes('Clear preset search'), 'Blank preset search must expose a clear button');
+  assert.ok(modalText.includes('referrerPolicy="no-referrer"'), 'Preview images must include referrerPolicy="no-referrer"');
 });
 
 async function runAll() {
