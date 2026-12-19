@@ -20,8 +20,22 @@ import { StartWorkspace } from './components/StartWorkspace';
 import { StudioModalType, StudioModals } from './components/StudioModals';
 import { TemplateStudioModal, TemplateStudioTab } from './components/TemplateStudioModal';
 import { TitleMenuBar } from './components/TitleMenuBar';
-import { ToolsSidebar } from './components/ToolsSidebar';
-import { createDefaultFill, createNewDocument, createVectorObject } from './engine/documentFactory';
+import { ToolsLayoutMode, ToolsSidebar } from './components/ToolsSidebar';
+import { ExactShapeCreateParams, UniversalToolDialog } from './components/UniversalToolDialog';
+import {
+  createDefaultFill,
+  createDefaultStroke,
+  createNewDocument,
+  createVectorObject,
+  getSelectionBounds,
+} from './engine/documentFactory';
+import {
+  NumericTransformParams,
+  TransformDialogMode,
+  applyNumericTransformToObject,
+  getToolDoubleClickAction,
+  rememberLastTransform,
+} from './tools/universalToolSystem';
 import { registerCustomFontBuffer } from './engine/fontOutlineEngine';
 import { nextId, shapeToPathData } from './engine/pathEngine';
 import { DEFAULT_PERSPECTIVE_SETTINGS } from './engine/perspectiveEngine';
@@ -30,6 +44,13 @@ import { generateVectorGridObjects } from './engine/vectorGridEngine';
 import { resolveShortcutMatch } from './engine/shortcutRegistry';
 import { PathfinderOp } from './engine/booleanOps';
 import {
+  getLineMetrics,
+  lineEndpointsToObjectPatch,
+  lineLengthAngleToObjectPatch,
+} from './engine/shapeBuilderEngine';
+import { convertTextObjectMode, cycleTextCase } from './engine/typeToolHelpers';
+import {
+  ArrowHeadType,
   BlendModeType,
   CustomWorkspacePreset,
   HistoryEntry,
@@ -180,6 +201,11 @@ export default function App() {
   });
   const [printModalOpen, setPrintModalOpen] = useState<boolean>(false);
   const [recolorModalOpen, setRecolorModalOpen] = useState<boolean>(false);
+  const [universalDialog, setUniversalDialog] = useState<
+    | { kind: 'transform'; initialTab: TransformDialogMode }
+    | { kind: 'create-shape'; tool: ToolId }
+    | null
+  >(null);
   const [templateStudio, setTemplateStudio] = useState<{ open: boolean; tab: TemplateStudioTab }>({
     open: false,
     tab: 'fill',
@@ -187,6 +213,23 @@ export default function App() {
   const [recoverableDoc, setRecoverableDoc] = useState<VectorDocument | null>(null);
   const recoveryCheckedRef = useRef(false);
   const [toolsCollapsed, setToolsCollapsed] = useState<boolean>(false);
+  const [toolsLayout, setToolsLayout] = useState<ToolsLayoutMode>(() => {
+    try {
+      const saved = window.localStorage.getItem('vm_tools_layout_v1');
+      if (saved === 'horizontal-rows' || saved === 'vertical') return saved;
+    } catch {
+      // ignore storage errors
+    }
+    return 'vertical';
+  });
+  const handleChangeToolsLayout = useCallback((mode: ToolsLayoutMode) => {
+    setToolsLayout(mode);
+    try {
+      window.localStorage.setItem('vm_tools_layout_v1', mode);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
   const [panelsCollapsed, setPanelsCollapsed] = useState<boolean>(false);
   const [panelDockSide, setPanelDockSide] = useState<'left' | 'right'>('right');
   const [panelFloating, setPanelFloating] = useState<boolean>(false);
@@ -784,6 +827,17 @@ export default function App() {
         editor.arrangeSelected('back');
         return;
       }
+      // Adobe Illustrator universal shortcuts: Ctrl+Shift+M (Move Dialog), Ctrl+Shift+O (Create Outlines)
+      if (mod && e.shiftKey && key === 'm') {
+        e.preventDefault();
+        setUniversalDialog({ kind: 'transform', initialTab: 'move' });
+        return;
+      }
+      if (mod && e.shiftKey && key === 'o' && editor.selectedObjects.some((o) => o.type === 'text')) {
+        e.preventDefault();
+        editor.expandSelectedToPaths();
+        return;
+      }
       if (e.key === 'Delete' || e.key === 'Backspace') {
         if (editor.activeTool === 'direct-select' && (editor.selectedAnchor || editor.selectedAnchors.length > 0)) {
           e.preventDefault();
@@ -1215,6 +1269,114 @@ export default function App() {
       if (actionId.startsWith('prop:textPathStartOffset:')) {
         const pct = Math.max(0, Math.min(85, Number(actionId.split(':')[2]) || 0));
         editor.updateSelectedObjects({ textPathStartOffset: pct }, `Path Text Offset (${pct}%)`);
+        return;
+      }
+
+      if (actionId.startsWith('prop:lineLen:')) {
+        const len = Math.max(1, Number(actionId.slice('prop:lineLen:'.length)) || 1);
+        editor.updateSelectedObjects(
+          (o) => (o.type === 'line' ? lineLengthAngleToObjectPatch(o, len, getLineMetrics(o).angleDeg) : {}),
+          'Line Length'
+        );
+        return;
+      }
+
+      if (actionId.startsWith('prop:lineAngle:')) {
+        const ang = Number(actionId.slice('prop:lineAngle:'.length)) || 0;
+        editor.updateSelectedObjects(
+          (o) => (o.type === 'line' ? lineLengthAngleToObjectPatch(o, getLineMetrics(o).length, ang) : {}),
+          'Line Angle'
+        );
+        return;
+      }
+
+      if (actionId === 'prop:lineSwap') {
+        editor.updateSelectedObjects(
+          (o) => {
+            if (o.type !== 'line') return {};
+            const m = getLineMetrics(o);
+            return lineEndpointsToObjectPatch(o, m.x2, m.y2, m.x1, m.y1);
+          },
+          'Swap Line Ends'
+        );
+        return;
+      }
+
+      if (actionId.startsWith('prop:startArrow:')) {
+        const arrow = actionId.slice('prop:startArrow:'.length) as ArrowHeadType;
+        editor.updateSelectedObjects(
+          (o) => ({ stroke: { ...o.stroke, startArrow: arrow } }),
+          `Start Arrow (${arrow})`
+        );
+        return;
+      }
+
+      if (actionId.startsWith('prop:endArrow:')) {
+        const arrow = actionId.slice('prop:endArrow:'.length) as ArrowHeadType;
+        editor.updateSelectedObjects(
+          (o) => ({ stroke: { ...o.stroke, endArrow: arrow } }),
+          `End Arrow (${arrow})`
+        );
+        return;
+      }
+
+      if (actionId.startsWith('prop:rectRadius:')) {
+        const r = Math.max(0, Number(actionId.slice('prop:rectRadius:'.length)) || 0);
+        editor.updateSelectedObjects({ rx: r, ry: r }, `Corner Radius (${r}px)`);
+        return;
+      }
+
+      if (actionId.startsWith('prop:polySides:')) {
+        const sides = Math.max(3, Math.min(24, Number(actionId.slice('prop:polySides:'.length)) || 6));
+        editor.updateSelectedObjects({ sides, pathData: undefined }, `Polygon Sides (${sides})`);
+        return;
+      }
+
+      if (actionId.startsWith('prop:starSpikes:')) {
+        const spikes = Math.max(3, Math.min(24, Number(actionId.slice('prop:starSpikes:'.length)) || 5));
+        editor.updateSelectedObjects({ spikes, pathData: undefined }, `Star Points (${spikes})`);
+        return;
+      }
+
+      if (actionId.startsWith('prop:starInner:')) {
+        const pct = Math.max(15, Math.min(90, Number(actionId.slice('prop:starInner:'.length)) || 45));
+        editor.updateSelectedObjects({ innerRadiusRatio: pct / 100, pathData: undefined }, `Star Inner (${pct}%)`);
+        return;
+      }
+
+      if (actionId === 'prop:italic') {
+        editor.updateSelectedObjects(
+          (o) => ({ fontStyle: o.fontStyle === 'italic' ? 'normal' : 'italic' }),
+          'Toggle Italic'
+        );
+        return;
+      }
+
+      if (actionId === 'prop:underline') {
+        editor.updateSelectedObjects(
+          (o) => ({ textDecoration: o.textDecoration === 'underline' ? 'none' : 'underline' }),
+          'Toggle Underline'
+        );
+        return;
+      }
+
+      if (actionId === 'prop:textCase') {
+        editor.updateSelectedObjects(
+          (o) => (o.type === 'text' ? { text: cycleTextCase(o.text ?? '') } : {}),
+          'Cycle Text Case'
+        );
+        return;
+      }
+
+      if (actionId === 'prop:toggleTextMode') {
+        editor.updateSelectedObjects(
+          (o) => {
+            if (o.type !== 'text' || o.textOnPathData) return {};
+            const nextMode: 'point' | 'area' = o.textBoxMode === 'area' ? 'point' : 'area';
+            return convertTextObjectMode(o, nextMode);
+          },
+          'Toggle Point/Area Type'
+        );
         return;
       }
 
@@ -1710,6 +1872,15 @@ export default function App() {
           editor.setActiveTool('type-on-path');
           setIsHomeView(false);
           break;
+        default:
+          if (actionId.startsWith('tool:dialog:transform:')) {
+            const m = actionId.replace('tool:dialog:transform:', '') as TransformDialogMode;
+            setUniversalDialog({ kind: 'transform', initialTab: m });
+          } else if (actionId.startsWith('tool:dialog:shape:')) {
+            const t = actionId.replace('tool:dialog:shape:', '') as ToolId;
+            setUniversalDialog({ kind: 'create-shape', tool: t });
+          }
+          break;
         case 'type:bold':
           editor.updateSelectedObjects(
             (o) => ({ fontWeight: Number(o.fontWeight ?? 400) >= 700 ? 400 : 700 }),
@@ -2031,6 +2202,7 @@ export default function App() {
       onModifyAnchor={editor.modifyAnchor}
       onApplyPathfinderUnite={(ids) => editor.applyPathfinder('unite', ids)}
       onApplyPathfinderOp={editor.applyPathfinder}
+      onApplyShapeBuilderPieces={editor.applyShapeBuilderPieces}
       isolatedGroupId={isolatedGroupId}
       onSetIsolatedGroupId={setIsolatedGroupId}
       virtualShift={virtualShift}
@@ -2332,6 +2504,7 @@ export default function App() {
           onGroup={editor.groupSelected}
           onUngroup={editor.ungroupSelected}
           onOpenTemplates={() => setPresetModal({ open: true, tab: 'templates' })}
+          onOpenTemplateStudio={() => setTemplateStudio({ open: true, tab: 'fill' })}
           view={editor.view}
           setView={editor.setView}
           virtualShift={virtualShift}
@@ -2512,6 +2685,8 @@ export default function App() {
               liveSyncEnabled={editor.liveSyncEnabled}
               onToggleLiveSync={() => editor.setLiveSyncEnabled((v) => !v)}
               selectedAnchorsCount={editor.selectedAnchors.length || (editor.selectedAnchor ? 1 : 0)}
+              onAlignKeyObject={editor.alignSelected}
+              onDistributeSpacing={editor.distributeSelected}
             />
           )}
 
@@ -2563,6 +2738,8 @@ export default function App() {
                     onAlign={editor.alignSelected}
                     onDistribute={editor.distributeSelected}
                     onPathfinder={editor.applyPathfinder}
+                    onUngroup={editor.ungroupSelected}
+                    onSelectShapeBuilder={() => editor.setActiveTool('shape-builder')}
                     onApplyGradient={editor.applyGradientPreset}
                     onApplyPalette={editor.applyColorPaletteToSelection}
                     onAddLayer={editor.addLayer}
@@ -2636,40 +2813,65 @@ export default function App() {
                   />
                 ) : null;
 
+                const toolsSidebarNode = !editor.view.presentationMode ? (
+                  <ToolsSidebar
+                    activeTool={editor.activeTool}
+                    onSelectTool={editor.setActiveTool}
+                    onDoubleClickTool={(tool) => {
+                      const act = getToolDoubleClickAction(tool);
+                      if (!act) return;
+                      if (act.kind === 'fit-artboard') {
+                        editor.zoomToFit();
+                        editor.setStatusMessage('Fit Artboard to Window (Ctrl+0)');
+                      } else if (act.kind === 'actual-size') {
+                        editor.setView((v) => ({ ...v, zoom: 1 }));
+                        editor.setStatusMessage('Actual Size 100% (Ctrl+1)');
+                      } else if (act.kind === 'transform') {
+                        setUniversalDialog({ kind: 'transform', initialTab: act.mode });
+                      } else if (act.kind === 'create-shape') {
+                        setUniversalDialog({ kind: 'create-shape', tool: act.tool });
+                      } else if (act.kind === 'artboard-setup') {
+                        setStudioModal('doc-setup');
+                      } else if (act.kind === 'qr-modal') {
+                        setQrModalState({ open: true, targetPosition: null });
+                      }
+                    }}
+                    workspaceMode={editor.preferences.workspaceMode}
+                    fillColor={editor.selectedObjects[0]?.fill.color || editor.toolOptions.defaultFill}
+                    strokeColor={editor.selectedObjects[0]?.stroke.color || editor.toolOptions.defaultStroke}
+                    fillNone={
+                      editor.selectedObjects[0]
+                        ? editor.selectedObjects[0].fill.type === 'none'
+                        : editor.toolOptions.defaultFillNone
+                    }
+                    strokeNone={
+                      editor.selectedObjects[0]
+                        ? editor.selectedObjects[0].stroke.type === 'none'
+                        : editor.toolOptions.defaultStrokeNone
+                    }
+                    activeSwatchTarget={activeSwatchTarget}
+                    onChangeSwatchTarget={setActiveSwatchTarget}
+                    onSwapColors={swapDefaultOrSelectionColors}
+                    onResetDefaultColors={resetDefaultColors}
+                    onSetNoneColor={setNoneColor}
+                    onOpenColorPanel={handleOpenColorPanel}
+                    onApplyQuickGradient={handleApplyQuickGradient}
+                    onChangeFill={handleChangeFill}
+                    onChangeStroke={handleChangeStroke}
+                    drawMode={editor.toolOptions.drawMode}
+                    onChangeDrawMode={handleChangeDrawMode}
+                    collapsed={toolsCollapsed}
+                    onToggleCollapse={() => setToolsCollapsed((v) => !v)}
+                    layoutMode={toolsLayout}
+                    onChangeLayoutMode={handleChangeToolsLayout}
+                  />
+                ) : null;
+
                 return (
-                  <div className="flex-1 min-h-0 flex overflow-hidden">
-                    {!editor.view.presentationMode && (
-                      <ToolsSidebar
-                        activeTool={editor.activeTool}
-                        onSelectTool={editor.setActiveTool}
-                        workspaceMode={editor.preferences.workspaceMode}
-                        fillColor={editor.selectedObjects[0]?.fill.color || editor.toolOptions.defaultFill}
-                        strokeColor={editor.selectedObjects[0]?.stroke.color || editor.toolOptions.defaultStroke}
-                        fillNone={
-                          editor.selectedObjects[0]
-                            ? editor.selectedObjects[0].fill.type === 'none'
-                            : editor.toolOptions.defaultFillNone
-                        }
-                        strokeNone={
-                          editor.selectedObjects[0]
-                            ? editor.selectedObjects[0].stroke.type === 'none'
-                            : editor.toolOptions.defaultStrokeNone
-                        }
-                        activeSwatchTarget={activeSwatchTarget}
-                        onChangeSwatchTarget={setActiveSwatchTarget}
-                        onSwapColors={swapDefaultOrSelectionColors}
-                        onResetDefaultColors={resetDefaultColors}
-                        onSetNoneColor={setNoneColor}
-                        onOpenColorPanel={handleOpenColorPanel}
-                        onApplyQuickGradient={handleApplyQuickGradient}
-                        onChangeFill={handleChangeFill}
-                        onChangeStroke={handleChangeStroke}
-                        drawMode={editor.toolOptions.drawMode}
-                        onChangeDrawMode={handleChangeDrawMode}
-                        collapsed={toolsCollapsed}
-                        onToggleCollapse={() => setToolsCollapsed((v) => !v)}
-                      />
-                    )}
+                  <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                    {toolsLayout === 'horizontal-rows' && toolsSidebarNode}
+                    <div className="flex-1 min-h-0 flex overflow-hidden">
+                      {toolsLayout === 'vertical' && toolsSidebarNode}
 
                     {panelDockSide === 'left' && panelDockNode}
 
@@ -2753,7 +2955,8 @@ export default function App() {
                       {canvasElement}
                     </div>
 
-                    {panelDockSide === 'right' && panelDockNode}
+                      {panelDockSide === 'right' && panelDockNode}
+                    </div>
                   </div>
                 );
               })()}
@@ -3116,6 +3319,10 @@ export default function App() {
         initialTab={presetModal.tab}
         onClose={() => setPresetModal((p) => ({ ...p, open: false }))}
         onCreateDocument={(newDoc, label) => openDocumentInTab(newDoc, label)}
+        onUseTemplateForFill={(newDoc, label) => {
+          openDocumentInTab(newDoc, label);
+          setTemplateStudio({ open: true, tab: 'fill' });
+        }}
         onApplyPalette={editor.applyColorPaletteToSelection}
       />
 
@@ -3203,6 +3410,128 @@ export default function App() {
         selectedIds={editor.selectedIds}
         onCommitDoc={editor.commitDoc}
         onStatus={editor.setStatusMessage}
+      />
+
+      <UniversalToolDialog
+        mode={universalDialog}
+        hasSelection={editor.selectedIds.length > 0}
+        defaultPolygonSides={editor.toolOptions.polygonSides}
+        defaultStarSpikes={editor.toolOptions.starSpikes}
+        defaultCornerRadius={editor.toolOptions.cornerRadius}
+        onClose={() => setUniversalDialog(null)}
+        onApplyTransform={(params: NumericTransformParams) => {
+          if (editor.selectedIds.length === 0) return;
+          const bounds = getSelectionBounds(editor.selectedObjects);
+          const center = bounds
+            ? { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 }
+            : {
+                x: editor.activeArtboard.x + editor.activeArtboard.width / 2,
+                y: editor.activeArtboard.y + editor.activeArtboard.height / 2,
+              };
+          rememberLastTransform(params);
+          const createdIds: string[] = [];
+          editor.commitDoc((draft) => {
+            const cloneRec = (src: typeof draft.objects[string], parentId?: string | null): string => {
+              const cid = nextId('obj');
+              const copy = structuredClone(src);
+              copy.id = cid;
+              copy.parentId = parentId;
+              if (copy.type === 'group' && copy.childrenIds?.length) {
+                copy.childrenIds = copy.childrenIds
+                  .map((childId) => (draft.objects[childId] ? cloneRec(draft.objects[childId], cid) : null))
+                  .filter((x): x is string => Boolean(x));
+              }
+              draft.objects[cid] = copy;
+              if (!parentId) {
+                const layer = draft.layers.find((l) => l.id === copy.layerId) ?? draft.layers[0];
+                layer.objectIds.push(cid);
+              }
+              return cid;
+            };
+            const targets = params.copy
+              ? editor.selectedIds
+                  .map((id) => (draft.objects[id] ? cloneRec(draft.objects[id], draft.objects[id].parentId) : null))
+                  .filter((x): x is string => Boolean(x))
+              : editor.selectedIds;
+            if (params.copy) createdIds.push(...targets);
+            for (const id of targets) {
+              const obj = draft.objects[id];
+              if (obj) applyNumericTransformToObject(obj, params, center);
+            }
+          }, `${params.copy ? 'Copy & ' : ''}${params.mode.charAt(0).toUpperCase() + params.mode.slice(1)}`);
+          if (params.copy && createdIds.length > 0) {
+            editor.setSelectedIds(createdIds);
+          }
+          editor.setStatusMessage(
+            `${params.copy ? 'Copied & ' : 'Applied '}${params.mode} transform`
+          );
+        }}
+        onCreateShape={(params: ExactShapeCreateParams) => {
+          const layer = editor.doc.layers.find((l) => l.id === editor.doc.activeLayerId) ?? editor.doc.layers[0];
+          const cx = editor.activeArtboard.x + editor.activeArtboard.width / 2;
+          const cy = editor.activeArtboard.y + editor.activeArtboard.height / 2;
+          const x = Math.round(cx - params.width / 2);
+          const y = Math.round(cy - params.height / 2);
+          const typeMap: Partial<Record<ToolId, 'rect' | 'ellipse' | 'polygon' | 'star' | 'line' | 'path'>> = {
+            rect: 'rect',
+            'rounded-rect': 'rect',
+            ellipse: 'ellipse',
+            polygon: 'polygon',
+            star: 'star',
+            line: 'line',
+            arc: 'path',
+            spiral: 'path',
+          };
+          const objType = typeMap[params.tool] ?? 'rect';
+          const shape = createVectorObject(objType, layer.id, {
+            x,
+            y,
+            width: params.width,
+            height: params.height,
+            rx: params.tool === 'rounded-rect' ? params.cornerRadius ?? 16 : 0,
+            ry: params.tool === 'rounded-rect' ? params.cornerRadius ?? 16 : 0,
+            sides: params.tool === 'polygon' ? params.sides ?? 6 : undefined,
+            spikes: params.tool === 'star' ? params.spikes ?? 5 : undefined,
+            innerRadiusRatio: params.tool === 'star' ? params.innerRadiusRatio ?? 0.48 : undefined,
+            fill:
+              params.tool === 'line' || params.tool === 'arc' || params.tool === 'spiral' || editor.toolOptions.defaultFillNone
+                ? createDefaultFill({ type: 'none', color: editor.toolOptions.defaultFill })
+                : createDefaultFill({ color: editor.toolOptions.defaultFill }),
+            stroke: editor.toolOptions.defaultStrokeNone
+              ? createDefaultStroke({ type: 'none', width: 0 })
+              : createDefaultStroke({
+                  color: editor.toolOptions.defaultStroke,
+                  width: editor.toolOptions.strokeWidth,
+                }),
+          });
+          if (params.tool === 'arc') {
+            shape.pathData = {
+              closed: false,
+              points: [
+                { id: nextId(), x: 0, y: params.height, outHandle: { dx: 0, dy: -params.height * 0.55 }, pointType: 'smooth' },
+                { id: nextId(), x: params.width, y: 0, inHandle: { dx: -params.width * 0.55, dy: 0 }, pointType: 'smooth' },
+              ],
+            };
+          } else if (params.tool === 'spiral') {
+            const pts = [];
+            const steps = 36;
+            for (let i = 0; i <= steps; i++) {
+              const t = i / steps;
+              const ang = t * Math.PI * 5;
+              const r = t * (Math.min(params.width, params.height) / 2);
+              pts.push({
+                id: nextId(),
+                x: params.width / 2 + Math.cos(ang) * r,
+                y: params.height / 2 + Math.sin(ang) * r,
+                pointType: 'smooth' as const,
+              });
+            }
+            shape.pathData = { closed: false, points: pts };
+          }
+          editor.addObjects([shape], true, `Create ${params.tool}`);
+          editor.setActiveTool('select');
+          editor.setStatusMessage(`Created ${params.width}×${params.height}px ${params.tool}`);
+        }}
       />
     </>
   );

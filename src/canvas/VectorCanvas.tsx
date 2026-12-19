@@ -1,5 +1,22 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { objectToWorldPolygon, pointInPolygon, runPathfinderOperation } from '../engine/booleanOps';
+import { InlineTextEditor } from '../components/InlineTextEditor';
+import {
+  computeAutoFitTextBoxHeight,
+  convertTextObjectMode,
+  cycleTextCase,
+  getSampleText,
+  getStickyTypeStyle,
+  measureTextFrameOverflow,
+} from '../engine/typeToolHelpers';
+import { getToolCursor, isArrowAdjustableShapeTool } from '../tools/universalToolSystem';
+import { objectToWorldPolygon, PathfinderResult, pointInPolygon, runPathfinderOperation } from '../engine/booleanOps';
+import {
+  applyShapeBuilderAction,
+  computeShapeBuilderRegions,
+  findShapeBuilderRegionAtPoint,
+  ShapeBuilderMode,
+  ShapeBuilderRegion,
+} from '../engine/shapeBuilderEngine';
 import { getSelectionBounds } from '../engine/documentFactory';
 import { createDefaultFill, createDefaultStroke, createVectorObject } from '../engine/documentFactory';
 import { hasActiveObjectEffects } from '../engine/effectsEngine';
@@ -166,6 +183,7 @@ interface MemoVectorObjectProps {
   isolatedGroupId: string | null;
   visibleCulledSet: Set<string> | null;
   insideIsolatedTree?: boolean;
+  editingTextId?: string | null;
   onEditText: (id: string) => void;
   onEnterIsolation: (id: string, name: string) => void;
 }
@@ -182,6 +200,7 @@ const MemoVectorObject: React.FC<MemoVectorObjectProps> = React.memo(
     isolatedGroupId,
     visibleCulledSet,
     insideIsolatedTree = false,
+    editingTextId = null,
     onEditText,
     onEnterIsolation,
   }) => {
@@ -694,6 +713,7 @@ const MemoVectorObject: React.FC<MemoVectorObjectProps> = React.memo(
               fontFeatureSettings: otStyles.fontFeatureSettings,
               fontVariantCaps: obj.openTypeFeatures?.smallCaps ? 'small-caps' : undefined,
               userSelect: 'none',
+              opacity: editingTextId === obj.id ? 0 : 1,
             }}
           >
             {(() => {
@@ -851,6 +871,7 @@ const MemoVectorObject: React.FC<MemoVectorObjectProps> = React.memo(
     prev.isolatedGroupId === next.isolatedGroupId &&
     prev.visibleCulledSet === next.visibleCulledSet &&
     prev.insideIsolatedTree === next.insideIsolatedTree &&
+    prev.editingTextId === next.editingTextId &&
     (prev.obj.type !== 'group' || prev.objectsMap === next.objectsMap)
 );
 
@@ -910,6 +931,7 @@ interface VectorCanvasProps {
   onRequestOpenQrModal?: (x?: number, y?: number) => void;
   onApplyPathfinderUnite: (explicitIds?: string[]) => void;
   onApplyPathfinderOp?: (op: 'unite' | 'minus-front' | 'intersect' | 'divide', explicitIds?: string[]) => void;
+  onApplyShapeBuilderPieces?: (sourceIds: string[], pieces: PathfinderResult[], actionLabel?: string) => void;
   isolatedGroupId?: string | null;
   onSetIsolatedGroupId?: (groupId: string | null) => void;
   virtualShift?: boolean;
@@ -981,6 +1003,14 @@ type DragMode =
     }
   | { kind: 'knife'; startWorld: Point2D; currWorld: Point2D }
   | { kind: 'erase'; points: Point2D[]; radius: number; erasedIds: string[]; wholeObjectMode?: boolean }
+  | {
+      kind: 'shape-builder';
+      mode: ShapeBuilderMode;
+      regions: ShapeBuilderRegion[];
+      sourceIds: string[];
+      selectedRegionIds: string[];
+      trail: Point2D[];
+    }
   | {
       kind: 'guide-drag';
       guideId: string | null;
@@ -1118,6 +1148,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
   onRequestOpenQrModal,
   onApplyPathfinderUnite,
   onApplyPathfinderOp,
+  onApplyShapeBuilderPieces,
   isolatedGroupId = null,
   onSetIsolatedGroupId,
   virtualShift = false,
@@ -1137,6 +1168,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
   const containerRef = useRef<HTMLDivElement>(null);
   const [drag, setDrag] = useState<DragMode>({ kind: 'none' });
   const [spacePressed, setSpacePressed] = useState(false);
+  const [altPressed, setAltPressed] = useState(false);
   const [penPoints, setPenPoints] = useState<AnchorPoint[]>([]);
   const [cursorWorld, setCursorWorld] = useState<Point2D>({ x: 0, y: 0 });
   const [cursorScreen, setCursorScreen] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
@@ -1154,10 +1186,12 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
   } | null>(null);
   const [shapeBuilderPreview, setShapeBuilderPreview] = useState<{
     d: string;
-    mode: 'unite' | 'subtract';
+    mode: 'unite' | 'subtract' | 'extract';
     targetIds: string[];
+    regionId?: string;
   } | null>(null);
   const [editingTextId, setEditingTextId] = useState<string | null>(null);
+  const [selectAllEditingText, setSelectAllEditingText] = useState(false);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
   const contextMenuRef = useRef<HTMLDivElement>(null);
   const [guideEditor, setGuideEditor] = useState<{
@@ -1272,6 +1306,43 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     [activeArtboard, view.panX, view.panY, view.showRulers, view.zoom]
   );
 
+  const worldToLocal = useCallback(
+    (wx: number, wy: number): Point2D => {
+      const rulerOffset = view.showRulers ? 24 : 0;
+      const centerX = (viewportSize.width - rulerOffset) / 2;
+      const centerY = (viewportSize.height - rulerOffset) / 2;
+      return {
+        x: (wx - activeArtboard.x - activeArtboard.width / 2) * view.zoom + rulerOffset + centerX + view.panX,
+        y: (wy - activeArtboard.y - activeArtboard.height / 2) * view.zoom + rulerOffset + centerY + view.panY,
+      };
+    },
+    [activeArtboard, view.panX, view.panY, view.showRulers, view.zoom, viewportSize.height, viewportSize.width]
+  );
+
+  const finishTextEditing = useCallback(
+    (targetId?: string | null) => {
+      const id = targetId ?? editingTextId;
+      if (id && doc.objects[id]?.type === 'text' && !(doc.objects[id].text ?? '').trim()) {
+        onCommitDoc((draft) => {
+          delete draft.objects[id];
+          for (const l of draft.layers) {
+            l.objectIds = l.objectIds.filter((oid) => oid !== id);
+          }
+        }, 'Remove Empty Text');
+        setSelectedIds((prev) => prev.filter((x) => x !== id));
+      }
+      setEditingTextId(null);
+      setSelectAllEditingText(false);
+    },
+    [doc.objects, editingTextId, onCommitDoc, setSelectedIds]
+  );
+
+  const openTextForEditing = useCallback((id: string, selectAll = false) => {
+    setSelectedIds([id]);
+    setSelectAllEditingText(selectAll);
+    setEditingTextId(id);
+  }, [setSelectedIds]);
+
   // Geometry snap index excluding currently moving/resized objects; frozen during active 60fps geometry drags
   const excludeIdsForSnap = useMemo(() => {
     if (drag.kind === 'move' || drag.kind === 'resize' || drag.kind === 'anchor-drag' || drag.kind === 'reflect-axis') {
@@ -1373,41 +1444,113 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     }
   }, [activeTool]);
 
-  // Spacebar pan + Enter/Escape for Pen
+  // Universal Illustrator keys: Spacebar pan, Alt modifier tracking, live ArrowUp/Down shape adjust, Enter/Escape
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) {
         return;
       }
+      if (e.key === 'Alt') {
+        setAltPressed(true);
+      }
       if (e.code === 'Space') {
         e.preventDefault();
         setSpacePressed(true);
+      }
+      // Live shape adjustments while dragging (Adobe Illustrator classic: ↑/↓ adjusts sides/points/radius/rows)
+      if (
+        drag.kind === 'draw-shape' &&
+        isArrowAdjustableShapeTool(drag.tool) &&
+        (e.key === 'ArrowUp' || e.key === 'ArrowDown') &&
+        onUpdateToolOptions
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        const delta = e.key === 'ArrowUp' ? 1 : -1;
+        onUpdateToolOptions((prev) => {
+          if (drag.tool === 'polygon') {
+            const next = Math.max(3, Math.min(24, prev.polygonSides + delta));
+            onSetStatus(`Polygon sides: ${next}`);
+            return { ...prev, polygonSides: next };
+          }
+          if (drag.tool === 'star') {
+            const next = Math.max(3, Math.min(30, prev.starSpikes + delta));
+            onSetStatus(`Star points: ${next}`);
+            return { ...prev, starSpikes: next };
+          }
+          if (drag.tool === 'rounded-rect') {
+            const next = Math.max(0, Math.min(180, prev.cornerRadius + delta * 4));
+            onSetStatus(`Corner radius: ${next}px`);
+            return { ...prev, cornerRadius: next };
+          }
+          if (drag.tool === 'vector-grid') {
+            const next = Math.max(1, Math.min(24, prev.vectorGridRows + delta));
+            onSetStatus(`Grid rows: ${next}`);
+            return { ...prev, vectorGridRows: next };
+          }
+          return prev;
+        });
+        return;
       }
       if (e.key === 'Enter' && penPoints.length >= 2) {
         commitPenPath(false);
       }
       if (e.key === 'Escape') {
+        const hadActiveState =
+          penPoints.length > 0 ||
+          Boolean(contextMenu) ||
+          Boolean(editingTextId) ||
+          Boolean(lastMeasure) ||
+          Boolean(shapeBuilderPreview) ||
+          Boolean(isolatedGroupId) ||
+          drag.kind !== 'none';
         setPenPoints([]);
         setContextMenu(null);
         setEditingTextId(null);
         setLastMeasure(null);
         setShapeBuilderPreview(null);
+        if (drag.kind !== 'none') setDrag({ kind: 'none' });
         if (isolatedGroupId) {
           onSetIsolatedGroupId?.(null);
           setSelectedIds([]);
+        } else if (!hadActiveState && activeTool !== 'select') {
+          setActiveTool('select');
+          onSetStatus('Selection Tool (V)');
         }
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
       if (e.code === 'Space') setSpacePressed(false);
+      if (e.key === 'Alt') setAltPressed(false);
+    };
+    const onBlur = () => {
+      setSpacePressed(false);
+      setAltPressed(false);
     };
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
     };
-  }, [commitPenPath, isolatedGroupId, onSetIsolatedGroupId, penPoints.length, setSelectedIds]);
+  }, [
+    activeTool,
+    commitPenPath,
+    contextMenu,
+    drag,
+    editingTextId,
+    isolatedGroupId,
+    lastMeasure,
+    onSetIsolatedGroupId,
+    onSetStatus,
+    onUpdateToolOptions,
+    penPoints.length,
+    setActiveTool,
+    setSelectedIds,
+    shapeBuilderPreview,
+  ]);
 
   const isolatedGroup = useMemo(
     () => (isolatedGroupId ? doc.objects[isolatedGroupId] ?? null : null),
@@ -1729,7 +1872,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     setContextMenu(null);
     setGuideEditor(null);
     if (editingTextId) {
-      setEditingTextId(null);
+      finishTextEditing(editingTextId);
     }
 
     if (e.pointerType === 'mouse' && e.button === 2) {
@@ -1796,32 +1939,40 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       return;
     }
 
-    // Text creation tools
+    // Text creation tools (click places editable text in-place; drag creates wrapping text box)
     if (activeTool === 'text' || activeTool === 'vertical-text' || activeTool === 'area-type' || activeTool === 'type-on-path') {
       const hit = hitTestWorld(world);
       if (hit && hit.type === 'text') {
-        setSelectedIds([hit.id]);
-        setEditingTextId(hit.id);
+        openTextForEditing(hit.id, false);
         return;
       }
-      if (activeTool === 'area-type') {
-        setDrag({ kind: 'draw-shape', tool: 'area-type', startWorld: snapped, currWorld: snapped });
+      if (activeTool === 'area-type' || activeTool === 'text') {
+        setDrag({ kind: 'draw-shape', tool: activeTool, startWorld: snapped, currWorld: snapped });
         return;
       }
       const hitShapeForPath =
         activeTool === 'type-on-path' && hit && hit.type !== 'group' && hit.type !== 'image' ? hit : null;
       const derivedPath = hitShapeForPath ? hitShapeForPath.pathData ?? shapeToPathData(hitShapeForPath) : null;
       const layer = doc.layers.find((l) => l.id === doc.activeLayerId) ?? doc.layers[0];
+      const sticky = getStickyTypeStyle();
+      const preferredTextColor =
+        !toolOptions.defaultFillNone && toolOptions.defaultFill && toolOptions.defaultFill.toLowerCase() !== '#ffffff'
+          ? toolOptions.defaultFill
+          : sticky.color || '#0F172A';
       const textObj = createVectorObject('text', layer.id, {
         name: activeTool === 'vertical-text' ? 'Vertical Text' : hitShapeForPath ? `${hitShapeForPath.name} Text` : 'Text Layer',
         x: hitShapeForPath ? hitShapeForPath.x : snapped.x,
         y: hitShapeForPath ? hitShapeForPath.y : snapped.y,
-        width: hitShapeForPath ? Math.max(120, hitShapeForPath.width) : 240,
+        width: hitShapeForPath ? Math.max(120, hitShapeForPath.width) : 220,
         height: hitShapeForPath ? Math.max(80, hitShapeForPath.height) : 48,
-        text: activeTool === 'type-on-path' ? 'CURVED VECTOR TYPOGRAPHY' : 'Double-click to edit text',
-        fontFamily: 'Plus Jakarta Sans',
-        fontSize: 28,
-        fontWeight: 600,
+        text: activeTool === 'type-on-path' ? 'CURVED TEXT' : 'Type here',
+        fontFamily: sticky.fontFamily,
+        fontSize: activeTool === 'type-on-path' ? 26 : sticky.fontSize,
+        fontWeight: sticky.fontWeight,
+        fontStyle: sticky.fontStyle,
+        textAlign: sticky.textAlign,
+        lineHeight: sticky.lineHeight,
+        letterSpacing: sticky.letterSpacing,
         verticalText: activeTool === 'vertical-text',
         textBoxMode: 'point',
         textOnPathData:
@@ -1834,10 +1985,10 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                 ],
               }
             : undefined,
-        fill: createDefaultFill({ color: '#0F172A' }),
+        fill: createDefaultFill({ color: preferredTextColor }),
       });
       onAddObjects([textObj], true, 'Create Text');
-      setEditingTextId(textObj.id);
+      openTextForEditing(textObj.id, true);
       setActiveTool('select');
       return;
     }
@@ -2133,25 +2284,43 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     }
 
     if (activeTool === 'shape-builder') {
-      const targets =
-        shapeBuilderPreview?.targetIds.length && shapeBuilderPreview.targetIds.length >= 2
-          ? shapeBuilderPreview.targetIds
-          : selectedIds.length >= 2
-            ? selectedIds
-            : selectedIds.length === 1 && hit && hit.id !== selectedIds[0]
-              ? [selectedIds[0], hit.id]
-              : [];
+      const eligibleSelected = selectedObjects.filter(
+        (o) => o.type !== 'group' && o.type !== 'image' && o.type !== 'text' && o.type !== 'line'
+      );
+      const effectiveCandidates =
+        eligibleSelected.length >= 2
+          ? eligibleSelected
+          : eligibleSelected.length === 1 && hit && hit.id !== eligibleSelected[0].id && hit.type !== 'group' && hit.type !== 'image' && hit.type !== 'text' && hit.type !== 'line'
+            ? [eligibleSelected[0], hit]
+            : [];
 
-      if (targets.length >= 2) {
+      const sbMode: ShapeBuilderMode = altHeld ? 'subtract' : toolOptions.shapeBuilderMode;
+
+      if (effectiveCandidates.length >= 2) {
+        const regions = computeShapeBuilderRegions(effectiveCandidates);
+        const startRegion = findShapeBuilderRegionAtPoint(regions, world);
+        if (regions.length > 0 && startRegion) {
+          setDrag({
+            kind: 'shape-builder',
+            mode: sbMode,
+            regions,
+            sourceIds: effectiveCandidates.map((o) => o.id),
+            selectedRegionIds: [startRegion.id],
+            trail: [world],
+          });
+          setShapeBuilderPreview(null);
+          return;
+        }
+        // Fallback: clicked empty space between selected shapes
         if (altHeld && onApplyPathfinderOp) {
-          onApplyPathfinderOp('minus-front', targets);
+          onApplyPathfinderOp('minus-front', effectiveCandidates.map((o) => o.id));
         } else {
-          onApplyPathfinderUnite(targets);
+          onApplyPathfinderUnite(effectiveCandidates.map((o) => o.id));
         }
         setShapeBuilderPreview(null);
       } else if (hit) {
         setSelectedIds([hit.id]);
-        onSetStatus('Hover & click overlapping shape to merge (Alt+Click to subtract).');
+        onSetStatus('Shift+Click a second overlapping shape, then click or drag across regions.');
       }
       return;
     }
@@ -2668,48 +2837,34 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         if (activeTool === 'shape-builder') {
           const candidatePool =
             selectedObjects.length >= 2
-              ? selectedObjects.filter((o) => o.type !== 'group' && o.type !== 'image' && o.type !== 'text')
+              ? selectedObjects.filter((o) => o.type !== 'group' && o.type !== 'image' && o.type !== 'text' && o.type !== 'line')
               : (() => {
                   const hit = hitTestWorld(world);
                   const pool = [...selectedObjects];
                   if (hit && !pool.some((p) => p.id === hit.id)) pool.push(hit);
-                  return pool.filter((o) => o.type !== 'group' && o.type !== 'image' && o.type !== 'text');
+                  return pool.filter((o) => o.type !== 'group' && o.type !== 'image' && o.type !== 'text' && o.type !== 'line');
                 })();
 
-          const underCursor = candidatePool.filter((o) => {
-            const poly = objectToWorldPolygon(o);
-            return poly.length >= 3 && pointInPolygon(world, poly);
-          });
-
-          if (underCursor.length >= 2) {
-            const res = runPathfinderOperation(underCursor.slice(0, 2), 'intersect');
-            if (res[0]) {
+          if (candidatePool.length >= 2) {
+            const regions = computeShapeBuilderRegions(candidatePool);
+            const hoveredReg = findShapeBuilderRegionAtPoint(regions, world);
+            if (hoveredReg) {
+              const effMode = altHeld
+                ? 'subtract'
+                : toolOptions.shapeBuilderMode === 'extract'
+                  ? 'extract'
+                  : toolOptions.shapeBuilderMode === 'subtract'
+                    ? 'subtract'
+                    : 'unite';
               setShapeBuilderPreview({
-                d: pathDataToSvgD({
-                  ...res[0].pathData,
-                  points: res[0].pathData.points.map((p) => ({
-                    ...p,
-                    x: p.x + res[0].x,
-                    y: p.y + res[0].y,
-                  })),
-                }),
-                mode: altHeld ? 'subtract' : 'unite',
+                d: hoveredReg.svgD,
+                mode: effMode,
                 targetIds: candidatePool.map((c) => c.id),
+                regionId: hoveredReg.id,
               });
-            } else {
+            } else if (shapeBuilderPreview) {
               setShapeBuilderPreview(null);
             }
-          } else if (underCursor.length === 1 && candidatePool.length >= 2) {
-            const o = underCursor[0];
-            const pd = shapeToPathData(o);
-            setShapeBuilderPreview({
-              d: pathDataToSvgD({
-                ...pd,
-                points: pd.points.map((p) => ({ ...p, x: p.x + o.x, y: p.y + o.y })),
-              }),
-              mode: altHeld ? 'subtract' : 'unite',
-              targetIds: candidatePool.map((c) => c.id),
-            });
           } else if (shapeBuilderPreview) {
             setShapeBuilderPreview(null);
           }
@@ -3401,7 +3556,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
 
         obj.width = Math.max(4, Math.round(orig.width * sx));
         obj.height = Math.max(4, Math.round(orig.height * sy));
-        if (obj.type === 'text' && orig.fontSize) {
+        if (obj.type === 'text' && orig.fontSize && orig.textBoxMode !== 'area') {
           obj.fontSize = Math.max(8, Math.round(orig.fontSize * ((sx + sy) / 2)));
         }
 
@@ -3690,7 +3845,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         obj.height = nextH;
         const sx = nextW / Math.max(1, orig.width);
         const sy = nextH / Math.max(1, orig.height);
-        if (obj.type === 'text' && orig.fontSize) {
+        if (obj.type === 'text' && orig.fontSize && orig.textBoxMode !== 'area') {
           obj.fontSize = Math.max(8, Math.round(orig.fontSize * ((sx + sy) / 2)));
         }
         if (orig.pathData) {
@@ -3773,6 +3928,20 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
           }
         }
       });
+      return;
+    }
+
+    if (drag.kind === 'shape-builder') {
+      const hitReg = findShapeBuilderRegionAtPoint(drag.regions, world);
+      const nextSelected =
+        hitReg && !drag.selectedRegionIds.includes(hitReg.id)
+          ? [...drag.selectedRegionIds, hitReg.id]
+          : drag.selectedRegionIds;
+      const last = drag.trail[drag.trail.length - 1];
+      const nextTrail = !last || Math.hypot(world.x - last.x, world.y - last.y) >= 3 ? [...drag.trail, world] : drag.trail;
+      if (nextSelected !== drag.selectedRegionIds || nextTrail !== drag.trail) {
+        setDrag({ ...drag, selectedRegionIds: nextSelected, trail: nextTrail });
+      }
       return;
     }
 
@@ -4203,7 +4372,51 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     }
 
     if (drag.kind === 'move') {
-      onPushSnapshot('Move Objects');
+      const movedIds = Object.keys(drag.origPositions);
+      const actuallyMoved = movedIds.some((id) => {
+        const orig = drag.origPositions[id];
+        const curr = doc.objects[id];
+        return curr && orig && (Math.abs(curr.x - orig.x) > 1 || Math.abs(curr.y - orig.y) > 1);
+      });
+      if ((altPressed || e.altKey) && actuallyMoved) {
+        const newIds: string[] = [];
+        onCommitDoc((draft) => {
+          const cloneRecursive = (srcObj: VectorObject, parentId?: string | null): string => {
+            const cid = nextId('obj');
+            const copyObj: VectorObject = structuredClone(srcObj);
+            copyObj.id = cid;
+            copyObj.parentId = parentId;
+            if (copyObj.type === 'group' && copyObj.childrenIds?.length) {
+              const nextChildren: string[] = [];
+              for (const oldChildId of copyObj.childrenIds) {
+                const oldChild = draft.objects[oldChildId];
+                if (oldChild) nextChildren.push(cloneRecursive(oldChild, cid));
+              }
+              copyObj.childrenIds = nextChildren;
+            }
+            draft.objects[cid] = copyObj;
+            if (!parentId) {
+              const layer = draft.layers.find((l) => l.id === copyObj.layerId) ?? draft.layers[0];
+              layer.objectIds.push(cid);
+            }
+            return cid;
+          };
+          for (const id of movedIds) {
+            const movedObj = draft.objects[id];
+            const origPos = drag.origPositions[id];
+            if (!movedObj || !origPos) continue;
+            const cloneId = cloneRecursive(movedObj, movedObj.parentId);
+            // Restore original object back to its starting coordinate
+            movedObj.x = origPos.x;
+            movedObj.y = origPos.y;
+            newIds.push(cloneId);
+          }
+        }, 'Duplicate & Move (Alt+Drag)');
+        if (newIds.length > 0) setSelectedIds(newIds);
+        onSetStatus(`Duplicated ${newIds.length} object(s) (Alt+Drag)`);
+      } else {
+        onPushSnapshot('Move Objects');
+      }
     } else if (drag.kind === 'resize') {
       onPushSnapshot('Resize Objects');
     } else if (drag.kind === 'shear') {
@@ -4316,12 +4529,24 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         return;
       }
 
+      if ((altPressed || e.altKey) && drag.tool !== 'line' && drag.tool !== 'callout' && drag.tool !== 'arc') {
+        const hw = Math.abs(drag.currWorld.x - drag.startWorld.x);
+        const hh = Math.abs(drag.currWorld.y - drag.startWorld.y);
+        w = hw * 2;
+        h = hh * 2;
+        x = drag.startWorld.x - hw;
+        y = drag.startWorld.y - hh;
+      }
       if (w < 6 && h < 6) {
         w = drag.tool === 'artboard' ? 1080 : drag.tool === 'area-type' ? 280 : drag.tool === 'vector-grid' ? 320 : 140;
         h = drag.tool === 'line' ? 2 : drag.tool === 'artboard' ? 1080 : drag.tool === 'area-type' ? 140 : drag.tool === 'vector-grid' ? 320 : 140;
       }
       if (shiftHeld && drag.tool !== 'line') {
         const side = Math.max(w, h);
+        if (altPressed || e.altKey) {
+          x = drag.startWorld.x - side / 2;
+          y = drag.startWorld.y - side / 2;
+        }
         w = side;
         h = side;
       }
@@ -4344,23 +4569,36 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         return;
       }
 
-      if (drag.tool === 'area-type') {
+      if (drag.tool === 'area-type' || drag.tool === 'text') {
         const layer = doc.layers.find((l) => l.id === doc.activeLayerId) ?? doc.layers[0];
-        const areaTextObj = createVectorObject('text', layer.id, {
-          name: 'Area Text Frame',
-          x: Math.round(x),
-          y: Math.round(y),
-          width: Math.max(120, Math.round(w)),
-          height: Math.max(60, Math.round(h)),
-          text: 'Area typography wraps automatically inside this vector frame.',
-          fontFamily: 'Plus Jakarta Sans',
-          fontSize: 22,
-          fontWeight: 500,
-          textBoxMode: 'area',
-          fill: createDefaultFill({ color: '#0F172A' }),
+        const draggedBox =
+          Math.abs(drag.currWorld.x - drag.startWorld.x) >= 20 ||
+          Math.abs(drag.currWorld.y - drag.startWorld.y) >= 16;
+        const isAreaBox = drag.tool === 'area-type' || draggedBox;
+        const sticky = getStickyTypeStyle();
+        const preferredTextColor =
+          !toolOptions.defaultFillNone && toolOptions.defaultFill && toolOptions.defaultFill.toLowerCase() !== '#ffffff'
+            ? toolOptions.defaultFill
+            : sticky.color || '#0F172A';
+        const textObj = createVectorObject('text', layer.id, {
+          name: isAreaBox ? 'Area Text Frame' : 'Text Layer',
+          x: Math.round(isAreaBox ? x : drag.startWorld.x),
+          y: Math.round(isAreaBox ? y : drag.startWorld.y),
+          width: isAreaBox ? Math.max(120, Math.round(w)) : 220,
+          height: isAreaBox ? Math.max(54, Math.round(h)) : 48,
+          text: isAreaBox ? 'Type inside this box to wrap text automatically.' : 'Your text here',
+          fontFamily: sticky.fontFamily,
+          fontSize: isAreaBox ? Math.min(28, sticky.fontSize) : sticky.fontSize,
+          fontWeight: isAreaBox ? Math.min(500, sticky.fontWeight) : sticky.fontWeight,
+          fontStyle: sticky.fontStyle,
+          textAlign: sticky.textAlign,
+          lineHeight: sticky.lineHeight,
+          letterSpacing: sticky.letterSpacing,
+          textBoxMode: isAreaBox ? 'area' : 'point',
+          fill: createDefaultFill({ color: preferredTextColor }),
         });
-        onAddObjects([areaTextObj], true, 'Create Area Text');
-        setEditingTextId(areaTextObj.id);
+        onAddObjects([textObj], true, isAreaBox ? 'Create Area Text' : 'Create Text');
+        openTextForEditing(textObj.id, true);
         setActiveTool('select');
         setDrag({ kind: 'none' });
         return;
@@ -4721,6 +4959,23 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         });
         onAddObjects([pathObj], true, `Draw ${pathObj.name}`);
       }
+    } else if (drag.kind === 'shape-builder') {
+      const overrideFill =
+        toolOptions.shapeBuilderUseFill && !toolOptions.defaultFillNone ? toolOptions.defaultFill : undefined;
+      const pieces = applyShapeBuilderAction(drag.regions, drag.selectedRegionIds, drag.mode, overrideFill);
+      const label =
+        drag.mode === 'subtract'
+          ? 'Shape Builder Erase'
+          : drag.mode === 'extract'
+            ? 'Shape Builder Extract'
+            : 'Shape Builder Merge';
+      if (onApplyShapeBuilderPieces) {
+        onApplyShapeBuilderPieces(drag.sourceIds, pieces, label);
+      } else if (drag.mode === 'subtract' && onApplyPathfinderOp) {
+        onApplyPathfinderOp('minus-front', drag.sourceIds);
+      } else {
+        onApplyPathfinderUnite(drag.sourceIds);
+      }
     } else if (drag.kind === 'erase') {
       if (drag.wholeObjectMode) {
         if (drag.erasedIds.length > 0) {
@@ -4848,6 +5103,17 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
             }
           }
           commitPenPath(false, trimmed);
+          return;
+        }
+        // Double-click empty canvas exits Isolation Mode (Adobe Illustrator universal behavior)
+        if (isolatedGroupId) {
+          const wPt = clientToWorld(e.clientX, e.clientY);
+          const hitObj = hitTestWorld(wPt);
+          if (!hitObj) {
+            onSetIsolatedGroupId?.(null);
+            setSelectedIds([]);
+            onSetStatus('Exited Isolation Mode');
+          }
         }
       }}
       onPointerDown={handleCanvasPointerDown}
@@ -5004,14 +5270,12 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
             shapeRendering={view.viewMode === 'pixel' ? 'crispEdges' : undefined}
             className="overflow-visible pointer-events-auto"
             style={{
-              cursor:
-                activeTool === 'hand' || spacePressed
-                  ? 'grab'
-                  : activeTool === 'zoom'
-                    ? 'zoom-in'
-                    : activeTool === 'select'
-                      ? 'default'
-                      : 'crosshair',
+              cursor: getToolCursor(activeTool, {
+                spacePressed,
+                isPanning: drag.kind === 'pan',
+                altHeld: altPressed,
+                isCloning: drag.kind === 'move' && altPressed,
+              }),
             }}
           >
             <defs>
@@ -5535,7 +5799,8 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                         wrapObstructions={wrapObstructions}
                         isolatedGroupId={isolatedGroupId}
                         visibleCulledSet={visibleCulledSet}
-                        onEditText={setEditingTextId}
+                        editingTextId={editingTextId}
+                        onEditText={(id) => openTextForEditing(id, false)}
                         onEnterIsolation={handleEnterIsolation}
                       />
                     );
@@ -5879,17 +6144,88 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
               })
             )}
 
-            {/* Shape Builder Live Hover Preview */}
-            {activeTool === 'shape-builder' && shapeBuilderPreview && (
-              <path
-                d={shapeBuilderPreview.d}
-                fill={shapeBuilderPreview.mode === 'subtract' ? 'rgba(239, 68, 68, 0.28)' : 'rgba(56, 189, 248, 0.28)'}
-                stroke={shapeBuilderPreview.mode === 'subtract' ? '#EF4444' : '#38BDF8'}
-                strokeWidth={2 / view.zoom}
-                strokeDasharray={`${5 / view.zoom} ${3 / view.zoom}`}
-                pointerEvents="none"
-              />
-            )}
+            {/* Shape Builder Live Interactive Regions & Hover Preview */}
+            {activeTool === 'shape-builder' && (() => {
+              const activeDrag = drag.kind === 'shape-builder' ? drag : null;
+              if (activeDrag) {
+                const col =
+                  activeDrag.mode === 'subtract'
+                    ? { fill: 'rgba(239, 68, 68, 0.34)', stroke: '#EF4444' }
+                    : activeDrag.mode === 'extract'
+                      ? { fill: 'rgba(16, 185, 129, 0.32)', stroke: '#10B981' }
+                      : { fill: 'rgba(56, 189, 248, 0.34)', stroke: '#38BDF8' };
+                const selSet = new Set(activeDrag.selectedRegionIds);
+                return (
+                  <g pointerEvents="none">
+                    {activeDrag.regions.map((reg) => {
+                      const isSel = selSet.has(reg.id);
+                      return (
+                        <path
+                          key={reg.id}
+                          d={reg.svgD}
+                          fillRule="evenodd"
+                          fill={isSel ? col.fill : 'rgba(148, 163, 184, 0.08)'}
+                          stroke={isSel ? col.stroke : 'rgba(148, 163, 184, 0.45)'}
+                          strokeWidth={(isSel ? 2.2 : 1) / view.zoom}
+                          strokeDasharray={isSel ? undefined : `${3 / view.zoom} ${2 / view.zoom}`}
+                        />
+                      );
+                    })}
+                    {activeDrag.trail.length > 1 && (
+                      <polyline
+                        points={activeDrag.trail.map((p) => `${p.x},${p.y}`).join(' ')}
+                        fill="none"
+                        stroke={col.stroke}
+                        strokeWidth={2 / view.zoom}
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        strokeDasharray={`${5 / view.zoom} ${3 / view.zoom}`}
+                      />
+                    )}
+                  </g>
+                );
+              }
+
+              const eligibleSelected = selectedObjects.filter(
+                (o) => o.type !== 'group' && o.type !== 'image' && o.type !== 'text' && o.type !== 'line'
+              );
+              const gridRegions = eligibleSelected.length >= 2 ? computeShapeBuilderRegions(eligibleSelected) : [];
+              const previewCol =
+                shapeBuilderPreview?.mode === 'subtract'
+                  ? { fill: 'rgba(239, 68, 68, 0.30)', stroke: '#EF4444' }
+                  : shapeBuilderPreview?.mode === 'extract'
+                    ? { fill: 'rgba(16, 185, 129, 0.30)', stroke: '#10B981' }
+                    : { fill: 'rgba(56, 189, 248, 0.28)', stroke: '#38BDF8' };
+
+              return (
+                <g pointerEvents="none">
+                  {gridRegions.map((reg) => {
+                    const isHovered = shapeBuilderPreview?.regionId === reg.id;
+                    return (
+                      <path
+                        key={reg.id}
+                        d={reg.svgD}
+                        fillRule="evenodd"
+                        fill={isHovered ? previewCol.fill : 'rgba(56, 189, 248, 0.05)'}
+                        stroke={isHovered ? previewCol.stroke : 'rgba(56, 189, 248, 0.35)'}
+                        strokeWidth={(isHovered ? 2.2 : 1) / view.zoom}
+                        strokeDasharray={`${4 / view.zoom} ${2.5 / view.zoom}`}
+                      />
+                    );
+                  })}
+                  {gridRegions.length === 0 && shapeBuilderPreview && (
+                    <path
+                      d={shapeBuilderPreview.d}
+                      fillRule="evenodd"
+                      fill={previewCol.fill}
+                      stroke={previewCol.stroke}
+                      strokeWidth={2 / view.zoom}
+                      strokeDasharray={`${5 / view.zoom} ${3 / view.zoom}`}
+                    />
+                  )}
+                </g>
+              );
+            })()}
 
             {/* Dynamic OSNAP Reference Lines (Alignment Projection, Perpendicular Normal & Intersection Highlights) */}
             {snapRefLines.length > 0 && (
@@ -6468,8 +6804,9 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                   );
                 }
 
-                if (drag.tool === 'area-type' || drag.tool === 'artboard') {
+                if (drag.tool === 'area-type' || drag.tool === 'text' || drag.tool === 'artboard') {
                   const isAb = drag.tool === 'artboard';
+                  if (drag.tool === 'text' && rw < 14 && rh < 12) return null;
                   return (
                     <g pointerEvents="none">
                       <rect
@@ -6482,10 +6819,20 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                         strokeWidth={1.6 / view.zoom}
                         strokeDasharray={`${5 / view.zoom} ${3 / view.zoom}`}
                       />
-                      {!isAb && (
+                      {!isAb && rw > 24 && rh > 28 && (
                         <>
-                          <line x1={rx + 8 / view.zoom} y1={ry + 14 / view.zoom} x2={rx + Math.max(8, rw - 8) / view.zoom} y2={ry + 14 / view.zoom} stroke="rgba(56,189,248,0.45)" strokeWidth={1 / view.zoom} />
+                          <line x1={rx + 8 / view.zoom} y1={ry + 14 / view.zoom} x2={rx + Math.max(8, rw - 8 / view.zoom)} y2={ry + 14 / view.zoom} stroke="rgba(56,189,248,0.45)" strokeWidth={1 / view.zoom} />
                           <line x1={rx + 8 / view.zoom} y1={ry + 24 / view.zoom} x2={rx + Math.max(8, rw * 0.72)} y2={ry + 24 / view.zoom} stroke="rgba(56,189,248,0.35)" strokeWidth={1 / view.zoom} />
+                          <text
+                            x={rx + 6 / view.zoom}
+                            y={ry - 5 / view.zoom}
+                            fill="#38BDF8"
+                            fontSize={10 / view.zoom}
+                            fontFamily="Plus Jakarta Sans, sans-serif"
+                            fontWeight={600}
+                          >
+                            Area Type
+                          </text>
                         </>
                       )}
                     </g>
@@ -7038,6 +7385,101 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                     />
                   );
                 })}
+                {/* Adobe Illustrator Signature Point/Area Type Lollipop Handle & Red Overset [+] Indicator */}
+                {selectedObjects.length === 1 &&
+                  selectedObjects[0].type === 'text' &&
+                  !selectedObjects[0].textOnPathData &&
+                  editingTextId !== selectedObjects[0].id &&
+                  (() => {
+                    const txtObj = selectedObjects[0];
+                    const isArea = txtObj.textBoxMode === 'area';
+                    const midY = selectionBounds.y + selectionBounds.height / 2;
+                    const stalkX1 = selectionBounds.x + selectionBounds.width;
+                    const stalkX2 = stalkX1 + 18 / view.zoom;
+                    const knobR = (isTouchLayout ? 7.5 : 5) / view.zoom;
+                    const overflow = measureTextFrameOverflow(txtObj);
+                    return (
+                      <g>
+                        <line
+                          x1={stalkX1}
+                          y1={midY}
+                          x2={stalkX2}
+                          y2={midY}
+                          stroke="#0284C7"
+                          strokeWidth={1.3 / view.zoom}
+                          pointerEvents="none"
+                        />
+                        <circle
+                          cx={stalkX2}
+                          cy={midY}
+                          r={knobR}
+                          fill={isArea ? '#0284C7' : '#FFFFFF'}
+                          stroke="#0284C7"
+                          strokeWidth={1.6 / view.zoom}
+                          style={{ cursor: 'pointer' }}
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const nextMode: 'point' | 'area' = isArea ? 'point' : 'area';
+                            const patch = convertTextObjectMode(txtObj, nextMode);
+                            onCommitDoc((draft) => {
+                              const t = draft.objects[txtObj.id];
+                              if (t) Object.assign(t, patch);
+                            }, nextMode === 'area' ? 'Convert to Area Type' : 'Convert to Point Type');
+                            onSetStatus(
+                              nextMode === 'area'
+                                ? 'Converted to Area Type (drag handles to reflow text)'
+                                : 'Converted to Point Type (drag handles to scale font)'
+                            );
+                          }}
+                        >
+                          <title>
+                            {isArea
+                              ? 'Area Type (wraps text) — click to convert to Point Type'
+                              : 'Point Type (scales font) — click to convert to Area Type'}
+                          </title>
+                        </circle>
+                        {isArea && overflow.isOverset && (
+                          <g
+                            style={{ cursor: 'pointer' }}
+                            onPointerDown={(e) => e.stopPropagation()}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const nextH = computeAutoFitTextBoxHeight(txtObj);
+                              onCommitDoc((draft) => {
+                                const t = draft.objects[txtObj.id];
+                                if (t) t.height = nextH;
+                              }, 'Auto-Fit Text Frame');
+                              onSetStatus('Auto-fitted text frame height to show all text');
+                            }}
+                          >
+                            <title>Overset text — click to auto-fit frame height</title>
+                            <rect
+                              x={selectionBounds.x + selectionBounds.width - 7 / view.zoom}
+                              y={selectionBounds.y + selectionBounds.height - 7 / view.zoom}
+                              width={14 / view.zoom}
+                              height={14 / view.zoom}
+                              rx={2 / view.zoom}
+                              fill="#E11D48"
+                              stroke="#FFFFFF"
+                              strokeWidth={1.2 / view.zoom}
+                            />
+                            <text
+                              x={selectionBounds.x + selectionBounds.width}
+                              y={selectionBounds.y + selectionBounds.height + 3.5 / view.zoom}
+                              textAnchor="middle"
+                              fill="#FFFFFF"
+                              fontSize={11 / view.zoom}
+                              fontWeight={700}
+                              pointerEvents="none"
+                            >
+                              +
+                            </text>
+                          </g>
+                        )}
+                      </g>
+                    );
+                  })()}
                 {/* Free-Transform Edge Shear Diamonds (N / E / S / W) */}
                 {activeTool === 'free-transform' &&
                   (
@@ -8625,45 +9067,51 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
           );
         })()}
 
-      {/* Inline Text Editor Modal */}
-      {editingTextId && doc.objects[editingTextId] && (
-        <div
-          className="absolute inset-0 z-40 flex items-center justify-center bg-black/40 backdrop-blur-[1px]"
-          onClick={() => setEditingTextId(null)}
-        >
-          <div
-            className="w-full max-w-md mx-4 p-4 rounded-xl bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] shadow-2xl space-y-3"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-[var(--vm-text-primary)]">
-                Edit Text (English &amp; বাংলা Unicode Supported)
-              </h3>
-              <button
-                onClick={() => setEditingTextId(null)}
-                className="px-2.5 py-1 text-xs rounded bg-sky-600 text-white hover:bg-sky-500"
-              >
-                Done
-              </button>
-            </div>
-            <textarea
-              autoFocus
-              rows={4}
-              value={doc.objects[editingTextId].text ?? ''}
-              onChange={(e) => {
-                const val = e.target.value;
-                onCommitDoc((draft) => {
-                  const obj = draft.objects[editingTextId];
-                  if (obj) obj.text = val;
-                }, 'Edit Text');
-              }}
-              className="w-full p-3 rounded-lg bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] text-sm text-[var(--vm-text-primary)] focus:outline-none focus:border-sky-500"
-              style={{ fontFamily: doc.objects[editingTextId].fontFamily }}
-              placeholder="Type English or বাংলা text..."
-            />
-          </div>
-        </div>
-      )}
+      {/* True In-Place Text Editor with Floating Contextual Controls */}
+      {editingTextId && doc.objects[editingTextId] && (() => {
+        const editingObj = doc.objects[editingTextId];
+        const tl = worldToLocal(editingObj.x, editingObj.y);
+        return (
+          <InlineTextEditor
+            obj={editingObj}
+            screenRect={{
+              x: tl.x,
+              y: tl.y,
+              width: Math.max(40, editingObj.width * view.zoom),
+              height: Math.max(24, editingObj.height * view.zoom),
+            }}
+            viewportSize={viewportSize}
+            zoom={view.zoom}
+            selectAllOnMount={selectAllEditingText}
+            onUpdate={(mutator, label) => {
+              onCommitDoc((draft) => {
+                const target = draft.objects[editingTextId];
+                if (target) mutator(target);
+              }, label ?? 'Edit Text');
+            }}
+            onDone={() => finishTextEditing(editingTextId)}
+            onDuplicate={() => {
+              setSelectedIds([editingTextId]);
+              finishTextEditing(editingTextId);
+              onDuplicate();
+            }}
+            onDelete={() => {
+              setSelectedIds([editingTextId]);
+              setEditingTextId(null);
+              setSelectAllEditingText(false);
+              onDeleteSelected();
+            }}
+            onConvertToOutlines={
+              onExpandToPaths
+                ? () => {
+                    setSelectedIds([editingTextId]);
+                    onExpandToPaths();
+                  }
+                : undefined
+            }
+          />
+        );
+      })()}
 
       {/* Presentation Mode Exit Floating Button */}
       {view.presentationMode && (
@@ -8726,6 +9174,90 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                 ))}
               </div>
             )}
+          {selectedObjects.length === 1 && selectedObjects[0].type === 'text' && (() => {
+            const tObj = selectedObjects[0];
+            const isArea = tObj.textBoxMode === 'area';
+            const isPath = Boolean(tObj.textOnPathData);
+            return (
+              <div className="pb-1 mb-1 border-b border-[var(--vm-border-subtle)]">
+                {[
+                  {
+                    label: 'Edit Text',
+                    shortcut: 'Dbl-Click',
+                    action: () => openTextForEditing(tObj.id, false),
+                  },
+                  ...(!isPath
+                    ? [
+                        {
+                          label: isArea ? 'Convert to Point Type' : 'Convert to Area Type',
+                          action: () => {
+                            const nextMode: 'point' | 'area' = isArea ? 'point' : 'area';
+                            const patch = convertTextObjectMode(tObj, nextMode);
+                            onCommitDoc((draft) => {
+                              const target = draft.objects[tObj.id];
+                              if (target) Object.assign(target, patch);
+                            }, nextMode === 'area' ? 'Convert to Area Type' : 'Convert to Point Type');
+                          },
+                        },
+                      ]
+                    : []),
+                  ...(isArea && !isPath
+                    ? [
+                        {
+                          label: 'Auto-Fit Text Frame',
+                          action: () => {
+                            const nextH = computeAutoFitTextBoxHeight(tObj);
+                            onCommitDoc((draft) => {
+                              const target = draft.objects[tObj.id];
+                              if (target) target.height = nextH;
+                            }, 'Auto-Fit Text Frame');
+                          },
+                        },
+                      ]
+                    : []),
+                  {
+                    label: 'Change Case',
+                    action: () => {
+                      onCommitDoc((draft) => {
+                        const target = draft.objects[tObj.id];
+                        if (target) target.text = cycleTextCase(target.text ?? '');
+                      }, 'Change Text Case');
+                    },
+                  },
+                  {
+                    label: 'Fill Lorem Ipsum',
+                    action: () => {
+                      onCommitDoc((draft) => {
+                        const target = draft.objects[tObj.id];
+                        if (target) target.text = getSampleText('lorem');
+                      }, 'Fill Lorem Ipsum');
+                    },
+                  },
+                  {
+                    label: 'Create Outlines',
+                    shortcut: 'Ctrl+Shift+O',
+                    action: onExpandToPaths,
+                  },
+                ].map((tItem) => (
+                  <button
+                    key={tItem.label}
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      tItem.action();
+                      setContextMenu(null);
+                    }}
+                    className="w-full text-left px-3 py-1.5 flex items-center justify-between hover:bg-[var(--vm-bg-elevated)] text-sky-300"
+                  >
+                    <span>{tItem.label}</span>
+                    {tItem.shortcut && (
+                      <span className="text-[10px] font-mono-tabular text-[var(--vm-text-muted)]">{tItem.shortcut}</span>
+                    )}
+                  </button>
+                ))}
+              </div>
+            );
+          })()}
           {[
             { label: 'Cut', shortcut: 'Ctrl+X', action: onCut, disabled: selectedIds.length === 0 },
             { label: 'Copy', shortcut: 'Ctrl+C', action: onCopy, disabled: selectedIds.length === 0 },

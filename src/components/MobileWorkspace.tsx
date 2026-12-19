@@ -20,6 +20,7 @@ import {
   Trash2,
   Undo2,
   Ungroup,
+  Wand2,
   X,
 } from 'lucide-react';
 import { DrawMode, ToolOptions } from '../app/useVectorEditor';
@@ -64,6 +65,7 @@ interface MobileWorkspaceProps {
   onGroup: () => void;
   onUngroup: () => void;
   onOpenTemplates: () => void;
+  onOpenTemplateStudio?: () => void;
   view: ViewSettings;
   setView?: React.Dispatch<React.SetStateAction<ViewSettings>>;
   virtualShift?: boolean;
@@ -139,6 +141,7 @@ export const MobileWorkspace: React.FC<MobileWorkspaceProps> = ({
   onGroup,
   onUngroup,
   onOpenTemplates,
+  onOpenTemplateStudio,
   view,
   setView,
   virtualShift = false,
@@ -1364,6 +1367,19 @@ export const MobileWorkspace: React.FC<MobileWorkspaceProps> = ({
                       >
                         <Printer className="w-3.5 h-3.5 text-amber-400" />
                         <span>Print PDF</span>
+                      </button>
+                    )}
+                    {onOpenTemplateStudio && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onOpenTemplateStudio();
+                          setSheet(null);
+                        }}
+                        className="min-h-[38px] px-2 py-1.5 rounded-lg bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] text-[11px] font-medium flex items-center justify-center gap-1"
+                      >
+                        <Wand2 className="w-3.5 h-3.5 text-sky-400" />
+                        <span>Fill &amp; Merge</span>
                       </button>
                     )}
                   </div>

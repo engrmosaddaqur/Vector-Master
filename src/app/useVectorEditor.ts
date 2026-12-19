@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { PathfinderOp, runPathfinderOperation } from '../engine/booleanOps';
+import { PathfinderOp, PathfinderResult, runPathfinderOperation } from '../engine/booleanOps';
+import { ShapeBuilderMode } from '../engine/shapeBuilderEngine';
 import { convertTextObjectToGlyphOutlines } from '../engine/fontOutlineEngine';
 import {
   AlignMode,
   DistributeMode,
   computeAlignedPositions,
   computeDistributedPositions,
+  computeDistributedSpacingPositions,
   createDefaultFill,
   createDefaultStroke,
   createNewDocument,
@@ -154,6 +156,8 @@ export interface ToolOptions {
   liquifyMode: LiquifyMode;
   liquifyRadius: number;
   liquifyStrength: number;
+  shapeBuilderMode: ShapeBuilderMode;
+  shapeBuilderUseFill: boolean;
 }
 
 interface ClipboardTree {
@@ -303,6 +307,8 @@ export function useVectorEditor() {
     liquifyMode: 'twirl',
     liquifyRadius: 36,
     liquifyStrength: 0.4,
+    shapeBuilderMode: 'merge',
+    shapeBuilderUseFill: false,
   });
   const drawModeRef = useRef<DrawMode>('normal');
   drawModeRef.current = toolOptions.drawMode;
@@ -1045,6 +1051,47 @@ export function useVectorEditor() {
     [commitDoc, selectedIds]
   );
 
+  const applyShapeBuilderPieces = useCallback(
+    (sourceIds: string[], pieces: PathfinderResult[], actionLabel = 'Shape Builder') => {
+      if (sourceIds.length === 0) return;
+      const newIds: string[] = [];
+      commitDoc((draft) => {
+        const layer = draft.layers.find((l) => l.id === draft.activeLayerId) ?? draft.layers[0];
+        const removeSet = new Set(sourceIds);
+        for (const id of removeSet) {
+          delete draft.objects[id];
+        }
+        for (const l of draft.layers) {
+          l.objectIds = l.objectIds.filter((oid) => !removeSet.has(oid));
+        }
+
+        for (const piece of pieces) {
+          const obj = createVectorObject('path', layer.id, {
+            name: actionLabel,
+            x: piece.x,
+            y: piece.y,
+            width: piece.width,
+            height: piece.height,
+            pathData: piece.pathData,
+            compoundPaths: piece.compoundPaths,
+            isCompoundPath: piece.isCompoundPath,
+            fill: piece.outlineOnly ? createDefaultFill({ type: 'none' }) : structuredClone(piece.sourceStyleObj.fill),
+            stroke: piece.outlineOnly
+              ? createDefaultStroke({ color: piece.sourceStyleObj.fill.color || '#0F172A', width: 2 })
+              : structuredClone(piece.sourceStyleObj.stroke),
+            opacity: piece.sourceStyleObj.opacity,
+          });
+          draft.objects[obj.id] = obj;
+          layer.objectIds.push(obj.id);
+          newIds.push(obj.id);
+        }
+      }, actionLabel);
+      setSelectedIds(newIds);
+      setStatusMessage(`${actionLabel} (${newIds.length} shape${newIds.length === 1 ? '' : 's'})`);
+    },
+    [commitDoc]
+  );
+
   const applyLiveCompoundBoolean = useCallback(
     (op: 'unite' | 'subtract' | 'intersect' | 'exclude', explicitIds?: string[]) => {
       const targetIds = explicitIds && explicitIds.length >= 2 ? explicitIds : selectedIds;
@@ -1151,14 +1198,16 @@ export function useVectorEditor() {
   );
 
   const alignSelected = useCallback(
-    (mode: AlignMode, toArtboard: boolean) => {
+    (mode: AlignMode, toArtboard: boolean, keyObjectId?: string | null) => {
       if (selectedObjects.length === 0) return;
-      const target =
-        toArtboard || selectedObjects.length === 1
+      const keyObj = keyObjectId ? selectedObjects.find((o) => o.id === keyObjectId) : null;
+      const target = keyObj
+        ? { x: keyObj.x, y: keyObj.y, width: keyObj.width, height: keyObj.height }
+        : toArtboard || selectedObjects.length === 1
           ? { x: activeArtboard.x, y: activeArtboard.y, width: activeArtboard.width, height: activeArtboard.height }
           : getSelectionBounds(selectedObjects);
       if (!target) return;
-      const updates = computeAlignedPositions(selectedObjects, mode, target);
+      const updates = computeAlignedPositions(selectedObjects, mode, target, keyObj?.id ?? null);
       commitDoc((draft) => {
         for (const [id, pos] of Object.entries(updates)) {
           if (draft.objects[id] && !draft.objects[id].locked) {
@@ -1166,13 +1215,30 @@ export function useVectorEditor() {
             draft.objects[id].y = Math.round(pos.y);
           }
         }
-      }, `Align ${mode}`);
+      }, keyObj ? `Align ${mode} (to Key)` : `Align ${mode}`);
     },
     [activeArtboard, commitDoc, selectedObjects]
   );
 
   const distributeSelected = useCallback(
-    (mode: DistributeMode) => {
+    (mode: DistributeMode, spacingPx?: number | null, keyObjectId?: string | null) => {
+      const useExactSpacing = typeof spacingPx === 'number' && Number.isFinite(spacingPx);
+      if (useExactSpacing) {
+        if (selectedObjects.length < 2) {
+          setStatusMessage('Select at least 2 objects to apply exact spacing.');
+          return;
+        }
+        const updates = computeDistributedSpacingPositions(selectedObjects, mode, spacingPx, keyObjectId);
+        commitDoc((draft) => {
+          for (const [id, pos] of Object.entries(updates)) {
+            if (draft.objects[id] && !draft.objects[id].locked) {
+              draft.objects[id].x = Math.round(pos.x);
+              draft.objects[id].y = Math.round(pos.y);
+            }
+          }
+        }, `Distribute ${mode} spacing (${spacingPx}px)`);
+        return;
+      }
       if (selectedObjects.length < 3) {
         setStatusMessage('Select at least 3 objects to distribute spacing.');
         return;
@@ -3040,6 +3106,7 @@ export function useVectorEditor() {
       arrangeSelected,
       expandSelectedToPaths,
       applyPathfinder,
+      applyShapeBuilderPieces,
       alignSelected,
       distributeSelected,
       applyColorPaletteToSelection,
@@ -3150,6 +3217,7 @@ export function useVectorEditor() {
       arrangeSelected,
       expandSelectedToPaths,
       applyPathfinder,
+      applyShapeBuilderPieces,
       alignSelected,
       distributeSelected,
       applyColorPaletteToSelection,

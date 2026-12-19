@@ -2,6 +2,7 @@ import { createDefaultFill, createDefaultStroke, createVectorObject } from '../e
 import { VectorObject } from '../engine/types';
 import { renderDocumentThumbnailSvg } from '../export/exportEngine';
 import { BANNERS_PACK } from './packs/bannersPack';
+import { BILINGUAL_PACK } from './packs/bilingualPack';
 import { BOOKLETS_PACK } from './packs/bookletsPack';
 import { BROCHURES_PACK } from './packs/brochuresPack';
 import { CERTIFICATES_PACK, STATIONERY_PACK } from './packs/certificatesStationeryPack';
@@ -278,6 +279,7 @@ export const DESIGN_TEMPLATES: DesignTemplate[] = [
   ...LOGO_PACKAGING_MISC_PACK,
   ...CORE_UI_ISO_TEMPLATES,
   ...UI_ISO_EXTRA_PACK,
+  ...BILINGUAL_PACK,
 ];
 
 const thumbnailCache = new Map<string, string>();

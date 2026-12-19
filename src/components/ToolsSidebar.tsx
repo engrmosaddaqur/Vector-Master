@@ -10,17 +10,28 @@ import {
   MoreHorizontal,
   PanelLeftClose,
   PanelLeftOpen,
+  Rows3,
   Search,
 } from 'lucide-react';
 import { DrawMode } from '../app/useVectorEditor';
 import { normalizeHex } from '../engine/colorEngine';
 import { ToolId, WorkspaceMode } from '../engine/types';
-import { ALL_TOOLS, TOOL_GROUPS, ToolDef, ToolGroup } from '../tools/toolDefinitions';
+import {
+  ALL_TOOLS,
+  TOOL_CATEGORY_SECTIONS,
+  TOOL_GROUPS,
+  ToolDef,
+  ToolGroup,
+} from '../tools/toolDefinitions';
+import { getToolDoubleClickLabel } from '../tools/universalToolSystem';
 import { DrawModeIcon, TOOL_ICONS } from './toolIcons';
+
+export type ToolsLayoutMode = 'vertical' | 'horizontal-rows';
 
 interface ToolsSidebarProps {
   activeTool: ToolId;
   onSelectTool: (tool: ToolId) => void;
+  onDoubleClickTool?: (tool: ToolId) => void;
   workspaceMode: WorkspaceMode;
   fillColor: string;
   strokeColor: string;
@@ -39,6 +50,8 @@ interface ToolsSidebarProps {
   onChangeDrawMode?: (mode: DrawMode) => void;
   collapsed?: boolean;
   onToggleCollapse?: () => void;
+  layoutMode?: ToolsLayoutMode;
+  onChangeLayoutMode?: (mode: ToolsLayoutMode) => void;
 }
 
 interface HoveredToolTip {
@@ -56,6 +69,7 @@ interface HoveredToolTip {
 export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
   activeTool,
   onSelectTool,
+  onDoubleClickTool,
   workspaceMode,
   fillColor,
   strokeColor,
@@ -74,9 +88,18 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
   onChangeDrawMode,
   collapsed: controlledCollapsed,
   onToggleCollapse,
+  layoutMode: controlledLayoutMode,
+  onChangeLayoutMode,
 }) => {
   // Default to classic 2-column Illustrator toolbar layout matching the reference layout
   const [twoCol, setTwoCol] = useState(true);
+  const [localLayoutMode, setLocalLayoutMode] = useState<ToolsLayoutMode>('vertical');
+  const layoutMode = controlledLayoutMode ?? localLayoutMode;
+  const setLayoutMode = (m: ToolsLayoutMode) => {
+    setLocalLayoutMode(m);
+    onChangeLayoutMode?.(m);
+  };
+  const [gridHeight, setGridHeight] = useState<number>(520);
   const [localCollapsed, setLocalCollapsed] = useState(false);
   const collapsed = controlledCollapsed ?? localCollapsed;
   const toggleCollapsed = () => {
@@ -110,6 +133,9 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
   const updateScrollState = useCallback(() => {
     const el = toolGridRef.current;
     if (!el) return;
+    if (el.clientHeight > 0) {
+      setGridHeight((prev) => (Math.abs(prev - el.clientHeight) > 2 ? el.clientHeight : prev));
+    }
     const canUp = el.scrollTop > 3;
     const canDown = el.scrollTop + el.clientHeight < el.scrollHeight - 3;
     setScrollState((prev) => (prev.canUp === canUp && prev.canDown === canDown ? prev : { canUp, canDown }));
@@ -229,6 +255,38 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
     [workspaceMode]
   );
 
+  const visibleByCategory = useMemo(() => {
+    const map = new Map(visibleGroups.map((g) => [g.id, g]));
+    const assigned = new Set<string>();
+    const sections = TOOL_CATEGORY_SECTIONS.map((sec) => {
+      const groups = sec.groupIds
+        .map((id) => {
+          const g = map.get(id);
+          if (g) assigned.add(id);
+          return g;
+        })
+        .filter((g): g is ToolGroup => Boolean(g));
+      return { ...sec, groups };
+    }).filter((s) => s.groups.length > 0);
+    const extras = visibleGroups.filter((g) => !assigned.has(g.id));
+    if (extras.length > 0) {
+      sections.push({ id: 'more', label: 'More', row: 2, groupIds: extras.map((e) => e.id), groups: extras });
+    }
+    return sections;
+  }, [visibleGroups]);
+
+  // Adaptive vertical density so ALL 30 standard tool groups fit on screen with zero scrolling
+  const fitDensity: 'normal' | 'compact' | 'ultra' =
+    layoutMode === 'horizontal-rows' || !twoCol
+      ? 'normal'
+      : gridHeight < 325
+        ? 'ultra'
+        : gridHeight < 430
+          ? 'compact'
+          : 'normal';
+  const colCount = twoCol ? (fitDensity === 'ultra' ? 3 : 2) : 1;
+  const dockWidthClass = collapsed ? 'w-7' : colCount === 3 ? 'w-[92px]' : twoCol ? 'w-[68px]' : 'w-[42px]';
+
   useEffect(() => {
     const el = toolGridRef.current;
     if (!el) return;
@@ -240,7 +298,7 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
       ro.disconnect();
       window.removeEventListener('resize', updateScrollState);
     };
-  }, [collapsed, twoCol, visibleGroups.length, updateScrollState]);
+  }, [collapsed, twoCol, layoutMode, visibleGroups.length, updateScrollState]);
 
   const getPrimaryTool = (groupId: string, tools: ToolDef[]): ToolDef => {
     const activeInGroup = tools.find((t) => t.id === activeTool);
@@ -255,12 +313,18 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
   const computeFlyoutTop = (btnEl: HTMLElement, toolCount: number) => {
     const rect = btnEl.getBoundingClientRect();
     const estHeight = toolCount * 46 + 44;
+    if (layoutMode === 'horizontal-rows') {
+      return Math.max(8, Math.min(rect.bottom + 4, window.innerHeight - estHeight - 10));
+    }
     return Math.max(8, Math.min(rect.top, window.innerHeight - estHeight - 10));
   };
 
   const getFlyoutLeft = (btnEl?: HTMLElement | null) => {
     const sideRect = sidebarRef.current?.getBoundingClientRect();
     const btnRect = btnEl?.getBoundingClientRect();
+    if (layoutMode === 'horizontal-rows' && btnRect) {
+      return Math.max(8, Math.min(btnRect.left, window.innerWidth - 280));
+    }
     const anchorRight = sideRect ? sideRect.right : btnRect ? btnRect.right : twoCol ? 68 : 42;
     return Math.round(anchorRight + 6);
   };
@@ -322,16 +386,288 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
     })).filter((g) => g.tools.length > 0);
   }, [drawerQuery]);
 
+  if (layoutMode === 'horizontal-rows') {
+    const row1Sections = visibleByCategory.filter((s) => s.row === 1);
+    const row2Sections = visibleByCategory.filter((s) => s.row === 2);
+    const renderHorizontalRow = (sections: typeof visibleByCategory, rowIdx: number) => (
+      <div
+        key={`hrow-${rowIdx}`}
+        className="flex items-center gap-1.5 flex-nowrap overflow-x-auto min-w-0 py-0.5 px-2"
+      >
+        {sections.map((sec, sIdx) => (
+          <div
+            key={sec.id}
+            className={`flex items-center gap-0.5 shrink-0 ${
+              sIdx > 0 ? 'pl-1.5 border-l border-[var(--vm-border-subtle)]' : ''
+            }`}
+          >
+            <span className="text-[8.5px] font-semibold uppercase tracking-wider text-[var(--vm-text-muted)] mr-0.5 whitespace-nowrap select-none">
+              {sec.label}
+            </span>
+            {sec.groups.map((group) => {
+              const primary = getPrimaryTool(group.id, group.tools);
+              const isGroupActive = group.tools.some((t) => t.id === activeTool);
+              const hasFlyout = group.tools.length > 1;
+              const isFlyoutOpen = openFlyout?.groupId === group.id;
+              return (
+                <button
+                  key={group.id}
+                  type="button"
+                  data-tool-group={group.id}
+                  aria-label={`${primary.name}${primary.shortcut ? ` (${primary.shortcut})` : ''}`}
+                  title={`${primary.name}${primary.shortcut ? ` (${primary.shortcut})` : ''}`}
+                  onClick={(e) => {
+                    clearHoverTooltip();
+                    setShowAllToolsDrawer(false);
+                    onSelectTool(primary.id);
+                    if (hasFlyout && isGroupActive) {
+                      if (isFlyoutOpen) setOpenFlyout(null);
+                      else openGroupFlyout(group, e.currentTarget, false);
+                    } else {
+                      setOpenFlyout(null);
+                    }
+                  }}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    clearHoverTooltip();
+                    setOpenFlyout(null);
+                    onDoubleClickTool?.(primary.id);
+                  }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (hasFlyout) {
+                      if (isFlyoutOpen) setOpenFlyout(null);
+                      else openGroupFlyout(group, e.currentTarget, false);
+                    }
+                  }}
+                  className={`relative w-[26px] h-[23px] rounded-xs flex items-center justify-center vm-tool-btn shrink-0 ${
+                    isGroupActive || isFlyoutOpen
+                      ? 'bg-[var(--vm-bg-app)] text-[var(--vm-accent)] border border-[var(--vm-border-subtle)] shadow-inner'
+                      : 'text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)] border border-transparent'
+                  }`}
+                >
+                  <span className="scale-[0.88] flex items-center justify-center">{TOOL_ICONS[primary.id]}</span>
+                  {hasFlyout && (
+                    <span className="absolute bottom-0 right-0 w-0 h-0 border-l-[4px] border-l-transparent border-b-[4px] border-b-current opacity-75" />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        ))}
+      </div>
+    );
+
+    return (
+      <>
+        <aside
+          ref={sidebarRef}
+          onMouseLeave={clearHoverTooltip}
+          aria-label="Categorized two-row toolbar"
+          className="relative z-30 w-full shrink-0 bg-[var(--vm-bg-panel)] border-b border-[var(--vm-border)] flex items-center justify-between gap-2 select-none px-1 py-0.5"
+        >
+          <div className="flex-1 min-w-0 flex flex-col divide-y divide-[var(--vm-border-subtle)]/50">
+            {renderHorizontalRow(row1Sections, 1)}
+            {renderHorizontalRow(row2Sections, 2)}
+          </div>
+
+          <div className="flex items-center gap-2 pr-1.5 pl-2 border-l border-[var(--vm-border)] shrink-0">
+            {/* Compact Fill & Stroke Dual Swatch */}
+            <div className="relative w-8 h-8 shrink-0">
+              <button
+                type="button"
+                onClick={onSwapColors}
+                aria-label="Swap Fill & Stroke (Shift+X)"
+                title="Swap Fill & Stroke (Shift+X)"
+                className="absolute top-0 right-0 z-10 p-0.5 text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)]"
+              >
+                <ArrowLeftRight className="w-2.5 h-2.5" />
+              </button>
+              <label
+                aria-label="Stroke Color"
+                onClick={() => setActiveSwatchTarget('stroke')}
+                className={`absolute bottom-0 right-0 w-[18px] h-[18px] rounded-[1px] border cursor-pointer overflow-hidden ${
+                  activeSwatchTarget === 'stroke' ? 'border-sky-400 z-[5]' : 'border-[#1A1A1A] z-[2]'
+                }`}
+              >
+                <input
+                  type="color"
+                  value={safeStroke}
+                  onChange={(e) => onChangeStroke(e.target.value)}
+                  className="opacity-0 w-full h-full cursor-pointer"
+                />
+                <span
+                  className="absolute inset-0 pointer-events-none bg-[var(--vm-bg-panel)]"
+                  style={{ border: strokeNone ? '3px solid #FFFFFF' : `3.5px solid ${safeStroke}` }}
+                />
+              </label>
+              <label
+                aria-label="Fill Color"
+                onClick={() => setActiveSwatchTarget('fill')}
+                className={`absolute top-0 left-0 w-[18px] h-[18px] rounded-[1px] border cursor-pointer overflow-hidden ${
+                  activeSwatchTarget === 'fill' ? 'border-sky-400 z-[6]' : 'border-[#1A1A1A] z-[4]'
+                }`}
+              >
+                <input
+                  type="color"
+                  value={safeFill}
+                  onChange={(e) => onChangeFill(e.target.value)}
+                  className="opacity-0 w-full h-full cursor-pointer"
+                />
+                <span
+                  className="flex items-center justify-center w-full h-full pointer-events-none"
+                  style={{ backgroundColor: fillNone ? '#ffffff' : safeFill }}
+                />
+              </label>
+            </div>
+
+            <div className="flex flex-col gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => setLayoutMode('vertical')}
+                title="Switch to Left Vertical Tools Dock"
+                aria-label="Switch to vertical dock"
+                className="px-1.5 h-5 rounded border border-[var(--vm-border)] bg-[var(--vm-bg-app)] hover:border-sky-400 text-[9.5px] font-medium inline-flex items-center gap-1 whitespace-nowrap"
+              >
+                <PanelLeftOpen className="w-3 h-3" />
+                <span>Dock</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setOpenFlyout(null);
+                  setDrawerQuery('');
+                  setShowAllToolsDrawer((v) => !v);
+                }}
+                title="Browse all studio tools"
+                aria-label="All Tools & Toolbar Layout"
+                className="px-1.5 h-5 rounded border border-[var(--vm-border)] bg-[var(--vm-bg-app)] hover:border-sky-400 text-[9.5px] font-medium inline-flex items-center justify-center gap-1 whitespace-nowrap"
+              >
+                <MoreHorizontal className="w-3 h-3" />
+                <span>All</span>
+              </button>
+            </div>
+          </div>
+        </aside>
+
+        {/* Keep flyout and drawer portals available in 2-row mode */}
+        {openFlyout &&
+          activeFlyoutGroup &&
+          typeof document !== 'undefined' &&
+          createPortal(
+            <div
+              ref={flyoutRef}
+              role="menu"
+              aria-label={`${activeFlyoutGroup.label} Tools`}
+              className="fixed z-[90] w-68 p-1.5 rounded-lg bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] shadow-2xl vm-menu-pop select-none"
+              style={{ top: openFlyout.top, left: openFlyout.left }}
+            >
+              <div className="px-2 py-1 flex items-center justify-between text-[10px] font-semibold text-[var(--vm-text-muted)] uppercase tracking-wider border-b border-[var(--vm-border-subtle)] mb-1">
+                <span>{activeFlyoutGroup.label}</span>
+                <span className="font-mono-tabular text-[9px] opacity-75">{activeFlyoutGroup.tools.length} tools</span>
+              </div>
+              <div className="space-y-0.5">
+                {activeFlyoutGroup.tools.map((tool) => (
+                  <button
+                    key={tool.id}
+                    type="button"
+                    onClick={() => selectGroupTool(activeFlyoutGroup.id, tool)}
+                    className={`w-full px-2 py-1.5 rounded flex items-center justify-between text-[11px] text-left vm-tool-btn ${
+                      activeTool === tool.id
+                        ? 'bg-sky-500/20 text-sky-400'
+                        : 'text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2 truncate">
+                      {TOOL_ICONS[tool.id]}
+                      <span className="truncate">{tool.name}</span>
+                    </span>
+                    {tool.shortcut && (
+                      <span className="text-[9px] font-mono-tabular text-[var(--vm-text-muted)] ml-2">{tool.shortcut}</span>
+                    )}
+                  </button>
+                ))}
+              </div>
+            </div>,
+            document.body
+          )}
+
+        {showAllToolsDrawer &&
+          typeof document !== 'undefined' &&
+          createPortal(
+            <div
+              ref={drawerRef}
+              className="fixed top-28 right-4 z-[90] w-80 max-h-[72vh] flex flex-col p-2.5 rounded-lg bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] shadow-2xl vm-menu-pop select-none"
+            >
+              <div className="flex items-center justify-between pb-1.5 mb-2 border-b border-[var(--vm-border-subtle)] shrink-0">
+                <span className="text-[11px] font-semibold">All Studio Tools ({ALL_TOOLS.length})</span>
+                <button
+                  type="button"
+                  onClick={() => setLayoutMode('vertical')}
+                  className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] text-[10px]"
+                >
+                  Vertical Dock
+                </button>
+              </div>
+              <div className="relative mb-2 shrink-0">
+                <Search className="w-3 h-3 absolute left-2 top-1/2 -translate-y-1/2 text-[var(--vm-text-muted)]" />
+                <input
+                  type="text"
+                  value={drawerQuery}
+                  onChange={(e) => setDrawerQuery(e.target.value)}
+                  placeholder="Filter tools or shortcuts..."
+                  className="w-full pl-6 pr-2 py-1 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-[11px] focus:outline-none focus:border-sky-500"
+                />
+              </div>
+              <div className="overflow-y-auto space-y-2 pr-0.5">
+                {filteredDrawerGroups.map((grp) => (
+                  <div key={grp.id}>
+                    <div className="text-[9px] font-semibold uppercase tracking-wider text-[var(--vm-text-muted)] px-1 mb-0.5">
+                      {grp.label}
+                    </div>
+                    <div className="grid grid-cols-2 gap-1">
+                      {grp.tools.map((tool) => (
+                        <button
+                          key={tool.id}
+                          type="button"
+                          onClick={() => selectGroupTool(grp.id, tool)}
+                          className={`px-2 py-1.5 rounded flex items-center justify-between text-[11px] text-left vm-tool-btn ${
+                            activeTool === tool.id
+                              ? 'bg-sky-500/20 text-sky-400'
+                              : 'text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]'
+                          }`}
+                        >
+                          <span className="flex items-center gap-1.5 truncate">
+                            <span className="shrink-0">{TOOL_ICONS[tool.id]}</span>
+                            <span className="truncate">{tool.name.replace(' Tool', '')}</span>
+                          </span>
+                          {tool.shortcut && (
+                            <span className="text-[9px] font-mono-tabular text-[var(--vm-text-muted)] ml-1 shrink-0">
+                              {tool.shortcut}
+                            </span>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>,
+            document.body
+          )}
+      </>
+    );
+  }
+
   return (
     <>
       <aside
         ref={sidebarRef}
         onMouseLeave={clearHoverTooltip}
-        className={`relative z-30 shrink-0 h-full bg-[var(--vm-bg-panel)] border-r border-[var(--vm-border)] flex flex-col items-center justify-between select-none overflow-hidden vm-dock-panel ${
-          collapsed ? 'w-7' : twoCol ? 'w-[68px]' : 'w-[42px]'
-        }`}
+        className={`relative z-30 shrink-0 h-full bg-[var(--vm-bg-panel)] border-r border-[var(--vm-border)] flex flex-col items-center justify-between select-none overflow-hidden vm-dock-panel ${dockWidthClass}`}
       >
-        {/* Top Grip, 1-Col / 2-Col Toggle & Dock Collapse/Expand Button */}
+        {/* Top Grip, 1-Col / 2-Col Toggle, 2-Row Strip Toggle & Dock Collapse/Expand Button */}
         <div className="w-full h-5 border-b border-[var(--vm-border)] bg-[var(--vm-bg-app)] flex items-center justify-between px-1 shrink-0">
           {collapsed ? (
             <button
@@ -364,7 +700,7 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
                     name: twoCol ? 'Single-Column Toolbar' : 'Double-Column Toolbar',
                     description: twoCol
                       ? 'Compact single-column dock for extra canvas space.'
-                      : 'Classic double-column studio grid layout.',
+                      : 'Fit all standard tools in a two-column category grid.',
                   })
                 }
                 onMouseLeave={clearHoverTooltip}
@@ -373,12 +709,25 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
               >
                 {twoCol ? <ChevronsLeft className="w-3 h-3" /> : <ChevronsRight className="w-3 h-3" />}
               </button>
-              {twoCol && (
-                <div className="flex items-center gap-[2px] opacity-35" aria-hidden="true">
-                  <span className="w-0.5 h-2.5 bg-current rounded-full" />
-                  <span className="w-0.5 h-2.5 bg-current rounded-full" />
-                </div>
-              )}
+              <button
+                type="button"
+                onClick={() => {
+                  clearHoverTooltip();
+                  setLayoutMode('horizontal-rows');
+                }}
+                onMouseEnter={(e) =>
+                  showHoverTooltip(e.currentTarget, {
+                    id: 'toggle-rows',
+                    name: 'Two-Row Category Bar',
+                    description: 'Arrange all standard tools across two horizontal rows grouped by category.',
+                  })
+                }
+                onMouseLeave={clearHoverTooltip}
+                aria-label="Switch to Two-Row Category Toolbar"
+                className="p-0.5 rounded-xs text-[var(--vm-text-muted)] hover:text-sky-400 hover:bg-[var(--vm-bg-elevated)] flex items-center vm-tool-btn"
+              >
+                <Rows3 className="w-3 h-3" />
+              </button>
               <button
                 type="button"
                 onClick={toggleCollapsed}
@@ -456,17 +805,17 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
           <div
             aria-hidden={collapsed}
             className={`h-full min-h-0 flex flex-col items-center justify-between vm-spring-drawer ${
-              twoCol ? 'w-[68px]' : 'w-[42px]'
+              colCount === 3 ? 'w-[92px]' : twoCol ? 'w-[68px]' : 'w-[42px]'
             } ${collapsed ? '-translate-x-6 scale-95 opacity-0 pointer-events-none' : 'translate-x-0 scale-100 opacity-100'}`}
           >
-            {/* Scrollable Tool Grid Wrapper with Top/Bottom Overflow Indicators */}
+            {/* Adaptive Fit-to-Screen Categorized Tool Grid */}
             <div className="relative flex-1 w-full min-h-0 flex flex-col">
               {scrollState.canUp && (
                 <button
                   type="button"
                   aria-label="Scroll Tools Up"
                   onClick={() => toolGridRef.current?.scrollBy({ top: -72, behavior: 'smooth' })}
-                  className="w-full h-3.5 shrink-0 flex items-center justify-center bg-[var(--vm-bg-app)]/95 border-b border-[var(--vm-border-subtle)] text-[var(--vm-accent)] hover:bg-[var(--vm-bg-elevated)]"
+                  className="w-full h-3 shrink-0 flex items-center justify-center bg-[var(--vm-bg-app)]/95 border-b border-[var(--vm-border-subtle)] text-[var(--vm-accent)] hover:bg-[var(--vm-bg-elevated)]"
                 >
                   <ChevronUp className="w-3 h-3" />
                 </button>
@@ -478,18 +827,41 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
                   clearHoverTooltip();
                   updateScrollState();
                 }}
-                className={`flex-1 w-full min-h-0 overflow-y-auto overflow-x-hidden py-1 px-1 ${
-                  twoCol ? 'grid grid-cols-2 gap-[2px] auto-rows-min content-start' : 'flex flex-col items-center gap-[2px]'
+                className={`flex-1 w-full min-h-0 overflow-y-auto overflow-x-hidden px-1 flex flex-col ${
+                  fitDensity === 'normal' ? 'py-1 gap-1' : 'py-0.5 gap-[2px]'
                 }`}
               >
-                {visibleGroups.map((group) => {
-                  const primary = getPrimaryTool(group.id, group.tools);
-                  const isGroupActive = group.tools.some((t) => t.id === activeTool);
-                  const hasFlyout = group.tools.length > 1;
-                  const isFlyoutOpen = openFlyout?.groupId === group.id;
+                {visibleByCategory.map((section, secIdx) => (
+                  <div
+                    key={section.id}
+                    data-tool-category={section.id}
+                    className={`w-full ${
+                      secIdx > 0
+                        ? fitDensity === 'normal'
+                          ? 'pt-1 border-t border-[var(--vm-border-subtle)]/80'
+                          : 'pt-[2px] border-t border-[var(--vm-border-subtle)]/65'
+                        : ''
+                    }`}
+                  >
+                    <div
+                      className={`w-full ${
+                        colCount === 3
+                          ? 'grid grid-cols-3 gap-[1px]'
+                          : twoCol
+                            ? fitDensity === 'compact'
+                              ? 'grid grid-cols-2 gap-[1px]'
+                              : 'grid grid-cols-2 gap-[2px]'
+                            : 'flex flex-col items-center gap-[2px]'
+                      }`}
+                    >
+                      {section.groups.map((group) => {
+                        const primary = getPrimaryTool(group.id, group.tools);
+                        const isGroupActive = group.tools.some((t) => t.id === activeTool);
+                        const hasFlyout = group.tools.length > 1;
+                        const isFlyoutOpen = openFlyout?.groupId === group.id;
 
-                  return (
-                    <div key={group.id} className="relative flex justify-center">
+                        return (
+                          <div key={group.id} className="relative flex justify-center">
                       <button
                         type="button"
                         data-tool-group={group.id}
@@ -569,6 +941,13 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
                             setOpenFlyout(null);
                           }
                         }}
+                        onDoubleClick={(e) => {
+                          e.stopPropagation();
+                          clearHoldTimer();
+                          clearHoverTooltip();
+                          setOpenFlyout(null);
+                          onDoubleClickTool?.(primary.id);
+                        }}
                         onContextMenu={(e) => {
                           e.preventDefault();
                           e.stopPropagation();
@@ -582,7 +961,13 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
                           }
                         }}
                         className={`group/tool relative rounded-xs flex items-center justify-center vm-tool-btn ${
-                          twoCol ? 'w-[28px] h-[23px]' : 'w-8 h-[24px]'
+                          colCount === 3
+                            ? 'w-[27px] h-[19px]'
+                            : twoCol
+                              ? fitDensity === 'compact'
+                                ? 'w-[28px] h-[19px]'
+                                : 'w-[28px] h-[23px]'
+                              : 'w-8 h-[22px]'
                         } ${
                           holdingGroupId === group.id ? 'scale-95 ring-1 ring-sky-400/70' : ''
                         } ${
@@ -597,7 +982,13 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
                             isGroupActive ? 'opacity-100 scale-y-100' : 'opacity-0 scale-y-0 group-hover/tool:opacity-45 group-hover/tool:scale-y-75'
                           }`}
                         />
-                        <span className="scale-[0.9] flex items-center justify-center">{TOOL_ICONS[primary.id]}</span>
+                        <span
+                          className={`${
+                            fitDensity === 'normal' ? 'scale-[0.9]' : 'scale-[0.8]'
+                          } flex items-center justify-center`}
+                        >
+                          {TOOL_ICONS[primary.id]}
+                        </span>
                         {hasFlyout && (
                           <span
                             role="button"
@@ -625,8 +1016,11 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
                         )}
                       </button>
                     </div>
-                  );
-                })}
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
               </div>
 
               {scrollState.canDown && (
@@ -960,15 +1354,27 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
             className="fixed bottom-6 z-[90] w-80 max-h-[76vh] flex flex-col p-2.5 rounded-lg bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] shadow-2xl vm-menu-pop select-none"
             style={{ left: flyoutLeft }}
           >
-            <div className="flex items-center justify-between pb-1.5 mb-2 border-b border-[var(--vm-border-subtle)] shrink-0">
-              <span className="text-[11px] font-semibold">All Studio Tools ({ALL_TOOLS.length})</span>
-              <button
-                type="button"
-                onClick={() => setTwoCol((v) => !v)}
-                className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] text-[10px]"
-              >
-                {twoCol ? '1-Col View' : '2-Col View'}
-              </button>
+            <div className="flex items-center justify-between pb-1.5 mb-2 border-b border-[var(--vm-border-subtle)] shrink-0 gap-1">
+              <span className="text-[11px] font-semibold">All Tools ({ALL_TOOLS.length})</span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLayoutMode('horizontal-rows');
+                    setShowAllToolsDrawer(false);
+                  }}
+                  className="px-1.5 py-0.5 rounded bg-sky-500/15 border border-sky-500/40 text-sky-300 text-[10px]"
+                >
+                  2-Row Bar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTwoCol((v) => !v)}
+                  className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] text-[10px]"
+                >
+                  {twoCol ? '1-Col' : '2-Col'}
+                </button>
+              </div>
             </div>
             <div className="relative mb-2 shrink-0">
               <Search className="w-3 h-3 absolute left-2 top-1/2 -translate-y-1/2 text-[var(--vm-text-muted)]" />
@@ -1067,6 +1473,11 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
               <p className="mt-1.5 text-[10.5px] leading-snug text-slate-300/95">
                 {hoveredTooltip.description}
               </p>
+              {getToolDoubleClickLabel(hoveredTooltip.id as ToolId) && (
+                <div className="mt-1.5 text-[9.5px] font-medium text-sky-300/90">
+                  {getToolDoubleClickLabel(hoveredTooltip.id as ToolId)}
+                </div>
+              )}
               {hoveredTooltip.hasFlyout && (
                 <div className="mt-1.5 pt-1.5 border-t border-slate-800/90 flex items-center justify-between gap-1.5 text-[9.5px] text-slate-400">
                   <span>Right-click or hold for variants</span>

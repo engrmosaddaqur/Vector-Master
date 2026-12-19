@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { getToolModifierHint, SHAPE_DIALOG_LABELS } from '../tools/universalToolSystem';
 import {
   AlignCenter,
   AlignCenterHorizontal,
@@ -22,6 +23,7 @@ import {
   FlipVertical2,
   Group,
   Home,
+  Italic,
   LayoutTemplate,
   Link,
   Lock,
@@ -43,12 +45,14 @@ import {
   Sun,
   Trash2,
   Undo2,
+  Underline,
   Ungroup,
   Unlink,
   Unlock,
   Wand2,
   X,
 } from 'lucide-react';
+import { getLineMetrics } from '../engine/shapeBuilderEngine';
 import { ToolOptions } from '../app/useVectorEditor';
 import { normalizeHex } from '../engine/colorEngine';
 import { DEFAULT_PERSPECTIVE_SETTINGS, PERSPECTIVE_PRESETS } from '../engine/perspectiveEngine';
@@ -137,6 +141,8 @@ interface TitleMenuBarProps {
   liveSyncEnabled?: boolean;
   onToggleLiveSync?: () => void;
   selectedAnchorsCount?: number;
+  onAlignKeyObject?: (mode: 'left' | 'center' | 'right' | 'top' | 'middle' | 'bottom', toArtboard: boolean, keyObjectId?: string | null) => void;
+  onDistributeSpacing?: (mode: 'horizontal' | 'vertical', spacingPx?: number | null, keyObjectId?: string | null) => void;
 }
 
 export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
@@ -185,11 +191,17 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
   liveSyncEnabled = true,
   onToggleLiveSync,
   selectedAnchorsCount = 0,
+  onAlignKeyObject,
+  onDistributeSpacing,
 }) => {
   const [openMenu, setOpenMenu] = useState<{ name: string; top: number; left: number } | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
   const [aspectLocked, setAspectLocked] = useState(false);
+  const [alignMenuOpen, setAlignMenuOpen] = useState(false);
+  const [quickAlignTarget, setQuickAlignTarget] = useState<'selection' | 'artboard' | 'keyObject'>('selection');
+  const [quickKeyId, setQuickKeyId] = useState('');
+  const [quickSpacingPx, setQuickSpacingPx] = useState(16);
   const menuContainerRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLDivElement>(null);
 
@@ -1266,27 +1278,188 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
               </select>
             </label>
 
-            {/* Quick Alignment Bar */}
+            {/* Quick Alignment & Key-Object / Distribute Spacing Bar */}
             {hasSelection && (
-              <div className="hidden xl:flex items-center gap-0.5 border-l border-[var(--vm-border-subtle)] pl-1.5">
-                <button type="button" onClick={() => onAction('obj:align-left')} title="Align Left" className="p-1 rounded hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)]">
+              <div className="relative hidden xl:flex items-center gap-0.5 border-l border-[var(--vm-border-subtle)] pl-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const keyId = quickAlignTarget === 'keyObject' ? (quickKeyId || selectedObjects[0]?.id) : null;
+                    if (onAlignKeyObject) onAlignKeyObject('left', quickAlignTarget === 'artboard', keyId);
+                    else onAction('obj:align-left');
+                  }}
+                  title="Align Left"
+                  className="p-1 rounded hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)]"
+                >
                   <AlignStartVertical className="w-3.5 h-3.5" />
                 </button>
-                <button type="button" onClick={() => onAction('obj:align-center')} title="Align Center" className="p-1 rounded hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const keyId = quickAlignTarget === 'keyObject' ? (quickKeyId || selectedObjects[0]?.id) : null;
+                    if (onAlignKeyObject) onAlignKeyObject('center', quickAlignTarget === 'artboard', keyId);
+                    else onAction('obj:align-center');
+                  }}
+                  title="Align Center"
+                  className="p-1 rounded hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)]"
+                >
                   <AlignCenterVertical className="w-3.5 h-3.5" />
                 </button>
-                <button type="button" onClick={() => onAction('obj:align-right')} title="Align Right" className="p-1 rounded hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const keyId = quickAlignTarget === 'keyObject' ? (quickKeyId || selectedObjects[0]?.id) : null;
+                    if (onAlignKeyObject) onAlignKeyObject('right', quickAlignTarget === 'artboard', keyId);
+                    else onAction('obj:align-right');
+                  }}
+                  title="Align Right"
+                  className="p-1 rounded hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)]"
+                >
                   <AlignEndVertical className="w-3.5 h-3.5" />
                 </button>
-                <button type="button" onClick={() => onAction('obj:align-top')} title="Align Top" className="p-1 rounded hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const keyId = quickAlignTarget === 'keyObject' ? (quickKeyId || selectedObjects[0]?.id) : null;
+                    if (onAlignKeyObject) onAlignKeyObject('top', quickAlignTarget === 'artboard', keyId);
+                    else onAction('obj:align-top');
+                  }}
+                  title="Align Top"
+                  className="p-1 rounded hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)]"
+                >
                   <AlignStartHorizontal className="w-3.5 h-3.5" />
                 </button>
-                <button type="button" onClick={() => onAction('obj:align-middle')} title="Align Middle" className="p-1 rounded hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const keyId = quickAlignTarget === 'keyObject' ? (quickKeyId || selectedObjects[0]?.id) : null;
+                    if (onAlignKeyObject) onAlignKeyObject('middle', quickAlignTarget === 'artboard', keyId);
+                    else onAction('obj:align-middle');
+                  }}
+                  title="Align Middle"
+                  className="p-1 rounded hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)]"
+                >
                   <AlignCenterHorizontal className="w-3.5 h-3.5" />
                 </button>
-                <button type="button" onClick={() => onAction('obj:align-bottom')} title="Align Bottom" className="p-1 rounded hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const keyId = quickAlignTarget === 'keyObject' ? (quickKeyId || selectedObjects[0]?.id) : null;
+                    if (onAlignKeyObject) onAlignKeyObject('bottom', quickAlignTarget === 'artboard', keyId);
+                    else onAction('obj:align-bottom');
+                  }}
+                  title="Align Bottom"
+                  className="p-1 rounded hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)]"
+                >
                   <AlignEndHorizontal className="w-3.5 h-3.5" />
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setAlignMenuOpen((v) => !v)}
+                  title="Key-Object Align & Distribute Spacing"
+                  className={`px-1.5 py-0.5 ml-0.5 rounded text-[10px] font-medium whitespace-nowrap shrink-0 border transition-colors ${
+                    alignMenuOpen || quickAlignTarget === 'keyObject'
+                      ? 'border-sky-500/70 bg-sky-500/20 text-sky-300'
+                      : 'border-[var(--vm-border)] bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)]'
+                  }`}
+                >
+                  {quickAlignTarget === 'keyObject' ? 'Key' : quickAlignTarget === 'artboard' ? 'Board' : 'Spacing'}
+                </button>
+
+                {alignMenuOpen && (
+                  <div
+                    className="absolute right-0 top-full mt-1.5 z-50 w-60 rounded-lg bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] shadow-xl p-2.5 space-y-2.5 text-xs"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-semibold">Align &amp; Spacing</span>
+                      <button type="button" onClick={() => setAlignMenuOpen(false)} className="text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)]">
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1">
+                      {(['selection', 'keyObject', 'artboard'] as const).map((t) => (
+                        <button
+                          key={t}
+                          type="button"
+                          onClick={() => setQuickAlignTarget(t)}
+                          className={`py-1 rounded text-[10px] font-medium border whitespace-nowrap ${
+                            quickAlignTarget === t
+                              ? 'bg-sky-600 text-white border-sky-500'
+                              : 'bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)] border-[var(--vm-border)]'
+                          }`}
+                        >
+                          {t === 'keyObject' ? 'Key Obj' : t === 'artboard' ? 'Artboard' : 'Selection'}
+                        </button>
+                      ))}
+                    </div>
+                    {quickAlignTarget === 'keyObject' && selectedObjects.length >= 2 && (
+                      <select
+                        value={selectedObjects.some((o) => o.id === quickKeyId) ? quickKeyId : selectedObjects[0].id}
+                        onChange={(e) => setQuickKeyId(e.target.value)}
+                        className="w-full px-2 py-1 rounded bg-[var(--vm-bg-app)] border border-sky-500/60 text-[11px]"
+                      >
+                        {selectedObjects.map((o) => (
+                          <option key={o.id} value={o.id}>
+                            Key: {o.name || o.type}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    <div className="flex items-center justify-between gap-2 pt-1 border-t border-[var(--vm-border-subtle)]">
+                      <span className="text-[10px] text-[var(--vm-text-muted)]">Spacing</span>
+                      <div className="flex items-center gap-1">
+                        <input
+                          type="number"
+                          min={0}
+                          max={500}
+                          value={quickSpacingPx}
+                          onChange={(e) => setQuickSpacingPx(Math.max(0, Number(e.target.value) || 0))}
+                          className="w-14 px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-[11px]"
+                        />
+                        <span className="text-[10px] text-[var(--vm-text-muted)]">px</span>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const keyId = quickAlignTarget === 'keyObject' ? (quickKeyId || selectedObjects[0]?.id) : null;
+                          if (onDistributeSpacing) onDistributeSpacing('horizontal', quickSpacingPx, keyId);
+                          else onAction('obj:distribute-h');
+                        }}
+                        className="py-1 rounded bg-sky-600/20 hover:bg-sky-600/35 border border-sky-500/50 text-sky-300 text-[10px] whitespace-nowrap"
+                      >
+                        Space H
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const keyId = quickAlignTarget === 'keyObject' ? (quickKeyId || selectedObjects[0]?.id) : null;
+                          if (onDistributeSpacing) onDistributeSpacing('vertical', quickSpacingPx, keyId);
+                          else onAction('obj:distribute-v');
+                        }}
+                        className="py-1 rounded bg-sky-600/20 hover:bg-sky-600/35 border border-sky-500/50 text-sky-300 text-[10px] whitespace-nowrap"
+                      >
+                        Space V
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onAction('obj:distribute-h')}
+                        className="py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] text-[10px] whitespace-nowrap"
+                      >
+                        Distribute H
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onAction('obj:distribute-v')}
+                        className="py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] text-[10px] whitespace-nowrap"
+                      >
+                        Distribute V
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
@@ -2049,6 +2222,14 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
                     <button type="button" disabled={!hasSelection} onClick={() => onAction('obj:flip-v')} className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-sky-400 text-[10px] disabled:opacity-40 whitespace-nowrap">Flip Vertical</button>
                   </>
                 )}
+                <button
+                  type="button"
+                  onClick={() => onAction(`tool:dialog:transform:${activeTool}`)}
+                  title="Open exact numeric transform dialog (Move / Rotate / Scale / Reflect / Shear)"
+                  className="px-1.5 py-0.5 rounded bg-sky-600/20 border border-sky-500/50 hover:bg-sky-600/35 text-sky-300 text-[10px] font-medium whitespace-nowrap"
+                >
+                  Numeric…
+                </button>
               </div>
             )}
 
@@ -2108,9 +2289,177 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
             )}
 
             {activeTool === 'shape-builder' && (
-              <div className="flex items-center gap-1.5 border-l border-[var(--vm-border)] pl-2 text-[10px] text-[var(--vm-text-secondary)]">
-                <span className="text-sky-300 font-medium whitespace-nowrap">Shape Builder:</span>
-                <span className="whitespace-nowrap">Click overlap to Merge · Alt+Click to Subtract</span>
+              <div className="flex items-center gap-1.5 border-l border-[var(--vm-border)] pl-2 text-[10px]">
+                <span className="text-sky-400 font-medium whitespace-nowrap">Shape Builder:</span>
+                {(
+                  [
+                    ['merge', 'Merge'],
+                    ['subtract', 'Erase'],
+                    ['extract', 'Extract'],
+                  ] as const
+                ).map(([m, label]) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setToolOptions((p) => ({ ...p, shapeBuilderMode: m }))}
+                    className={`px-1.5 py-0.5 rounded border whitespace-nowrap transition-colors ${
+                      toolOptions.shapeBuilderMode === m
+                        ? m === 'subtract'
+                          ? 'bg-rose-500/20 border-rose-400 text-rose-300 font-medium'
+                          : m === 'extract'
+                            ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300 font-medium'
+                            : 'bg-sky-500/20 border-sky-400 text-sky-300 font-medium'
+                        : 'bg-[var(--vm-bg-app)] border-[var(--vm-border)] text-[var(--vm-text-secondary)]'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+                <label className="flex items-center gap-1 text-[var(--vm-text-secondary)] cursor-pointer whitespace-nowrap">
+                  <input
+                    type="checkbox"
+                    checked={toolOptions.shapeBuilderUseFill}
+                    onChange={(e) => setToolOptions((p) => ({ ...p, shapeBuilderUseFill: e.target.checked }))}
+                  />
+                  <span>Apply Fill</span>
+                </label>
+                <button
+                  type="button"
+                  disabled={!multiSelection}
+                  onClick={() => onAction('pathfinder:divide')}
+                  className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-sky-400 disabled:opacity-40 whitespace-nowrap"
+                  title="Split all overlapping regions into independent shapes"
+                >
+                  Divide All
+                </button>
+                <button
+                  type="button"
+                  disabled={!multiSelection}
+                  onClick={() => onAction('pathfinder:unite')}
+                  className="px-1.5 py-0.5 rounded bg-sky-600/20 border border-sky-500/50 hover:bg-sky-600/35 text-sky-300 disabled:opacity-40 whitespace-nowrap"
+                >
+                  Unite All
+                </button>
+                <span className="hidden 2xl:inline text-[var(--vm-text-muted)] whitespace-nowrap">
+                  Drag across slices · Alt = Erase
+                </span>
+              </div>
+            )}
+
+            {/* Selected Object Contextual Controls: Line / Rect / Polygon / Star */}
+            {hasSelection && selectedObjects.length === 1 && firstSel?.type === 'line' && (() => {
+              const lm = getLineMetrics(firstSel);
+              return (
+                <div className="flex items-center gap-1.5 border-l border-[var(--vm-border)] pl-2">
+                  <span className="text-[10px] text-sky-400 font-medium whitespace-nowrap">Line:</span>
+                  <label className="flex items-center gap-0.5 text-[10px] text-[var(--vm-text-muted)]">
+                    <span>Len</span>
+                    <input
+                      type="number"
+                      min={1}
+                      value={lm.length}
+                      onChange={(e) => onAction(`prop:lineLen:${Math.max(1, Number(e.target.value) || 1)}`)}
+                      className="w-12 px-1 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-center text-[11px] text-[var(--vm-text-primary)]"
+                    />
+                  </label>
+                  <label className="flex items-center gap-0.5 text-[10px] text-[var(--vm-text-muted)]">
+                    <span>∠</span>
+                    <input
+                      type="number"
+                      value={lm.angleDeg}
+                      onChange={(e) => onAction(`prop:lineAngle:${Number(e.target.value) || 0}`)}
+                      className="w-11 px-1 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-center text-[11px] text-[var(--vm-text-primary)]"
+                    />
+                  </label>
+                  <select
+                    aria-label="Start Arrow"
+                    value={firstSel.stroke.startArrow ?? 'none'}
+                    onChange={(e) => onAction(`prop:startArrow:${e.target.value}`)}
+                    className="px-1 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-[10px]"
+                    title="Start Arrowhead"
+                  >
+                    <option value="none">Start: None</option>
+                    <option value="arrow">Start: Arrow</option>
+                    <option value="circle">Start: Dot</option>
+                    <option value="diamond">Start: Diamond</option>
+                  </select>
+                  <select
+                    aria-label="End Arrow"
+                    value={firstSel.stroke.endArrow ?? 'none'}
+                    onChange={(e) => onAction(`prop:endArrow:${e.target.value}`)}
+                    className="px-1 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-[10px]"
+                    title="End Arrowhead"
+                  >
+                    <option value="none">End: None</option>
+                    <option value="arrow">End: Arrow</option>
+                    <option value="circle">End: Dot</option>
+                    <option value="diamond">End: Diamond</option>
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => onAction('prop:lineSwap')}
+                    className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-sky-400 text-[10px] whitespace-nowrap"
+                    title="Swap Line Start & End"
+                  >
+                    Swap
+                  </button>
+                </div>
+              );
+            })()}
+
+            {hasSelection && selectedObjects.length === 1 && firstSel?.type === 'rect' && (
+              <label className="flex items-center gap-1 border-l border-[var(--vm-border)] pl-2 text-[10px] text-[var(--vm-text-muted)]">
+                <span className="text-sky-400 font-medium whitespace-nowrap">Radius:</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={250}
+                  value={Math.round(firstSel.rx ?? 0)}
+                  onChange={(e) => onAction(`prop:rectRadius:${Math.max(0, Number(e.target.value) || 0)}`)}
+                  className="w-11 px-1 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-center text-[11px] text-[var(--vm-text-primary)]"
+                />
+              </label>
+            )}
+
+            {hasSelection && selectedObjects.length === 1 && firstSel?.type === 'polygon' && (
+              <label className="flex items-center gap-1 border-l border-[var(--vm-border)] pl-2 text-[10px] text-[var(--vm-text-muted)]">
+                <span className="text-sky-400 font-medium whitespace-nowrap">Sides:</span>
+                <input
+                  type="number"
+                  min={3}
+                  max={24}
+                  value={firstSel.sides ?? 6}
+                  onChange={(e) => onAction(`prop:polySides:${Math.max(3, Math.min(24, Number(e.target.value) || 6))}`)}
+                  className="w-11 px-1 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-center text-[11px] text-[var(--vm-text-primary)]"
+                />
+              </label>
+            )}
+
+            {hasSelection && selectedObjects.length === 1 && firstSel?.type === 'star' && (
+              <div className="flex items-center gap-1.5 border-l border-[var(--vm-border)] pl-2 text-[10px] text-[var(--vm-text-muted)]">
+                <span className="text-sky-400 font-medium whitespace-nowrap">Star:</span>
+                <label className="flex items-center gap-0.5">
+                  <span>Pts</span>
+                  <input
+                    type="number"
+                    min={3}
+                    max={24}
+                    value={firstSel.spikes ?? 5}
+                    onChange={(e) => onAction(`prop:starSpikes:${Math.max(3, Math.min(24, Number(e.target.value) || 5))}`)}
+                    className="w-10 px-1 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-center text-[11px] text-[var(--vm-text-primary)]"
+                  />
+                </label>
+                <label className="flex items-center gap-0.5">
+                  <span>In%</span>
+                  <input
+                    type="number"
+                    min={15}
+                    max={90}
+                    value={Math.round((firstSel.innerRadiusRatio ?? 0.45) * 100)}
+                    onChange={(e) => onAction(`prop:starInner:${Math.max(15, Math.min(90, Number(e.target.value) || 45))}`)}
+                    className="w-11 px-1 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-center text-[11px] text-[var(--vm-text-primary)]"
+                  />
+                </label>
               </div>
             )}
 
@@ -2125,6 +2474,13 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
               <div className="flex items-center gap-1.5 border-l border-[var(--vm-border)] pl-2 text-[10px] text-[var(--vm-text-secondary)]">
                 <span className="text-sky-300 font-medium whitespace-nowrap">{activeTool === 'pen' ? 'Pen:' : 'Curvature:'}</span>
                 <span className="whitespace-nowrap">Click or drag points · Double-click or Enter to finish</span>
+              </div>
+            )}
+
+            {(activeTool === 'text' || activeTool === 'vertical-text' || activeTool === 'area-type') && (
+              <div className="flex items-center gap-1.5 border-l border-[var(--vm-border)] pl-2 text-[10px] text-[var(--vm-text-secondary)]">
+                <span className="text-sky-300 font-medium whitespace-nowrap">Type:</span>
+                <span className="whitespace-nowrap">Click to type · Drag for Area box · Click right circle for Point/Area</span>
               </div>
             )}
 
@@ -2172,6 +2528,30 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
                 </button>
                 <button
                   type="button"
+                  onClick={() => onAction('prop:italic')}
+                  title="Italic"
+                  className={`p-1 rounded ${firstSel.fontStyle === 'italic' ? 'bg-sky-500/20 text-sky-400' : 'hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)]'}`}
+                >
+                  <Italic className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onAction('prop:underline')}
+                  title="Underline"
+                  className={`p-1 rounded ${firstSel.textDecoration === 'underline' ? 'bg-sky-500/20 text-sky-400' : 'hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)]'}`}
+                >
+                  <Underline className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onAction('prop:textCase')}
+                  title="Cycle Case (lower / Title / UPPER)"
+                  className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-sky-400 text-[10px] font-medium whitespace-nowrap"
+                >
+                  Aa
+                </button>
+                <button
+                  type="button"
                   onClick={() => onAction('type:align-left')}
                   title="Align Text Left"
                   className={`p-1 rounded ${(firstSel.textAlign ?? 'left') === 'left' ? 'bg-sky-500/20 text-sky-400' : 'hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)]'}`}
@@ -2196,6 +2576,14 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
                 </button>
                 <button
                   type="button"
+                  onClick={() => onAction('prop:toggleTextMode')}
+                  title="Switch between Point Type and Area Type"
+                  className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-sky-400 text-[10px] whitespace-nowrap"
+                >
+                  {firstSel.textBoxMode === 'area' ? 'Area' : 'Point'}
+                </button>
+                <button
+                  type="button"
                   onClick={() => onAction('obj:expand')}
                   title="Convert Text to Editable Outlines"
                   className="px-1.5 py-0.5 rounded-xs bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-sky-400 text-[10px] whitespace-nowrap"
@@ -2203,6 +2591,23 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
                   Outlines
                 </button>
               </div>
+            )}
+
+            {SHAPE_DIALOG_LABELS[activeTool] && (
+              <button
+                type="button"
+                onClick={() => onAction(`tool:dialog:shape:${activeTool}`)}
+                title={`Create ${SHAPE_DIALOG_LABELS[activeTool]} with exact numeric dimensions`}
+                className="px-1.5 py-0.5 rounded bg-sky-600/20 border border-sky-500/50 hover:bg-sky-600/35 text-sky-300 text-[10px] font-medium whitespace-nowrap shrink-0 border-l"
+              >
+                Exact Size…
+              </button>
+            )}
+
+            {getToolModifierHint(activeTool) && (
+              <span className="hidden xl:inline-flex items-center border-l border-[var(--vm-border)] pl-2 text-[10px] text-[var(--vm-text-muted)] whitespace-nowrap">
+                {getToolModifierHint(activeTool)}
+              </span>
             )}
           </div>
 

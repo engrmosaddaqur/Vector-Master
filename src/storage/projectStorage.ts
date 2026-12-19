@@ -1,4 +1,9 @@
 import { CustomFontAsset, DocumentCheckpoint, EditorPreferences, ProjectSummary, VectorDocument } from '../engine/types';
+import {
+  loadTemplateMetaSnapshot,
+  restoreTemplateMetaSnapshot,
+  TemplateMetaSnapshot,
+} from '../engine/templateMetaStore';
 import { renderDocumentThumbnailSvg } from '../export/exportEngine';
 
 const DB_NAME = 'vector_master_db';
@@ -461,6 +466,7 @@ export interface StudioBackupPayload {
   preferences?: EditorPreferences;
   brandKit?: Record<string, unknown>;
   customFonts?: CustomFontAsset[];
+  templateMeta?: TemplateMetaSnapshot;
 }
 
 export async function exportStudioBackupJson(): Promise<{ json: string; projectCount: number }> {
@@ -488,13 +494,19 @@ export async function exportStudioBackupJson(): Promise<{ json: string; projectC
     preferences: loadPreferences(),
     brandKit,
     customFonts: listCustomFonts(),
+    templateMeta: loadTemplateMetaSnapshot(),
   };
   return { json: JSON.stringify(payload, null, 2), projectCount: projects.length };
 }
 
 export async function importStudioBackupJson(
   jsonText: string
-): Promise<{ projectsRestored: number; brandKitRestored: boolean; fontsRestored: number }> {
+): Promise<{
+  projectsRestored: number;
+  brandKitRestored: boolean;
+  fontsRestored: number;
+  templateMetaRestored: boolean;
+}> {
   const parsed = JSON.parse(jsonText) as Partial<StudioBackupPayload>;
   if (!parsed || parsed.format !== 'vector-master-backup' || !Array.isArray(parsed.projects)) {
     throw new Error('Invalid backup file. Expected a VECTOR MASTER JSON backup.');
@@ -532,6 +544,12 @@ export async function importStudioBackupJson(
     }
   }
 
-  return { projectsRestored, brandKitRestored, fontsRestored };
+  let templateMetaRestored = false;
+  if (parsed.templateMeta && typeof parsed.templateMeta === 'object') {
+    restoreTemplateMetaSnapshot(parsed.templateMeta);
+    templateMetaRestored = true;
+  }
+
+  return { projectsRestored, brandKitRestored, fontsRestored, templateMetaRestored };
 }
 

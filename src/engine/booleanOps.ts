@@ -91,13 +91,12 @@ interface GHVertex {
 
 function buildGHList(poly: Point2D[], isClip = false): GHVertex | null {
   if (poly.length < 3) return null;
-  const nodes: GHVertex[] = poly.map((p, idx) => ({
-    x: isClip
-      ? p.x - (idx + 1.37) * 2.41e-6
-      : p.x + (idx + 1.13) * 1.17e-6,
-    y: isClip
-      ? p.y + (idx % 2 === 0 ? -2.93 : 2.11) * 1e-6
-      : p.y + (idx % 2 === 0 ? 1.53 : -1.89) * 1e-6,
+  // Uniform micro-offset separates collinear edges without tilting them into phantom crossings
+  const ox = isClip ? 2.71e-5 : 0;
+  const oy = isClip ? 3.13e-5 : 0;
+  const nodes: GHVertex[] = poly.map((p) => ({
+    x: p.x + ox,
+    y: p.y + oy,
     next: null,
     prev: null,
     intersect: false,
@@ -264,8 +263,13 @@ export function clipTwoPolygons(
     return { outers: mode === 'union' || mode === 'diff' || mode === 'xor' ? [subjPoly] : [], holes: [] };
   }
 
-  const subjHead = buildGHList(subjPoly, false);
-  const clipHead = buildGHList(clipPoly, true);
+  const ox = 2.71e-5;
+  const oy = 3.13e-5;
+  const subjPts = subjPoly;
+  const clipPts = clipPoly.map((p) => ({ x: p.x + ox, y: p.y + oy }));
+
+  const subjHead = buildGHList(subjPts, false);
+  const clipHead = buildGHList(clipPts, false);
   if (!subjHead || !clipHead) return { outers: [], holes: [] };
 
   const subjBase = getBaseVertices(subjHead);
@@ -310,8 +314,8 @@ export function clipTwoPolygons(
   }
 
   if (!hasIntersections) {
-    const sInC = pointInPolygon(subjPoly[0], clipPoly);
-    const cInS = pointInPolygon(clipPoly[0], subjPoly);
+    const sInC = pointInPolygon(subjPts[0], clipPts);
+    const cInS = pointInPolygon(clipPts[0], subjPts);
     if (mode === 'union') {
       if (sInC) return { outers: [clipPoly], holes: [] };
       if (cInS) return { outers: [subjPoly], holes: [] };
@@ -349,14 +353,14 @@ export function clipTwoPolygons(
   };
 
   if (mode === 'union') {
-    markFlags(subjHead, clipPoly, true);
-    markFlags(clipHead, subjPoly, true);
+    markFlags(subjHead, clipPts, true);
+    markFlags(clipHead, subjPts, true);
   } else if (mode === 'intersect') {
-    markFlags(subjHead, clipPoly, false);
-    markFlags(clipHead, subjPoly, false);
+    markFlags(subjHead, clipPts, false);
+    markFlags(clipHead, subjPts, false);
   } else if (mode === 'diff') {
-    markFlags(subjHead, clipPoly, true);
-    markFlags(clipHead, subjPoly, false);
+    markFlags(subjHead, clipPts, true);
+    markFlags(clipHead, subjPts, false);
   } else {
     const left = clipTwoPolygons(subjPoly, clipPoly, 'diff');
     const right = clipTwoPolygons(clipPoly, subjPoly, 'diff');

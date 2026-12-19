@@ -1,6 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
+  BookmarkPlus,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Download,
   FileSpreadsheet,
   Grid,
@@ -8,6 +12,7 @@ import {
   ImagePlus,
   Palette,
   Printer,
+  QrCode,
   Type,
   Upload,
   Wand2,
@@ -16,6 +21,7 @@ import {
 import {
   computeImpositionLayout,
   extractCsvSampleFromFields,
+  generateBatchImposedSheetDoc,
   generateBatchMultiArtboardDoc,
   generateImpositionSheetDoc,
   IMPOSITION_SHEETS,
@@ -23,6 +29,7 @@ import {
   parseCsvText,
   suggestCsvColumnMap,
 } from '../engine/batchImpositionEngine';
+import { generateVectorQrObjects } from '../engine/qrEngine';
 import {
   applyBrandKitToDoc,
   applyFieldUpdatesToDoc,
@@ -36,7 +43,9 @@ import {
   PhotoMaskShape,
   saveBrandKit,
 } from '../engine/templateFillEngine';
+import { saveUserTemplateFromDoc } from '../engine/templateMetaStore';
 import { VectorDocument } from '../engine/types';
+import { renderDocumentThumbnailSvg } from '../export/exportEngine';
 import {
   exportStudioBackupJson,
   importStudioBackupJson,
@@ -62,6 +71,27 @@ const BUNDLED_OFFLINE_FONTS = [
   { file: 'DejaVuSerif.ttf', aliases: 'Playfair Display, Merriweather, Lora' },
   { file: 'JetBrainsMono-Regular.ttf', aliases: 'JetBrains Mono (Numbers, IDs, Codes)' },
 ];
+
+function svgMarkupToDataUrl(svg: string): string {
+  if (!svg) return '';
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
+function buildBrandVCard(kit: BrandKit): string {
+  const lines = [
+    'BEGIN:VCARD',
+    'VERSION:3.0',
+    `FN:${(kit.personName || kit.companyName || 'Contact').trim()}`,
+  ];
+  if (kit.companyName?.trim()) lines.push(`ORG:${kit.companyName.trim()}`);
+  if (kit.roleTitle?.trim()) lines.push(`TITLE:${kit.roleTitle.trim()}`);
+  if (kit.phone?.trim()) lines.push(`TEL:${kit.phone.trim()}`);
+  if (kit.email?.trim()) lines.push(`EMAIL:${kit.email.trim()}`);
+  if (kit.website?.trim()) lines.push(`URL:${kit.website.trim()}`);
+  if (kit.address?.trim()) lines.push(`ADR:;;${kit.address.trim()};;;;`);
+  lines.push('END:VCARD');
+  return lines.join('\n');
+}
 
 export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
   isOpen,
@@ -94,6 +124,7 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
   const [csvText, setCsvText] = useState('');
   const [fieldToColMap, setFieldToColMap] = useState<Record<string, string>>({});
   const [maxMergeRows, setMaxMergeRows] = useState(50);
+  const [mergePreviewRowIdx, setMergePreviewRowIdx] = useState(0);
 
   // Print Sheet Imposition state
   const [impConfig, setImpConfig] = useState<ImpositionConfig>({
@@ -121,6 +152,66 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
     const ab = doc.artboards[0];
     return computeImpositionLayout(ab?.width ?? 336, ab?.height ?? 192, impConfig);
   }, [doc.artboards, impConfig]);
+
+  const liveFillPreviewUrl = useMemo(() => {
+    if (!isOpen || tab !== 'fill') return '';
+    try {
+      const previewDoc = applyFieldUpdatesToDoc(doc, draftFields);
+      return svgMarkupToDataUrl(renderDocumentThumbnailSvg(previewDoc));
+    } catch {
+      return '';
+    }
+  }, [isOpen, tab, doc, draftFields]);
+
+  const safeMergePreviewIdx =
+    parsedCsv.rows.length > 0 ? Math.max(0, Math.min(mergePreviewRowIdx, parsedCsv.rows.length - 1)) : 0;
+
+  const liveMergePreviewUrl = useMemo(() => {
+    if (!isOpen || tab !== 'merge' || parsedCsv.rows.length === 0) return '';
+    try {
+      const row = parsedCsv.rows[safeMergePreviewIdx];
+      const updates: Record<string, string> = {};
+      for (const [objId, col] of Object.entries(fieldToColMap)) {
+        if (col && col in row) updates[objId] = row[col];
+      }
+      const previewDoc = applyFieldUpdatesToDoc(doc, updates);
+      return svgMarkupToDataUrl(renderDocumentThumbnailSvg(previewDoc));
+    } catch {
+      return '';
+    }
+  }, [isOpen, tab, doc, parsedCsv.rows, safeMergePreviewIdx, fieldToColMap]);
+
+  const prepressChecks = useMemo(() => {
+    const warnings: string[] = [];
+    const ab = doc.artboards[0];
+    const bleed = doc.bleed ?? 0;
+    if (bleed <= 0) {
+      warnings.push('No bleed set (0 px). Commercial print shops usually expect 9–36 px bleed.');
+    }
+    if (ab) {
+      const nearEdgeCount = Object.values(doc.objects).filter((o) => {
+        if (o.type !== 'text' || !(o.text ?? '').trim()) return false;
+        const left = o.x - ab.x;
+        const top = o.y - ab.y;
+        const right = ab.x + ab.width - (o.x + o.width);
+        const bottom = ab.y + ab.height - (o.y + o.height);
+        return left >= -2 && right >= -2 && top >= -2 && bottom >= -2 && Math.min(left, right, top, bottom) < 10;
+      }).length;
+      if (nearEdgeCount > 0) {
+        warnings.push(`${nearEdgeCount} text element${nearEdgeCount === 1 ? ' is' : 's are'} within 10 px of the trim edge.`);
+      }
+    }
+    const lowResImages = Object.values(doc.objects).filter(
+      (o) => o.type === 'image' && Math.max(o.width, o.height) > 0 && Math.max(o.width, o.height) < 120
+    ).length;
+    if (lowResImages > 0) {
+      warnings.push(`${lowResImages} small raster image${lowResImages === 1 ? '' : 's'} detected (<120 px). Verify print sharpness.`);
+    }
+    if (doc.colorMode !== 'CMYK') {
+      warnings.push('Document color mode is RGB. Switch to CMYK before offset press export if required.');
+    }
+    return warnings;
+  }, [doc]);
 
   useEffect(() => {
     if (isOpen) {
@@ -266,6 +357,75 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
     onClose();
   };
 
+  const handleGenerateMergeAndImpose = () => {
+    if (parsedCsv.rows.length === 0) {
+      flash('Add at least one CSV data row before generating.', true);
+      return;
+    }
+    const mappedCount = Object.values(fieldToColMap).filter(Boolean).length;
+    if (mappedCount === 0) {
+      flash('Map at least one template field to a CSV column.', true);
+      return;
+    }
+    const mergedDoc = generateBatchMultiArtboardDoc(doc, parsedCsv.rows, fieldToColMap, {
+      maxRows: maxMergeRows,
+      nameColumn: parsedCsv.headers[0],
+    });
+    const imposed = generateBatchImposedSheetDoc(mergedDoc, impConfig);
+    onOpenDocumentInTab(
+      imposed.doc,
+      `Merged ${imposed.totalItems} items · ${imposed.sheets} sheet${imposed.sheets === 1 ? '' : 's'}`
+    );
+    onClose();
+  };
+
+  const handleSaveAsMyTemplate = () => {
+    saveUserTemplateFromDoc(doc, {
+      name: doc.name,
+      category: 'My Templates',
+      description: `Saved custom template (${doc.artboards[0]?.width ?? 0}×${doc.artboards[0]?.height ?? 0} px)`,
+    });
+    flash(`Saved "${doc.name}" to My Templates.`);
+  };
+
+  const handleInsertBrandVCardQr = () => {
+    try {
+      const saved = saveBrandKit(brandKit);
+      setBrandKit(saved);
+      const ab = doc.artboards.find((a) => a.id === doc.activeArtboardId) ?? doc.artboards[0];
+      const layerId = doc.activeLayerId || doc.layers[0]?.id;
+      if (!ab || !layerId) {
+        flash('No active artboard found to place QR code.', true);
+        return;
+      }
+      const size = Math.max(64, Math.min(220, Math.round(Math.min(ab.width, ab.height) * 0.28)));
+      const res = generateVectorQrObjects({
+        text: buildBrandVCard(saved),
+        x: Math.round(ab.x + ab.width - size - 24),
+        y: Math.round(ab.y + ab.height - size - 24),
+        size,
+        layerId,
+        name: 'Brand vCard QR',
+        fgColor: saved.primaryColor || '#0F172A',
+        bgColor: '#FFFFFF',
+        errorCorrectionLevel: 'M',
+      });
+      const nextObjects = { ...doc.objects };
+      const addedIds: string[] = [];
+      for (const obj of res.objects) {
+        nextObjects[obj.id] = obj;
+        addedIds.push(obj.id);
+      }
+      const nextLayers = doc.layers.map((l) =>
+        l.id === layerId ? { ...l, objectIds: [...l.objectIds, ...addedIds] } : l
+      );
+      onUpdateDoc({ ...doc, objects: nextObjects, layers: nextLayers }, 'Insert Brand vCard QR');
+      flash('Inserted vCard QR code onto active artboard.');
+    } catch (err) {
+      flash(err instanceof Error ? err.message : 'Unable to generate vCard QR code.', true);
+    }
+  };
+
   const handleGenerateImposition = () => {
     const res = generateImpositionSheetDoc(doc, impConfig);
     onOpenDocumentInTab(res.doc, `Print Sheet (${res.layout.perSheet}-up)`);
@@ -336,14 +496,24 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
               · {doc.name} · {textFields.length} text fields · {photoSlots.length} media slots
             </span>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close Template Studio"
-            className="p-1.5 rounded-md hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)]"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleSaveAsMyTemplate}
+              className="px-2.5 py-1 rounded-md border border-[var(--vm-border)] bg-[var(--vm-bg-elevated)] hover:border-sky-500/70 text-[11px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+            >
+              <BookmarkPlus className="w-3.5 h-3.5 text-sky-400" />
+              <span className="hidden sm:inline">Save as My Template</span>
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close Template Studio"
+              className="p-1.5 rounded-md hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)]"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         {/* Tab Bar */}
@@ -453,8 +623,21 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
                 )}
               </div>
 
-              {/* Right col: Photo & Logo Slot Replacement */}
+              {/* Right col: Live Mini-Preview + Photo & Logo Slot Replacement */}
               <div className="space-y-3">
+                {liveFillPreviewUrl && (
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-semibold text-[var(--vm-text-secondary)]">Live Preview</div>
+                    <div className="aspect-[16/10] rounded-lg border border-[var(--vm-border)] bg-white p-2 flex items-center justify-center overflow-hidden">
+                      <img
+                        src={liveFillPreviewUrl}
+                        alt="Live template preview"
+                        referrerPolicy="no-referrer"
+                        className="max-w-full max-h-full object-contain"
+                      />
+                    </div>
+                  </div>
+                )}
                 <div className="flex items-center justify-between gap-2">
                   <h3 className="text-xs font-semibold">Photos &amp; Logo Slots</h3>
                   <button
@@ -634,13 +817,21 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
                     Save your details once and auto-fill any Visiting Card, ID Card, Invoice, Brochure, or Banner.
                   </p>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     onClick={handleSaveBrandKit}
                     className="px-3 py-1.5 rounded-md border border-[var(--vm-border)] bg-[var(--vm-bg-elevated)] hover:border-sky-500/60 text-xs font-medium whitespace-nowrap shrink-0"
                   >
                     Save Kit
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleInsertBrandVCardQr}
+                    className="px-3 py-1.5 rounded-md border border-[var(--vm-border)] bg-[var(--vm-bg-elevated)] hover:border-sky-500/60 text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                  >
+                    <QrCode className="w-3.5 h-3.5 text-sky-400" />
+                    <span>Insert vCard QR</span>
                   </button>
                   <button
                     type="button"
@@ -817,6 +1008,14 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
                   />
                   <button
                     type="button"
+                    onClick={handleGenerateMergeAndImpose}
+                    className="px-3 py-1.5 rounded-md border border-[var(--vm-border)] bg-[var(--vm-bg-elevated)] hover:border-sky-500/70 text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                  >
+                    <Grid className="w-3.5 h-3.5 text-sky-400" />
+                    <span>Merge &amp; Tile {impLayout.perSheet}-Up</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={handleGenerateMailMerge}
                     className="px-3.5 py-1.5 rounded-md bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold whitespace-nowrap shrink-0"
                   >
@@ -878,6 +1077,47 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
                   </div>
                 </div>
               </div>
+
+              {liveMergePreviewUrl && (
+                <div className="p-3 rounded-lg border border-[var(--vm-border)] bg-[var(--vm-bg-panel)] space-y-2.5">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold">Live Record Preview</span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setMergePreviewRowIdx((i) => Math.max(0, i - 1))}
+                        disabled={safeMergePreviewIdx <= 0}
+                        aria-label="Previous CSV record"
+                        className="p-1 rounded border border-[var(--vm-border)] bg-[var(--vm-bg-elevated)] disabled:opacity-35"
+                      >
+                        <ChevronLeft className="w-3.5 h-3.5" />
+                      </button>
+                      <span className="font-mono-tabular text-[11px] text-[var(--vm-text-muted)]">
+                        {safeMergePreviewIdx + 1} / {parsedCsv.rows.length}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setMergePreviewRowIdx((i) => Math.min(parsedCsv.rows.length - 1, i + 1))
+                        }
+                        disabled={safeMergePreviewIdx >= parsedCsv.rows.length - 1}
+                        aria-label="Next CSV record"
+                        className="p-1 rounded border border-[var(--vm-border)] bg-[var(--vm-bg-elevated)] disabled:opacity-35"
+                      >
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="max-h-52 rounded border border-[var(--vm-border-subtle)] bg-white p-2 flex items-center justify-center overflow-hidden">
+                    <img
+                      src={liveMergePreviewUrl}
+                      alt={`Merged preview record ${safeMergePreviewIdx + 1}`}
+                      referrerPolicy="no-referrer"
+                      className="max-h-48 max-w-full object-contain"
+                    />
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -973,6 +1213,32 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
                     </div>
                   </div>
                   <Grid className="w-4 h-4 text-sky-400" />
+                </div>
+
+                {/* Prepress Safety Check */}
+                <div className="p-3 rounded-lg border border-[var(--vm-border)] bg-[var(--vm-bg-panel)] space-y-1.5">
+                  <div className="flex items-center gap-1.5 text-[11px] font-semibold">
+                    {prepressChecks.length === 0 ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-400" />
+                        <span className="text-emerald-300">Prepress Safety Check Passed</span>
+                      </>
+                    ) : (
+                      <>
+                        <AlertTriangle className="w-3.5 h-3.5 text-amber-400" />
+                        <span className="text-amber-300">
+                          Prepress Safety Check ({prepressChecks.length} note{prepressChecks.length === 1 ? '' : 's'})
+                        </span>
+                      </>
+                    )}
+                  </div>
+                  {prepressChecks.length > 0 && (
+                    <ul className="space-y-1 text-[11px] text-[var(--vm-text-secondary)] list-disc pl-4">
+                      {prepressChecks.map((w, i) => (
+                        <li key={i}>{w}</li>
+                      ))}
+                    </ul>
+                  )}
                 </div>
 
                 <button

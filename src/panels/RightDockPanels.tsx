@@ -79,8 +79,8 @@ interface RightDockPanelsProps {
   onCommitDoc: (updater: (draft: VectorDocument) => void, label?: string) => void;
   onUpdateSelected: (patch: Partial<VectorObject> | ((o: VectorObject) => Partial<VectorObject>), label?: string) => void;
   onAddObjects: (items: VectorObject[], selectNew?: boolean, label?: string) => void;
-  onAlign: (mode: AlignMode, toArtboard: boolean) => void;
-  onDistribute: (mode: DistributeMode) => void;
+  onAlign: (mode: AlignMode, toArtboard: boolean, keyObjectId?: string | null) => void;
+  onDistribute: (mode: DistributeMode, spacingPx?: number | null, keyObjectId?: string | null) => void;
   onPathfinder: (op: PathfinderOp) => void;
   onApplyGradient: (g: GradientDef) => void;
   onApplyPalette: (colors: string[]) => void;
@@ -178,6 +178,8 @@ interface RightDockPanelsProps {
   onSelectAdjacentVertex?: (delta: -1 | 1) => void;
   onRoundAnchorCorners?: (objId: string, pointIndices: number[], radius: number) => void;
   onSmoothAnchorPoint?: (objId: string, pointIndices: number[], tension?: number) => void;
+  onUngroup?: () => void;
+  onSelectShapeBuilder?: () => void;
 }
 
 const PANEL_META: Record<PanelId, { label: string; icon: React.ReactNode }> = {

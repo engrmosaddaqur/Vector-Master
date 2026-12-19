@@ -357,15 +357,21 @@ export function getSelectionBounds(objs: VectorObject[]): {
 }
 
 export type AlignMode = 'left' | 'center' | 'right' | 'top' | 'middle' | 'bottom';
+export type AlignTargetMode = 'selection' | 'artboard' | 'keyObject';
 export type DistributeMode = 'horizontal' | 'vertical';
 
 export function computeAlignedPositions(
   objs: VectorObject[],
   mode: AlignMode,
-  targetBounds: { x: number; y: number; width: number; height: number }
+  targetBounds: { x: number; y: number; width: number; height: number },
+  keyObjectId?: string | null
 ): Record<string, { x: number; y: number }> {
   const updates: Record<string, { x: number; y: number }> = {};
   for (const o of objs) {
+    if (keyObjectId && o.id === keyObjectId) {
+      updates[o.id] = { x: o.x, y: o.y };
+      continue;
+    }
     let x = o.x;
     let y = o.y;
     if (mode === 'left') x = targetBounds.x;
@@ -411,3 +417,70 @@ export function computeDistributedPositions(
   }
   return updates;
 }
+
+/**
+ * Distributes objects along horizontal or vertical axis with an exact gap (in px).
+ * When a keyObjectId is provided, that object remains pinned and neighbors pack around it.
+ */
+export function computeDistributedSpacingPositions(
+  objs: VectorObject[],
+  mode: DistributeMode,
+  spacingPx: number,
+  keyObjectId?: string | null
+): Record<string, { x: number; y: number }> {
+  const updates: Record<string, { x: number; y: number }> = {};
+  if (objs.length < 2) return updates;
+  const gap = Number.isFinite(spacingPx) ? spacingPx : 0;
+
+  if (mode === 'horizontal') {
+    const sorted = [...objs].sort((a, b) => a.x - b.x);
+    const keyIdx = keyObjectId ? sorted.findIndex((o) => o.id === keyObjectId) : -1;
+    if (keyIdx >= 0) {
+      updates[sorted[keyIdx].id] = { x: sorted[keyIdx].x, y: sorted[keyIdx].y };
+      // Pack items to the right of key object
+      let cursor = sorted[keyIdx].x + sorted[keyIdx].width + gap;
+      for (let i = keyIdx + 1; i < sorted.length; i++) {
+        updates[sorted[i].id] = { x: cursor, y: sorted[i].y };
+        cursor += sorted[i].width + gap;
+      }
+      // Pack items to the left of key object
+      let leftCursor = sorted[keyIdx].x - gap;
+      for (let i = keyIdx - 1; i >= 0; i--) {
+        const nextX = leftCursor - sorted[i].width;
+        updates[sorted[i].id] = { x: nextX, y: sorted[i].y };
+        leftCursor = nextX - gap;
+      }
+    } else {
+      let cursor = sorted[0].x;
+      for (const o of sorted) {
+        updates[o.id] = { x: cursor, y: o.y };
+        cursor += o.width + gap;
+      }
+    }
+  } else {
+    const sorted = [...objs].sort((a, b) => a.y - b.y);
+    const keyIdx = keyObjectId ? sorted.findIndex((o) => o.id === keyObjectId) : -1;
+    if (keyIdx >= 0) {
+      updates[sorted[keyIdx].id] = { x: sorted[keyIdx].x, y: sorted[keyIdx].y };
+      let cursor = sorted[keyIdx].y + sorted[keyIdx].height + gap;
+      for (let i = keyIdx + 1; i < sorted.length; i++) {
+        updates[sorted[i].id] = { x: sorted[i].x, y: cursor };
+        cursor += sorted[i].height + gap;
+      }
+      let topCursor = sorted[keyIdx].y - gap;
+      for (let i = keyIdx - 1; i >= 0; i--) {
+        const nextY = topCursor - sorted[i].height;
+        updates[sorted[i].id] = { x: sorted[i].x, y: nextY };
+        topCursor = nextY - gap;
+      }
+    } else {
+      let cursor = sorted[0].y;
+      for (const o of sorted) {
+        updates[o.id] = { x: o.x, y: cursor };
+        cursor += o.height + gap;
+      }
+    }
+  }
+  return updates;
+}
+

@@ -690,6 +690,56 @@ export const TOOL_GROUPS: ToolGroup[] = [
   },
 ];
 
+export interface ToolCategorySection {
+  id: string;
+  label: string;
+  row: 1 | 2;
+  groupIds: string[];
+}
+
+/**
+ * Balanced Adobe Illustrator category sections covering all 30 tool groups.
+ * Used for divider grouping in the vertical dock and balanced two-row category bar.
+ */
+export const TOOL_CATEGORY_SECTIONS: ToolCategorySection[] = [
+  {
+    id: 'select',
+    label: 'Select',
+    row: 1,
+    groupIds: ['selection', 'direct-selection', 'magic-wand', 'lasso'],
+  },
+  {
+    id: 'draw',
+    label: 'Draw & Type',
+    row: 1,
+    groupIds: ['pen', 'curvature', 'type', 'line', 'shapes', 'paintbrush', 'pencil', 'eraser'],
+  },
+  {
+    id: 'modify',
+    label: 'Transform',
+    row: 1,
+    groupIds: ['rotate', 'scale', 'width', 'free-transform'],
+  },
+  {
+    id: 'build',
+    label: 'Build & Cut',
+    row: 2,
+    groupIds: ['shape-builder', 'slice-knife'],
+  },
+  {
+    id: 'color',
+    label: 'Color & Data',
+    row: 2,
+    groupIds: ['mesh', 'gradient', 'eyedropper', 'blend', 'symbol', 'graph', 'qr-code'],
+  },
+  {
+    id: 'view',
+    label: 'Layout & View',
+    row: 2,
+    groupIds: ['perspective-grid', 'vector-grid', 'artboard', 'hand', 'zoom'],
+  },
+];
+
 export const ALL_TOOLS: ToolDef[] = TOOL_GROUPS.flatMap((g) => g.tools);
 
 export function getToolById(id: ToolId): ToolDef {

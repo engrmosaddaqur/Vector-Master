@@ -482,6 +482,131 @@ export function generateImpositionSheetDoc(
   };
 }
 
+/**
+ * Tiles distinct artboards from a batch mail-merge document across multi-page
+ * N-up press sheets (e.g., 24 personalized ID cards across 3 A4 sheets with crop marks).
+ */
+export function generateBatchImposedSheetDoc(
+  batchDoc: VectorDocument,
+  config: ImpositionConfig
+): { doc: VectorDocument; layout: ImpositionLayout; sheets: number; totalItems: number } {
+  const firstAb = batchDoc.artboards[0];
+  if (!firstAb) {
+    throw new Error('Batch document must have at least one artboard.');
+  }
+
+  const layout = computeImpositionLayout(firstAb.width, firstAb.height, config);
+  const perSheet = Math.max(1, layout.perSheet);
+  const sheetCount = Math.ceil(batchDoc.artboards.length / perSheet);
+  const sheetGap = 120;
+  const layerId = nextId('layer');
+  const markLayerId = nextId('layer');
+  const artboards: Artboard[] = [];
+  const objects: Record<string, VectorObject> = {};
+  const objIds: string[] = [];
+  const markIds: string[] = [];
+
+  const orderMap = new Map<string, number>();
+  let orderIdx = 0;
+  for (const layer of batchDoc.layers) {
+    for (const oid of layer.objectIds) orderMap.set(oid, orderIdx++);
+  }
+
+  for (let sIdx = 0; sIdx < sheetCount; sIdx++) {
+    const sheetAbId = nextId('ab');
+    const sheetX = sIdx * (layout.sheetWidth + sheetGap);
+    const sheetY = 0;
+
+    artboards.push({
+      id: sheetAbId,
+      name: `Batch Sheet ${sIdx + 1}/${sheetCount} (${layout.perSheet}-up)`,
+      x: sheetX,
+      y: sheetY,
+      width: layout.sheetWidth,
+      height: layout.sheetHeight,
+      background: '#FFFFFF',
+    });
+
+    const pageItems = batchDoc.artboards.slice(sIdx * perSheet, (sIdx + 1) * perSheet);
+    pageItems.forEach((srcAb, idxOnSheet) => {
+      const slot = layout.slots[idxOnSheet];
+      if (!slot) return;
+      const targetX = sheetX + slot.x;
+      const targetY = sheetY + slot.y;
+      const dx = targetX - srcAb.x;
+      const dy = targetY - srcAb.y;
+
+      const srcObjs = Object.values(batchDoc.objects)
+        .filter((o) => {
+          const cx = o.x + o.width / 2;
+          const cy = o.y + o.height / 2;
+          return cx >= srcAb.x && cx <= srcAb.x + srcAb.width && cy >= srcAb.y && cy <= srcAb.y + srcAb.height;
+        })
+        .sort((a, b) => (orderMap.get(a.id) ?? 0) - (orderMap.get(b.id) ?? 0));
+
+      for (const orig of srcObjs) {
+        const id = nextId('bimp');
+        objects[id] = {
+          ...structuredClone(orig),
+          id,
+          layerId,
+          x: orig.x + dx,
+          y: orig.y + dy,
+        };
+        objIds.push(id);
+      }
+
+      if (config.cropMarks) {
+        const marks = buildCropMarksForSlot(markLayerId, targetX, targetY, layout.cardWidth, layout.cardHeight);
+        for (const m of marks) {
+          objects[m.id] = m;
+          markIds.push(m.id);
+        }
+      }
+    });
+  }
+
+  const layers = [
+    {
+      id: layerId,
+      name: `Merged Items (${batchDoc.artboards.length})`,
+      visible: true,
+      locked: false,
+      color: '#0284c7',
+      expanded: true,
+      objectIds: objIds,
+    },
+  ];
+  if (markIds.length > 0) {
+    layers.push({
+      id: markLayerId,
+      name: 'Crop Marks',
+      visible: true,
+      locked: true,
+      color: '#64748b',
+      expanded: false,
+      objectIds: markIds,
+    });
+  }
+
+  return {
+    layout,
+    sheets: sheetCount,
+    totalItems: batchDoc.artboards.length,
+    doc: {
+      ...batchDoc,
+      id: nextId('doc'),
+      name: `${batchDoc.name} — ${layout.perSheet}-up (${sheetCount} sheet${sheetCount === 1 ? '' : 's'})`,
+      artboards,
+      activeArtboardId: artboards[0].id,
+      layers,
+      activeLayerId: layerId,
+      objects,
+      updatedAt: new Date().toISOString(),
+    },
+  };
+}
+
 export function extractCsvSampleFromFields(doc: VectorDocument): string {
   const fields = extractTemplateFields(doc).slice(0, 5);
   if (fields.length === 0) return 'Name,Role,Email,Phone\nAda Lovelace,Lead Engineer,ada@example.com,+1 555-0101\nGrace Hopper,Director,grace@example.com,+1 555-0102';

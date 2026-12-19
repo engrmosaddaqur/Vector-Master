@@ -3016,6 +3016,355 @@ test('CI APK/EXE Hardening, Offline Fonts, Template Fill, Brand Kit, Photo Crop,
   assert.ok(appText.includes('TemplateStudioModal') && appText.includes('Restore Session'));
 });
 
+test('Key-object alignment and distribute spacing compute exact coordinates', async () => {
+  const df = await import('../src/engine/documentFactory');
+  const a = df.createVectorObject('rect', 'l1', { name: 'A', x: 10, y: 20, width: 40, height: 30 });
+  const b = df.createVectorObject('rect', 'l1', { name: 'B', x: 120, y: 80, width: 60, height: 40 });
+  const c = df.createVectorObject('rect', 'l1', { name: 'C', x: 300, y: 150, width: 50, height: 20 });
+
+  // Key-object align pins key object B at its own left edge (x=120)
+  const keyTarget = { x: b.x, y: b.y, width: b.width, height: b.height };
+  const aligned = df.computeAlignedPositions([a, b, c], 'left', keyTarget, b.id);
+  assert.deepEqual(aligned[b.id], { x: b.x, y: b.y }, 'Key object should stay pinned when aligning to key');
+  assert.equal(aligned[a.id]?.x, 120);
+  assert.equal(aligned[c.id]?.x, 120);
+
+  // Horizontal exact distribute spacing (12px gap starting from leftmost x=10)
+  const spacedH = df.computeDistributedSpacingPositions([a, b, c], 'horizontal', 12);
+  assert.equal(spacedH[a.id]?.x, 10);
+  assert.equal(spacedH[b.id]?.x, 10 + 40 + 12);
+  assert.equal(spacedH[c.id]?.x, 10 + 40 + 12 + 60 + 12);
+
+  // Vertical exact distribute spacing anchored to key object B (y=80)
+  const spacedV = df.computeDistributedSpacingPositions([a, b, c], 'vertical', 10, b.id);
+  assert.deepEqual(spacedV[b.id], { x: b.x, y: b.y }, 'Key object stays pinned during vertical spacing');
+  assert.equal(spacedV[c.id]?.y, b.y + b.height + 10);
+  assert.equal(spacedV[a.id]?.y, b.y - 10 - a.height);
+});
+
+test('Bilingual pack, templateMetaStore, and batch N-up imposition sheets work end-to-end', async () => {
+  const fs = await import('fs');
+  const path = await import('path');
+  const root = process.cwd();
+
+  const { DESIGN_TEMPLATES } = await import('../src/presets/templatesData');
+  const { BILINGUAL_PACK } = await import('../src/presets/packs/bilingualPack');
+  assert.equal(BILINGUAL_PACK.length, 4, 'Bilingual pack should include 4 EN/BN templates');
+  assert.ok(DESIGN_TEMPLATES.length >= 134, `Expected >=134 templates, got ${DESIGN_TEMPLATES.length}`);
+
+  for (const tpl of BILINGUAL_PACK) {
+    const built = tpl.build();
+    const texts = Object.values(built.objects).filter((o) => o.type === 'text');
+    assert.ok(
+      texts.some((t) => t.fontFamily === 'Noto Sans Bengali'),
+      `Template ${tpl.id} must include Noto Sans Bengali text`
+    );
+  }
+
+  const meta = await import('../src/engine/templateMetaStore');
+  const subs = meta.deriveTemplateSubCategories(BILINGUAL_PACK[0]);
+  assert.ok(subs.includes('Bilingual (EN/BN)'), 'Expected Bilingual (EN/BN) sub-category');
+  assert.ok(subs.includes('Double-Sided') && subs.includes('Multi-Page'), 'Expected Double-Sided and Multi-Page');
+  const uniqueTags = meta.getAllUniqueCustomTags({ t1: ['Client', 'Print'], t2: ['Print', 'Urgent'] });
+  assert.deepEqual(uniqueTags, ['Client', 'Print', 'Urgent']);
+
+  // Batch multi-artboard -> distinct N-up imposed print sheet
+  const impEng = await import('../src/engine/batchImpositionEngine');
+  const fillEng = await import('../src/engine/templateFillEngine');
+  const vcDoc = BILINGUAL_PACK[0].build();
+  const fields = fillEng.extractTemplateFields(vcDoc);
+  const rows = Array.from({ length: 5 }, (_, i) => ({ Name: `Person ${i + 1}` }));
+  const batchDoc = impEng.generateBatchMultiArtboardDoc(vcDoc, rows, { [fields[0].objectId]: 'Name' });
+  const imposed = impEng.generateBatchImposedSheetDoc(batchDoc, {
+    sheetId: 'a4',
+    orientation: 'portrait',
+    margin: 20,
+    gap: 8,
+    cropMarks: true,
+    duplexMirrorBack: false,
+  });
+  assert.equal(imposed.totalItems, 5);
+  assert.ok(imposed.sheets >= 1 && imposed.doc.layers.some((l) => l.name === 'Crop Marks'));
+
+  // Verify UI wiring & Rules of Hooks across updated components
+  const presetModal = fs.readFileSync(path.resolve(root, 'src/components/PresetTemplateModal.tsx'), 'utf8');
+  assert.ok(presetModal.includes('hover:-translate-y-1') && presetModal.includes('hover:shadow-lg'));
+  assert.ok(presetModal.includes('Sub-category:') && presetModal.includes('Tags:'));
+  assert.ok(presetModal.includes('Favorites') && presetModal.includes('My Templates') && presetModal.includes('Quick Fill'));
+  const pmEarlyReturn = presetModal.indexOf('if (!isOpen) return null;');
+  assert.ok(pmEarlyReturn > -1);
+  assert.ok(!/\b(useState|useEffect|useMemo|useCallback|useRef)\s*\(/.test(presetModal.slice(pmEarlyReturn)));
+
+  const corePanels = fs.readFileSync(path.resolve(root, 'src/panels/CoreDesignPanels.tsx'), 'utf8');
+  assert.ok(corePanels.includes('Key Object') && corePanels.includes('Space H'));
+
+  const titleBar = fs.readFileSync(path.resolve(root, 'src/components/TitleMenuBar.tsx'), 'utf8');
+  assert.ok(titleBar.includes('onAlignKeyObject') && titleBar.includes('onDistributeSpacing'));
+
+  const mobileWs = fs.readFileSync(path.resolve(root, 'src/components/MobileWorkspace.tsx'), 'utf8');
+  assert.ok(mobileWs.includes('onOpenTemplateStudio') && mobileWs.includes('Fill &amp; Merge'));
+
+  const studioModal = fs.readFileSync(path.resolve(root, 'src/components/TemplateStudioModal.tsx'), 'utf8');
+  assert.ok(
+    studioModal.includes('Live Preview') &&
+      studioModal.includes('Insert vCard QR') &&
+      studioModal.includes('Save as My Template') &&
+      studioModal.includes('Prepress Safety Check') &&
+      studioModal.includes('Merge &amp; Tile')
+  );
+  const smEarlyReturn = studioModal.indexOf('if (!isOpen) return null;');
+  assert.ok(smEarlyReturn > -1);
+  assert.ok(!/\b(useState|useEffect|useMemo|useCallback|useRef)\s*\(/.test(studioModal.slice(smEarlyReturn)));
+
+  const storageText = fs.readFileSync(path.resolve(root, 'src/storage/projectStorage.ts'), 'utf8');
+  assert.ok(storageText.includes('loadTemplateMetaSnapshot') && storageText.includes('restoreTemplateMetaSnapshot'));
+});
+
+test('Type tool uses in-place InlineTextEditor with floating formatting controls', async () => {
+  const root = process.cwd();
+  const inlineEditor = fs.readFileSync(path.resolve(root, 'src/components/InlineTextEditor.tsx'), 'utf8');
+  assert.ok(inlineEditor.includes('role="toolbar"'), 'InlineTextEditor must render floating formatting toolbar');
+  assert.ok(
+    inlineEditor.includes('Font family') &&
+      inlineEditor.includes('Font weight') &&
+      inlineEditor.includes('Font size') &&
+      inlineEditor.includes('Text color') &&
+      inlineEditor.includes('Toggle bold') &&
+      inlineEditor.includes('Toggle italic') &&
+      inlineEditor.includes('Toggle underline') &&
+      inlineEditor.includes('Cycle text case') &&
+      inlineEditor.includes('Leading (Line Height)') &&
+      inlineEditor.includes('Tracking (Letter Space)') &&
+      inlineEditor.includes('Baseline Shift') &&
+      inlineEditor.includes('Outline Stroke') &&
+      inlineEditor.includes('Resize text box width') &&
+      inlineEditor.includes('Resize text box height') &&
+      inlineEditor.includes('Move text frame') &&
+      inlineEditor.includes('Overset text') &&
+      inlineEditor.includes('Done'),
+    'InlineTextEditor must provide full Illustrator-style in-place typography controls'
+  );
+
+  const canvasText = fs.readFileSync(path.resolve(root, 'src/canvas/VectorCanvas.tsx'), 'utf8');
+  assert.ok(canvasText.includes('<InlineTextEditor'), 'VectorCanvas must render InlineTextEditor instead of centered modal');
+  assert.ok(canvasText.includes('worldToLocal'), 'VectorCanvas must project world coords to screen coords for in-place edit');
+  assert.ok(canvasText.includes('opacity: editingTextId === obj.id ? 0 : 1'), 'SVG text must hide during non-path in-place edit');
+  assert.ok(canvasText.includes("orig.textBoxMode !== 'area'"), 'Area Type resizing must reflow without scaling fontSize');
+  assert.ok(canvasText.includes("'vertical-text'"), 'Vertical Type tool must show vertical-text cursor');
+  assert.ok(canvasText.includes('Overset text — click to auto-fit frame height'), 'Canvas must display red overset [+] indicator');
+  assert.ok(canvasText.includes('Convert to Area Type'), 'Canvas selection & context menu must support Point ↔ Area conversion');
+  assert.ok(!canvasText.includes('Inline Text Editor Modal'), 'Legacy dark backdrop text modal must be removed');
+
+  const helpers = await import('../src/engine/typeToolHelpers');
+  assert.equal(helpers.applyTextCase('hello world', 'upper'), 'HELLO WORLD');
+  assert.equal(helpers.applyTextCase('HELLO WORLD', 'title'), 'Hello World');
+  assert.equal(helpers.cycleTextCase('hello'), 'Hello');
+  assert.equal(helpers.cycleTextCase('Hello'), 'HELLO');
+  assert.equal(helpers.cycleTextCase('HELLO'), 'hello');
+
+  const sampleArea = createVectorObject('text', 'l1', {
+    x: 20,
+    y: 20,
+    width: 140,
+    height: 36,
+    fontSize: 20,
+    lineHeight: 1.3,
+    textBoxMode: 'area',
+    text: 'This is a long paragraph that definitely overflows a short area text frame box when wrapped cleanly across lines.',
+  });
+  const ov = helpers.measureTextFrameOverflow(sampleArea);
+  assert.ok(ov.isOverset, 'Short area text box with long paragraph must report overset');
+  assert.ok(helpers.computeAutoFitTextBoxHeight(sampleArea) > sampleArea.height, 'Auto-fit height must expand to fit wrapped lines');
+
+  const toPoint = helpers.convertTextObjectMode(sampleArea, 'point');
+  assert.equal(toPoint.textBoxMode, 'point');
+  const toArea = helpers.convertTextObjectMode({ ...sampleArea, ...toPoint }, 'area');
+  assert.equal(toArea.textBoxMode, 'area');
+
+  helpers.rememberStickyTypeStyle(
+    createVectorObject('text', 'l1', { fontFamily: 'Inter', fontSize: 42, fontWeight: 800, textAlign: 'center' })
+  );
+  const remembered = helpers.getStickyTypeStyle();
+  assert.equal(remembered.fontFamily, 'Inter');
+  assert.equal(remembered.fontSize, 42);
+  assert.equal(remembered.fontWeight, 800);
+  assert.equal(remembered.textAlign, 'center');
+});
+
+test('Universal Adobe Illustrator tool system (cursors, dialogs, Alt+Drag clone, live arrows & transforms)', async () => {
+  const uts = await import('../src/tools/universalToolSystem');
+  assert.equal(uts.getToolCursor('hand'), 'grab');
+  assert.equal(uts.getToolCursor('hand', { isPanning: true }), 'grabbing');
+  assert.equal(uts.getToolCursor('zoom'), 'zoom-in');
+  assert.equal(uts.getToolCursor('zoom', { altHeld: true }), 'zoom-out');
+  assert.equal(uts.getToolCursor('text'), 'text');
+  assert.equal(uts.getToolCursor('vertical-text'), 'vertical-text');
+  assert.equal(uts.getToolCursor('select'), 'default');
+  assert.equal(uts.getToolCursor('select', { isCloning: true }), 'copy');
+  assert.equal(uts.getToolCursor('eraser'), 'cell');
+  assert.equal(uts.getToolCursor('eyedropper'), 'pointer');
+  assert.equal(uts.getToolCursor('pen'), 'crosshair');
+
+  assert.deepEqual(uts.getToolDoubleClickAction('hand'), { kind: 'fit-artboard' });
+  assert.deepEqual(uts.getToolDoubleClickAction('zoom'), { kind: 'actual-size' });
+  assert.deepEqual(uts.getToolDoubleClickAction('rotate'), { kind: 'transform', mode: 'rotate' });
+  assert.deepEqual(uts.getToolDoubleClickAction('scale'), { kind: 'transform', mode: 'scale' });
+  assert.deepEqual(uts.getToolDoubleClickAction('rect'), { kind: 'create-shape', tool: 'rect' });
+  assert.ok(uts.isArrowAdjustableShapeTool('polygon') && uts.isArrowAdjustableShapeTool('star'));
+
+  const box = createVectorObject('rect', 'l1', { x: 100, y: 100, width: 100, height: 60 });
+  const center = { x: 150, y: 130 };
+  uts.applyNumericTransformToObject(box, { mode: 'move', dx: 25, dy: -15 }, center);
+  assert.equal(box.x, 125);
+  assert.equal(box.y, 85);
+
+  uts.applyNumericTransformToObject(box, { mode: 'rotate', angleDeg: 90 }, { x: 175, y: 115 });
+  assert.equal(box.rotation, 90);
+
+  uts.applyNumericTransformToObject(box, { mode: 'scale', scaleX: 150, scaleY: 150, scaleStrokes: true }, { x: 175, y: 115 });
+  assert.equal(box.width, 150);
+  assert.equal(box.height, 90);
+
+  uts.applyNumericTransformToObject(box, { mode: 'reflect', reflectAxis: 'vertical' }, { x: 175, y: 115 });
+  assert.equal(box.scaleX, -1);
+
+  uts.applyNumericTransformToObject(box, { mode: 'shear', skewXDeg: 12, skewYDeg: 5 }, { x: 175, y: 115 });
+  assert.equal(box.skewX, 12);
+  assert.equal(box.skewY, 5);
+
+  // Verify Area Type preserves fontSize during numeric scale transform
+  const areaTxt = createVectorObject('text', 'l1', {
+    x: 0,
+    y: 0,
+    width: 200,
+    height: 80,
+    fontSize: 22,
+    textBoxMode: 'area',
+  });
+  uts.applyNumericTransformToObject(areaTxt, { mode: 'scale', scaleX: 150, scaleY: 100 }, { x: 100, y: 40 });
+  assert.equal(areaTxt.fontSize, 22);
+  assert.equal(areaTxt.width, 300);
+
+  const root = process.cwd();
+  const canvasText = fs.readFileSync(path.resolve(root, 'src/canvas/VectorCanvas.tsx'), 'utf8');
+  assert.ok(canvasText.includes('getToolCursor('), 'VectorCanvas must use universal getToolCursor');
+  assert.ok(canvasText.includes('Duplicate & Move (Alt+Drag)'), 'VectorCanvas must support Alt+Drag cloning');
+  assert.ok(canvasText.includes('isArrowAdjustableShapeTool'), 'VectorCanvas must adjust shapes with ArrowUp/Down while dragging');
+  assert.ok(canvasText.includes('Exited Isolation Mode'), 'Double-clicking empty canvas must exit isolation mode');
+
+  const sidebarText = fs.readFileSync(path.resolve(root, 'src/components/ToolsSidebar.tsx'), 'utf8');
+  assert.ok(sidebarText.includes('onDoubleClickTool') && sidebarText.includes('getToolDoubleClickLabel'));
+
+  const appText = fs.readFileSync(path.resolve(root, 'src/App.tsx'), 'utf8');
+  assert.ok(appText.includes('<UniversalToolDialog') && appText.includes("key === 'm'") && appText.includes("key === 'o'"));
+});
+
+test('All standard tools fit to screen by category (adaptive dock + balanced two-row bar)', async () => {
+  const td = await import('../src/tools/toolDefinitions');
+  const assigned = new Set<string>();
+  const row1Count = td.TOOL_CATEGORY_SECTIONS.filter((s) => s.row === 1).reduce((n, s) => n + s.groupIds.length, 0);
+  const row2Count = td.TOOL_CATEGORY_SECTIONS.filter((s) => s.row === 2).reduce((n, s) => n + s.groupIds.length, 0);
+  for (const sec of td.TOOL_CATEGORY_SECTIONS) {
+    for (const gid of sec.groupIds) {
+      assert.ok(!assigned.has(gid), `Duplicate tool group in TOOL_CATEGORY_SECTIONS: ${gid}`);
+      assigned.add(gid);
+    }
+  }
+  for (const grp of td.TOOL_GROUPS) {
+    assert.ok(assigned.has(grp.id), `Tool group missing from TOOL_CATEGORY_SECTIONS: ${grp.id}`);
+  }
+  assert.ok(row1Count >= 12 && row2Count >= 12, 'Two-row category layout must be balanced');
+
+  const root = process.cwd();
+  const sidebarText = fs.readFileSync(path.resolve(root, 'src/components/ToolsSidebar.tsx'), 'utf8');
+  assert.ok(sidebarText.includes('TOOL_CATEGORY_SECTIONS'), 'ToolsSidebar must group tools by category');
+  assert.ok(sidebarText.includes('horizontal-rows'), 'ToolsSidebar must support balanced 2-row horizontal category bar');
+  assert.ok(sidebarText.includes("fitDensity === 'ultra'"), 'ToolsSidebar must auto-fit standard tools in 3-col ultra density on short screens');
+});
+
+test('Interactive Shape Builder regions & component editing controls (Line, Shape, Text, Group)', async () => {
+  const sbe = await import('../src/engine/shapeBuilderEngine');
+
+  // 1. Overlapping rectangles decompose into 3 distinct planar regions (left only, overlap, right only)
+  const rectA = createVectorObject('rect', 'l1', {
+    x: 0,
+    y: 0,
+    width: 100,
+    height: 100,
+    fill: createDefaultFill({ color: '#38BDF8' }),
+  });
+  const rectB = createVectorObject('rect', 'l1', {
+    x: 50,
+    y: 0,
+    width: 100,
+    height: 100,
+    fill: createDefaultFill({ color: '#F43F5E' }),
+  });
+  const regions = sbe.computeShapeBuilderRegions([rectA, rectB]);
+  assert.equal(regions.length, 3, 'Two overlapping rectangles must decompose into 3 non-overlapping regions');
+
+  const leftReg = sbe.findShapeBuilderRegionAtPoint(regions, { x: 25, y: 50 });
+  const midReg = sbe.findShapeBuilderRegionAtPoint(regions, { x: 75, y: 50 });
+  const rightReg = sbe.findShapeBuilderRegionAtPoint(regions, { x: 125, y: 50 });
+  assert.ok(leftReg && midReg && rightReg, 'Each planar region must be hit-testable');
+  assert.ok(leftReg.id !== midReg.id && midReg.id !== rightReg.id);
+
+  // Merge left + overlap => 2 pieces remaining (merged + right)
+  const merged = sbe.applyShapeBuilderAction(regions, [leftReg.id, midReg.id], 'merge', '#10B981');
+  assert.equal(merged.length, 2, 'Merging 2 of 3 regions must leave 2 shapes');
+
+  // Subtract middle => 2 untouched outer slices
+  const subtracted = sbe.applyShapeBuilderAction(regions, [midReg.id], 'subtract');
+  assert.equal(subtracted.length, 2, 'Subtracting overlap region must leave 2 outer slices');
+
+  // Extract middle => 3 independent shapes with optional override fill
+  const extracted = sbe.applyShapeBuilderAction(regions, [midReg.id], 'extract', '#A855F7');
+  assert.equal(extracted.length, 3, 'Extracting 1 region must produce 3 shapes');
+  assert.equal(extracted[2].sourceStyleObj.fill.color, '#A855F7');
+
+  // Divide all => 3 independent pieces
+  const divided = sbe.applyShapeBuilderAction(regions, [], 'divide-all');
+  assert.equal(divided.length, 3, 'Divide all must output all 3 regions');
+
+  // 2. Line geometry metrics & round-trip length/angle updates
+  const ln = createVectorObject('line', 'l1', {
+    x: 10,
+    y: 20,
+    width: 100,
+    height: 0,
+    pathData: {
+      closed: false,
+      points: [
+        { id: 'p0', x: 0, y: 0, pointType: 'corner' },
+        { id: 'p1', x: 100, y: 0, pointType: 'corner' },
+      ],
+    },
+  });
+  const m0 = sbe.getLineMetrics(ln);
+  assert.equal(m0.length, 100);
+  assert.equal(m0.angleDeg, 0);
+
+  const patchRot = sbe.lineLengthAngleToObjectPatch(ln, 50, 90);
+  const rotatedLine = { ...ln, ...patchRot };
+  const m1 = sbe.getLineMetrics(rotatedLine);
+  assert.ok(Math.abs(m1.length - 50) < 0.5);
+  assert.ok(Math.abs(m1.angleDeg - 90) < 0.5);
+
+  const patchSwap = sbe.lineEndpointsToObjectPatch(rotatedLine, m1.x2, m1.y2, m1.x1, m1.y1);
+  const swapped = { ...rotatedLine, ...patchSwap };
+  const m2 = sbe.getLineMetrics(swapped);
+  assert.ok(Math.abs(m2.angleDeg - -90) < 0.5);
+
+  // 3. ComponentEditControls wired into PropertiesPanel + TitleMenuBar + App
+  const root = process.cwd();
+  const compText = fs.readFileSync(path.resolve(root, 'src/components/ComponentEditControls.tsx'), 'utf8');
+  assert.ok(compText.includes('Line Controls') && compText.includes('Polygon Controls') && compText.includes('Star Controls') && compText.includes('Text Controls'));
+  const coreText = fs.readFileSync(path.resolve(root, 'src/panels/CoreDesignPanels.tsx'), 'utf8');
+  assert.ok(coreText.includes('<ComponentEditControls'));
+  const menuText = fs.readFileSync(path.resolve(root, 'src/components/TitleMenuBar.tsx'), 'utf8');
+  assert.ok(menuText.includes('prop:lineLen:') && menuText.includes('prop:polySides:') && menuText.includes('prop:starInner:') && menuText.includes('Divide All'));
+});
+
 async function runAll() {
   for (const t of queue) {
     try {

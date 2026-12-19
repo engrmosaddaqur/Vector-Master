@@ -10,11 +10,28 @@ import {
   Link2Off,
   Plus,
   Search,
+  Star,
+  Tag,
   Trash2,
+  Wand2,
   X,
 } from 'lucide-react';
 import { createNewDocument, pxToUnit, unitToPx } from '../engine/documentFactory';
 import { nextId } from '../engine/pathEngine';
+import {
+  addCustomTagToTemplate,
+  deleteUserTemplate,
+  deriveTemplateSubCategories,
+  getAllUniqueCustomTags,
+  listUserTemplates,
+  loadAllCustomTags,
+  loadFavoriteTemplateIds,
+  loadRecentTemplateIds,
+  recordRecentTemplate,
+  removeCustomTagFromTemplate,
+  SavedUserTemplate,
+  toggleFavoriteTemplate,
+} from '../engine/templateMetaStore';
 import { Artboard, ProjectSummary, UnitType, VectorDocument } from '../engine/types';
 import { serializeArtboardToSvg } from '../export/exportEngine';
 import { COLOR_PALETTE_PRESETS, DOCUMENT_PRESETS, DocumentPreset } from '../presets/presetsData';
@@ -31,6 +48,7 @@ interface PresetTemplateModalProps {
   initialTab?: 'templates' | 'documents' | 'projects';
   onClose: () => void;
   onCreateDocument: (doc: VectorDocument, label?: string) => void;
+  onUseTemplateForFill?: (doc: VectorDocument, label?: string) => void;
   onApplyPalette: (colors: string[]) => void;
 }
 
@@ -60,6 +78,24 @@ const PRIORITY_TEMPLATE_ORDER: string[] = [
   'Logo, Packaging & Apparel',
   'UI/UX Wireframe',
   'Isometric Branding',
+];
+
+const SPECIAL_TEMPLATE_TABS = ['Favorites', 'Recent', 'My Templates'] as const;
+
+const SUB_CATEGORY_ORDER: string[] = [
+  'Double-Sided',
+  'Multi-Page',
+  'Bilingual (EN/BN)',
+  'Portrait',
+  'Landscape',
+  'Square',
+  'Tri-Fold',
+  'Bi-Fold',
+  'Minimal',
+  'Corporate',
+  'Dark Style',
+  'Event',
+  'Industry',
 ];
 
 function svgToDataUrl(svg: string): string {
@@ -108,10 +144,11 @@ const QUICK_TEMPLATE_LINKS: Array<{ label: string; category: string }> = [
   { label: 'Banners', category: 'Banner' },
 ];
 
-function matchesTemplateQuery(tpl: DesignTemplate, rawQuery: string): boolean {
+function matchesTemplateQuery(tpl: DesignTemplate, rawQuery: string, extraTags: string[] = []): boolean {
   const q = rawQuery.trim().toLowerCase();
   if (!q) return true;
-  const haystack = `${tpl.name} ${tpl.category} ${tpl.description} ${tpl.width}x${tpl.height} ${tpl.width}×${tpl.height}`.toLowerCase();
+  const tagText = [...(tpl.tags ?? []), ...extraTags].join(' ');
+  const haystack = `${tpl.name} ${tpl.category} ${tpl.description} ${tagText} ${tpl.width}x${tpl.height} ${tpl.width}×${tpl.height}`.toLowerCase();
   if (haystack.includes(q)) return true;
   const tokens = q.split(/\s+/).filter(Boolean);
   return tokens.every((tok) => {
@@ -127,6 +164,7 @@ export const PresetTemplateModal: React.FC<PresetTemplateModalProps> = ({
   initialTab = 'documents',
   onClose,
   onCreateDocument,
+  onUseTemplateForFill,
   onApplyPalette,
 }) => {
   const mapInitialCategory = (t: 'templates' | 'documents' | 'projects'): StudioCategory => {
@@ -138,8 +176,15 @@ export const PresetTemplateModal: React.FC<PresetTemplateModalProps> = ({
   const [category, setCategory] = useState<StudioCategory>(() => mapInitialCategory(initialTab));
   const [presetSearch, setPresetSearch] = useState('');
   const [templateCat, setTemplateCat] = useState('All');
+  const [templateSubCat, setTemplateSubCat] = useState('All');
+  const [templateTag, setTemplateTag] = useState('All');
   const [templateSearch, setTemplateSearch] = useState('');
   const [templateLimit, setTemplateLimit] = useState(24);
+  const [favoriteIds, setFavoriteIds] = useState<string[]>(() => loadFavoriteTemplateIds());
+  const [recentIds, setRecentIds] = useState<string[]>(() => loadRecentTemplateIds());
+  const [customTagsMap, setCustomTagsMap] = useState<Record<string, string[]>>(() => loadAllCustomTags());
+  const [userTemplates, setUserTemplates] = useState<SavedUserTemplate[]>(() => listUserTemplates());
+  const [newTagInput, setNewTagInput] = useState('');
   const [previewTemplateId, setPreviewTemplateId] = useState<string | null>(null);
   const [previewArtboardIndex, setPreviewArtboardIndex] = useState(0);
   const [previewZoom, setPreviewZoom] = useState<PreviewZoom>('fit');
@@ -191,8 +236,20 @@ export const PresetTemplateModal: React.FC<PresetTemplateModalProps> = ({
   useEffect(() => {
     if (isOpen) {
       refreshProjects();
+      setFavoriteIds(loadFavoriteTemplateIds());
+      setRecentIds(loadRecentTemplateIds());
+      setCustomTagsMap(loadAllCustomTags());
+      setUserTemplates(listUserTemplates());
     }
   }, [isOpen, refreshProjects]);
+
+  const templateSubCategoriesMap = useMemo(() => {
+    const map = new Map<string, string[]>();
+    for (const t of DESIGN_TEMPLATES) {
+      map.set(t.id, deriveTemplateSubCategories(t));
+    }
+    return map;
+  }, []);
 
   const templateCategoryCounts = useMemo(() => {
     const map = new Map<string, number>();
@@ -206,15 +263,85 @@ export const PresetTemplateModal: React.FC<PresetTemplateModalProps> = ({
     const existing = Array.from(templateCategoryCounts.keys());
     const ordered = PRIORITY_TEMPLATE_ORDER.filter((c) => existing.includes(c));
     const extras = existing.filter((c) => !PRIORITY_TEMPLATE_ORDER.includes(c));
-    return ['All', ...ordered, ...extras];
+    return ['All', ...SPECIAL_TEMPLATE_TABS, ...ordered, ...extras];
   }, [templateCategoryCounts]);
 
+  const availableSubCategories = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const t of DESIGN_TEMPLATES) {
+      if (
+        templateCat !== 'All' &&
+        templateCat !== 'Favorites' &&
+        templateCat !== 'Recent' &&
+        templateCat !== 'My Templates' &&
+        t.category !== templateCat
+      ) {
+        continue;
+      }
+      if (templateCat === 'Favorites' && !favoriteIds.includes(t.id)) continue;
+      if (templateCat === 'Recent' && !recentIds.includes(t.id)) continue;
+      const subs = templateSubCategoriesMap.get(t.id) ?? [];
+      for (const s of subs) counts.set(s, (counts.get(s) ?? 0) + 1);
+    }
+    return SUB_CATEGORY_ORDER.filter((s) => (counts.get(s) ?? 0) > 0).map((name) => ({
+      name,
+      count: counts.get(name) ?? 0,
+    }));
+  }, [templateCat, favoriteIds, recentIds, templateSubCategoriesMap]);
+
+  const availableTags = useMemo(() => {
+    const tagSet = new Set<string>(getAllUniqueCustomTags(customTagsMap));
+    for (const t of DESIGN_TEMPLATES) {
+      for (const tag of t.tags ?? []) {
+        if (tag.trim()) tagSet.add(tag.trim());
+      }
+    }
+    return Array.from(tagSet).sort((a, b) => a.localeCompare(b));
+  }, [customTagsMap]);
+
   const filteredDesignTemplates = useMemo(() => {
-    return DESIGN_TEMPLATES.filter((t) => {
-      const catOk = templateCat === 'All' || t.category === templateCat;
-      return catOk && matchesTemplateQuery(t, templateSearch);
+    if (templateCat === 'My Templates') return [];
+    const base = DESIGN_TEMPLATES.filter((t) => {
+      if (templateCat === 'Favorites' && !favoriteIds.includes(t.id)) return false;
+      if (templateCat === 'Recent' && !recentIds.includes(t.id)) return false;
+      if (
+        templateCat !== 'All' &&
+        templateCat !== 'Favorites' &&
+        templateCat !== 'Recent' &&
+        t.category !== templateCat
+      ) {
+        return false;
+      }
+      if (templateSubCat !== 'All') {
+        const subs = templateSubCategoriesMap.get(t.id) ?? [];
+        if (!subs.includes(templateSubCat)) return false;
+      }
+      const userTags = customTagsMap[t.id] ?? [];
+      if (templateTag !== 'All') {
+        const combined = [...(t.tags ?? []), ...userTags].map((x) => x.toLowerCase());
+        if (!combined.includes(templateTag.toLowerCase())) return false;
+      }
+      return matchesTemplateQuery(t, templateSearch, userTags);
     });
-  }, [templateCat, templateSearch]);
+    if (templateCat === 'Recent') {
+      const order = new Map(recentIds.map((id, idx) => [id, idx]));
+      return [...base].sort((a, b) => (order.get(a.id) ?? 999) - (order.get(b.id) ?? 999));
+    }
+    return base;
+  }, [templateCat, templateSubCat, templateTag, templateSearch, favoriteIds, recentIds, customTagsMap, templateSubCategoriesMap]);
+
+  const filteredUserTemplates = useMemo(() => {
+    const q = templateSearch.trim().toLowerCase();
+    return userTemplates.filter((ut) => {
+      if (templateTag !== 'All') {
+        const tags = [...ut.tags, ...(customTagsMap[ut.id] ?? [])].map((x) => x.toLowerCase());
+        if (!tags.includes(templateTag.toLowerCase())) return false;
+      }
+      if (!q) return true;
+      const hay = `${ut.name} ${ut.description} ${ut.tags.join(' ')} ${ut.width}x${ut.height}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [userTemplates, templateSearch, templateTag, customTagsMap]);
 
   const visibleTemplates = useMemo(
     () => filteredDesignTemplates.slice(0, templateLimit),
@@ -284,6 +411,8 @@ export const PresetTemplateModal: React.FC<PresetTemplateModalProps> = ({
     setPreviewTemplateId(tplId);
     setPreviewArtboardIndex(0);
     setPreviewZoom('fit');
+    setNewTagInput('');
+    setRecentIds(recordRecentTemplate(tplId));
   }, []);
 
   const stepPreview = useCallback(
@@ -352,11 +481,31 @@ export const PresetTemplateModal: React.FC<PresetTemplateModalProps> = ({
     onClose();
   };
 
-  const launchTemplate = (tpl: DesignTemplate, prebuiltDoc?: VectorDocument | null) => {
+  const launchTemplate = (tpl: DesignTemplate, prebuiltDoc?: VectorDocument | null, openFill = false) => {
     const doc = prebuiltDoc ?? tpl.build();
-    onCreateDocument(doc, `Template: ${tpl.name}`);
+    setRecentIds(recordRecentTemplate(tpl.id));
+    if (openFill && onUseTemplateForFill) {
+      onUseTemplateForFill(doc, `Template: ${tpl.name}`);
+    } else {
+      onCreateDocument(doc, `Template: ${tpl.name}`);
+    }
     setPreviewTemplateId(null);
     onClose();
+  };
+
+  const handleToggleFavorite = (tplId: string) => {
+    setFavoriteIds(toggleFavoriteTemplate(tplId));
+  };
+
+  const handleAddTag = (tplId: string) => {
+    const trimmed = newTagInput.trim();
+    if (!trimmed) return;
+    setCustomTagsMap(addCustomTagToTemplate(tplId, trimmed));
+    setNewTagInput('');
+  };
+
+  const handleRemoveTag = (tplId: string, tag: string) => {
+    setCustomTagsMap(removeCustomTagFromTemplate(tplId, tag));
   };
 
   const handleUnitChange = (nextUnit: UnitType) => {
@@ -575,7 +724,7 @@ export const PresetTemplateModal: React.FC<PresetTemplateModalProps> = ({
                             applyPresetToInspector(dp);
                           }
                         }}
-                        className={`group relative p-3 rounded-lg border text-left transition-colors cursor-pointer flex flex-col items-center justify-between gap-2.5 min-h-[140px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
+                        className={`group relative p-3 rounded-lg border text-left transition-[transform,box-shadow,border-color] duration-200 ease-out hover:-translate-y-1 hover:shadow-lg hover:shadow-sky-950/20 motion-reduce:hover:translate-y-0 cursor-pointer flex flex-col items-center justify-between gap-2.5 min-h-[140px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
                           isSel
                             ? 'border-sky-500 bg-sky-500/10'
                             : 'border-[var(--vm-border)] bg-[var(--vm-bg-elevated)] hover:border-sky-500/60'
@@ -852,7 +1001,16 @@ export const PresetTemplateModal: React.FC<PresetTemplateModalProps> = ({
                 aria-label="Filter templates by category"
               >
                 {templateCategories.map((cat) => {
-                  const count = cat === 'All' ? DESIGN_TEMPLATES.length : templateCategoryCounts.get(cat) ?? 0;
+                  const count =
+                    cat === 'All'
+                      ? DESIGN_TEMPLATES.length
+                      : cat === 'Favorites'
+                        ? favoriteIds.length
+                        : cat === 'Recent'
+                          ? recentIds.length
+                          : cat === 'My Templates'
+                            ? userTemplates.length
+                            : templateCategoryCounts.get(cat) ?? 0;
                   const active = templateCat === cat;
                   return (
                     <button
@@ -862,6 +1020,7 @@ export const PresetTemplateModal: React.FC<PresetTemplateModalProps> = ({
                       aria-selected={active}
                       onClick={() => {
                         setTemplateCat(cat);
+                        setTemplateSubCat('All');
                         setTemplateLimit(cat === 'All' ? 24 : 48);
                       }}
                       className={`px-2.5 py-1.5 rounded-md text-xs font-medium border whitespace-nowrap shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
@@ -875,14 +1034,173 @@ export const PresetTemplateModal: React.FC<PresetTemplateModalProps> = ({
                   );
                 })}
               </div>
+
+              {/* Sub-categories & Custom Tags filter row */}
+              {templateCat !== 'My Templates' && (availableSubCategories.length > 0 || availableTags.length > 0) && (
+                <div className="space-y-1.5 pt-0.5">
+                  {availableSubCategories.length > 0 && (
+                    <div className="flex items-center gap-1 overflow-x-auto pb-0.5" aria-label="Filter by sub-category">
+                      <span className="text-[11px] text-[var(--vm-text-muted)] mr-1 whitespace-nowrap shrink-0">
+                        Sub-category:
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTemplateSubCat('All');
+                          setTemplateLimit(24);
+                        }}
+                        className={`px-2 py-1 rounded text-[11px] whitespace-nowrap shrink-0 transition-colors ${
+                          templateSubCat === 'All'
+                            ? 'bg-sky-500/20 text-sky-300 font-medium'
+                            : 'text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]'
+                        }`}
+                      >
+                        All
+                      </button>
+                      {availableSubCategories.map((sub) => (
+                        <button
+                          key={sub.name}
+                          type="button"
+                          onClick={() => {
+                            setTemplateSubCat(templateSubCat === sub.name ? 'All' : sub.name);
+                            setTemplateLimit(48);
+                          }}
+                          className={`px-2 py-1 rounded text-[11px] whitespace-nowrap shrink-0 transition-colors ${
+                            templateSubCat === sub.name
+                              ? 'bg-sky-500/20 text-sky-300 font-medium'
+                              : 'text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]'
+                          }`}
+                        >
+                          {sub.name} <span className="font-mono-tabular opacity-65">{sub.count}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {availableTags.length > 0 && (
+                    <div className="flex items-center gap-1 overflow-x-auto pb-0.5" aria-label="Filter by tag">
+                      <span className="inline-flex items-center gap-1 text-[11px] text-[var(--vm-text-muted)] mr-1 whitespace-nowrap shrink-0">
+                        <Tag className="w-3 h-3" />
+                        <span>Tags:</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setTemplateTag('All')}
+                        className={`px-2 py-1 rounded text-[11px] whitespace-nowrap shrink-0 transition-colors ${
+                          templateTag === 'All'
+                            ? 'bg-amber-500/20 text-amber-300 font-medium'
+                            : 'text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]'
+                        }`}
+                      >
+                        All
+                      </button>
+                      {availableTags.map((tag) => (
+                        <button
+                          key={tag}
+                          type="button"
+                          onClick={() => setTemplateTag(templateTag === tag ? 'All' : tag)}
+                          className={`px-2 py-1 rounded text-[11px] whitespace-nowrap shrink-0 transition-colors ${
+                            templateTag === tag
+                              ? 'bg-amber-500/20 text-amber-300 font-medium'
+                              : 'text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]'
+                          }`}
+                        >
+                          {tag}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             {/* Scrollable Grid */}
             <div className="flex-1 overflow-y-auto p-5 space-y-6">
-              {filteredDesignTemplates.length === 0 ? (
+              {templateCat === 'My Templates' ? (
+                filteredUserTemplates.length === 0 ? (
+                  <div className="py-16 text-center space-y-2">
+                    <div className="text-sm font-medium text-[var(--vm-text-secondary)]">
+                      No custom templates saved yet.
+                    </div>
+                    <div className="text-xs text-[var(--vm-text-muted)]">
+                      Open any document in Fill &amp; Merge and click &ldquo;Save as My Template&rdquo; to reuse it here.
+                    </div>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                    {filteredUserTemplates.map((ut) => (
+                      <article
+                        key={ut.id}
+                        className="group rounded-lg bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] hover:border-sky-500/80 transition-[transform,box-shadow,border-color] duration-200 ease-out hover:-translate-y-1 hover:shadow-lg hover:shadow-sky-950/20 motion-reduce:hover:translate-y-0 overflow-hidden flex flex-col justify-between"
+                      >
+                        <div className="relative aspect-[16/10] bg-slate-100 border-b border-[var(--vm-border-subtle)] overflow-hidden p-3 flex items-center justify-center">
+                          {ut.previewSvg ? (
+                            <img
+                              src={svgToDataUrl(ut.previewSvg)}
+                              alt={ut.name}
+                              referrerPolicy="no-referrer"
+                              className="max-w-full max-h-full object-contain transition-transform duration-200 group-hover:scale-[1.03]"
+                            />
+                          ) : (
+                            <span className="text-xs text-slate-500 font-mono-tabular">
+                              {ut.width} × {ut.height} px
+                            </span>
+                          )}
+                        </div>
+                        <div className="p-3.5 flex-1 flex flex-col justify-between gap-3">
+                          <div className="space-y-1">
+                            <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--vm-text-muted)]">
+                              <span>My Template</span>
+                              <span className="font-mono-tabular">
+                                {ut.width}×{ut.height} px{ut.artboards > 1 ? ` · ${ut.artboards} pages` : ''}
+                              </span>
+                            </div>
+                            <div className="font-display font-bold text-sm truncate">{ut.name}</div>
+                            <p className="text-xs text-[var(--vm-text-secondary)] line-clamp-2">{ut.description}</p>
+                          </div>
+                          <div className="flex items-center gap-2 pt-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onCreateDocument(structuredClone(ut.doc), `Template: ${ut.name}`);
+                                onClose();
+                              }}
+                              className="flex-1 py-2 px-3 rounded-md bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
+                            >
+                              Use Template
+                            </button>
+                            {onUseTemplateForFill && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onUseTemplateForFill(structuredClone(ut.doc), `Template: ${ut.name}`);
+                                  onClose();
+                                }}
+                                title="Quick Fill & Replace"
+                                className="py-2 px-2.5 rounded-md bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500/60 text-xs inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors"
+                              >
+                                <Wand2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              title={`Delete ${ut.name}`}
+                              aria-label={`Delete ${ut.name}`}
+                              onClick={() => setUserTemplates(deleteUserTemplate(ut.id))}
+                              className="py-2 px-2.5 rounded-md bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] text-rose-400 hover:bg-rose-500/20 transition-colors shrink-0"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      </article>
+                    ))}
+                  </div>
+                )
+              ) : filteredDesignTemplates.length === 0 ? (
                 <div className="py-16 text-center space-y-3">
                   <div className="text-sm font-medium text-[var(--vm-text-secondary)]">
-                    No templates match &ldquo;{templateSearch}&rdquo;
+                    No templates match {templateSearch ? `\u201c${templateSearch}\u201d` : 'the active filters'}
                     {templateCat !== 'All' ? ` in ${templateCat}` : ''}.
                   </div>
                   <button
@@ -890,6 +1208,8 @@ export const PresetTemplateModal: React.FC<PresetTemplateModalProps> = ({
                     onClick={() => {
                       setTemplateSearch('');
                       setTemplateCat('All');
+                      setTemplateSubCat('All');
+                      setTemplateTag('All');
                       setTemplateLimit(24);
                     }}
                     className="px-3.5 py-1.5 rounded-md border border-[var(--vm-border)] bg-[var(--vm-bg-elevated)] hover:border-sky-500 text-xs font-medium"
@@ -905,10 +1225,13 @@ export const PresetTemplateModal: React.FC<PresetTemplateModalProps> = ({
                       const pageCount = tpl.artboards && tpl.artboards > 1 ? tpl.artboards : 1;
                       const activeCardPage = Math.min(cardPages[tpl.id] ?? 0, pageCount - 1);
                       const multiPageLabel = pageCount > 1 ? ` · ${pageCount} pages` : '';
+                      const isFav = favoriteIds.includes(tpl.id);
+                      const userTags = customTagsMap[tpl.id] ?? [];
+                      const allTags = [...(tpl.tags ?? []), ...userTags];
                       return (
                         <article
                           key={tpl.id}
-                          className="group rounded-lg bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] hover:border-sky-500/80 transition-colors overflow-hidden flex flex-col justify-between"
+                          className="group rounded-lg bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] hover:border-sky-500/80 transition-[transform,box-shadow,border-color] duration-200 ease-out hover:-translate-y-1 hover:shadow-lg hover:shadow-sky-950/20 motion-reduce:hover:translate-y-0 overflow-hidden flex flex-col justify-between"
                         >
                           {/* Interactive Thumbnail Preview Area */}
                           <div className="relative aspect-[16/10] bg-slate-100 border-b border-[var(--vm-border-subtle)] overflow-hidden">
@@ -937,6 +1260,24 @@ export const PresetTemplateModal: React.FC<PresetTemplateModalProps> = ({
                                   className="max-w-full max-h-full object-contain transition-transform duration-200 group-hover:scale-[1.04]"
                                 />
                               )}
+                            </button>
+
+                            {/* Favorite Toggle */}
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleToggleFavorite(tpl.id);
+                              }}
+                              aria-label={isFav ? `Remove ${tpl.name} from favorites` : `Save ${tpl.name} to favorites`}
+                              title={isFav ? 'Remove from favorites' : 'Save to favorites'}
+                              className={`absolute top-2 right-2 z-10 p-1.5 rounded-md transition-colors ${
+                                isFav
+                                  ? 'bg-amber-500 text-slate-950'
+                                  : 'bg-slate-900/65 text-white/85 hover:bg-slate-900/90 hover:text-amber-300 opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
+                              }`}
+                            >
+                              <Star className={`w-3.5 h-3.5 ${isFav ? 'fill-current' : ''}`} />
                             </button>
 
                             {/* Hover / focus-within quick action scrim */}
@@ -997,6 +1338,11 @@ export const PresetTemplateModal: React.FC<PresetTemplateModalProps> = ({
                               <p className="text-xs text-[var(--vm-text-secondary)] leading-relaxed line-clamp-2">
                                 {tpl.description}
                               </p>
+                              {allTags.length > 0 && (
+                                <div className="text-[11px] text-[var(--vm-text-muted)] truncate">
+                                  {allTags.join(' · ')}
+                                </div>
+                              )}
                             </div>
 
                             <div className="flex items-center gap-2 pt-1">
@@ -1007,6 +1353,17 @@ export const PresetTemplateModal: React.FC<PresetTemplateModalProps> = ({
                               >
                                 Use Template
                               </button>
+                              {onUseTemplateForFill && (
+                                <button
+                                  type="button"
+                                  onClick={() => launchTemplate(tpl, null, true)}
+                                  title={`Quick Fill ${tpl.name}`}
+                                  aria-label={`Quick Fill ${tpl.name}`}
+                                  className="py-2 px-2.5 rounded-md bg-[var(--vm-bg-elevated)] hover:bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-sky-500/60 text-sky-400 text-xs inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors"
+                                >
+                                  <Wand2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={() => openTemplatePreview(tpl.id)}
@@ -1318,6 +1675,68 @@ export const PresetTemplateModal: React.FC<PresetTemplateModalProps> = ({
                       </dd>
                     </div>
                   </dl>
+
+                  {/* Custom Tags Editor */}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--vm-text-muted)]">
+                        Custom Tags
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleToggleFavorite(previewTemplate.id)}
+                        className={`inline-flex items-center gap-1 text-[11px] font-medium transition-colors ${
+                          favoriteIds.includes(previewTemplate.id)
+                            ? 'text-amber-400'
+                            : 'text-[var(--vm-text-muted)] hover:text-amber-300'
+                        }`}
+                      >
+                        <Star
+                          className={`w-3.5 h-3.5 ${favoriteIds.includes(previewTemplate.id) ? 'fill-current' : ''}`}
+                        />
+                        <span>{favoriteIds.includes(previewTemplate.id) ? 'Starred' : 'Favorite'}</span>
+                      </button>
+                    </div>
+                    {(customTagsMap[previewTemplate.id] ?? []).length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {(customTagsMap[previewTemplate.id] ?? []).map((t) => (
+                          <button
+                            key={t}
+                            type="button"
+                            onClick={() => handleRemoveTag(previewTemplate.id, t)}
+                            title={`Remove tag "${t}"`}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-rose-500/60 text-[11px] transition-colors"
+                          >
+                            <span>{t}</span>
+                            <X className="w-3 h-3 opacity-60" />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={newTagInput}
+                        onChange={(e) => setNewTagInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleAddTag(previewTemplate.id);
+                          }
+                        }}
+                        placeholder="Add custom tag..."
+                        aria-label="Add custom tag"
+                        className="flex-1 min-w-0 px-2.5 py-1 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-xs focus:outline-none focus:border-sky-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => handleAddTag(previewTemplate.id)}
+                        className="px-2.5 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500 text-xs font-medium shrink-0"
+                      >
+                        Add
+                      </button>
+                    </div>
+                  </div>
                 </div>
 
                 <div className="space-y-2.5">
@@ -1328,6 +1747,16 @@ export const PresetTemplateModal: React.FC<PresetTemplateModalProps> = ({
                   >
                     Use Template
                   </button>
+                  {onUseTemplateForFill && (
+                    <button
+                      type="button"
+                      onClick={() => launchTemplate(previewTemplate, previewDoc, true)}
+                      className="w-full py-2 px-4 rounded-md border border-[var(--vm-border)] bg-[var(--vm-bg-elevated)] hover:border-sky-500/70 text-xs font-medium inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+                    >
+                      <Wand2 className="w-3.5 h-3.5 text-sky-400" />
+                      <span>Quick Fill &amp; Replace</span>
+                    </button>
+                  )}
 
                   {previewIndex >= 0 && filteredDesignTemplates.length > 1 && (
                     <div className="flex items-center justify-between gap-2">
