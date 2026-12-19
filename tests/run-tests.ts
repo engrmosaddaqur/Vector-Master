@@ -1050,7 +1050,7 @@ test('Interactive Guide Lines, Resize Smart Guides & Ruler Units (px/mm/in) + CI
   const ebPath = path.resolve(process.cwd(), 'electron-builder.yml');
   assert.ok(fs.existsSync(ebPath), 'electron-builder.yml must exist');
   const ebText = fs.readFileSync(ebPath, 'utf8');
-  assert.ok(ebText.includes('signExecutable: false'), 'signExecutable: false avoids winCodeSign symlink failure on Windows CI');
+  assert.ok(ebText.includes('signAndEditExecutable: false'), 'signAndEditExecutable: false avoids winCodeSign symlink failure on Windows CI');
 });
 
 test('Studio Wiring Regression Checks: Style Presets, Shortcuts Modal, Panel Focus, Docking & Menu Controls', () => {
@@ -2915,6 +2915,105 @@ test('PresetTemplateModal Interactive Preview, Use Template Action & Category Fi
   assert.ok(modalText.includes('Clear template search'), 'Template search must expose a clear button');
   assert.ok(modalText.includes('Clear preset search'), 'Blank preset search must expose a clear button');
   assert.ok(modalText.includes('referrerPolicy="no-referrer"'), 'Preview images must include referrerPolicy="no-referrer"');
+  assert.ok(modalText.includes('matchesTemplateQuery'), 'Search must support plural-aware multi-token matching');
+  assert.ok(modalText.includes('getCardArtboardThumbUrl'), 'Multi-page cards must support inline page-flip thumbnail previews');
+  assert.ok(modalText.includes('QUICK_TEMPLATE_LINKS'), 'Blank preset view must offer quick template category shortcuts');
+});
+
+test('CI APK/EXE Hardening, Offline Fonts, Template Fill, Brand Kit, Photo Crop, CSV Merge & Print Imposition', async () => {
+  const root = process.cwd();
+  const ebYml = fs.readFileSync(path.resolve(root, 'electron-builder.yml'), 'utf8');
+  assert.ok(ebYml.includes('signAndEditExecutable: false'), 'electron-builder.yml must use valid signAndEditExecutable: false');
+  assert.ok(!ebYml.includes('signExecutable:'), 'electron-builder.yml must not contain invalid win.signExecutable key');
+
+  const wfText = fs.readFileSync(path.resolve(root, '.github/workflows/build-apk-and-exe.yml'), 'utf8');
+  assert.ok(wfText.includes('softprops/action-gh-release@v3'), 'Workflow must use non-deprecated softprops/action-gh-release@v3');
+  assert.ok(wfText.includes('@capacitor/core@7.1.0'), 'Capacitor Android version must be pinned');
+  assert.ok(wfText.includes('electron@35.1.5'), 'Electron version must be pinned');
+  assert.ok(wfText.includes('--warning-mode=summary'), 'Gradle builds must emit readable summary warnings');
+
+  const cssText = fs.readFileSync(path.resolve(root, 'src/index.css'), 'utf8');
+  for (const fam of ['DM Sans', 'Inter', 'Montserrat', 'Poppins', 'Space Grotesk', 'Playfair Display', 'Merriweather', 'Lora', 'Noto Sans Bengali', 'JetBrains Mono']) {
+    assert.ok(cssText.includes(`font-family: "${fam}"`), `Offline @font-face must bind "${fam}" locally`);
+  }
+  for (const f of ['NotoSans-Regular.ttf', 'NotoSans-Bold.ttf', 'NotoSansBengali-Regular.ttf', 'NotoSansBengali-Bold.ttf', 'DejaVuSerif.ttf', 'JetBrainsMono-Regular.ttf']) {
+    assert.ok(fs.existsSync(path.resolve(root, 'public/fonts', f)), `Bundled offline font missing: ${f}`);
+  }
+
+  const fillEng = await import('../src/engine/templateFillEngine');
+  const impEng = await import('../src/engine/batchImpositionEngine');
+
+  // 1. Visiting card Fill & Replace + Brand Kit
+  const vc = DESIGN_TEMPLATES.find((t) => t.category === 'Visiting Card');
+  assert.ok(vc, 'Expected at least one Visiting Card template');
+  const vcDoc = vc!.build();
+  const fields = fillEng.extractTemplateFields(vcDoc);
+  assert.ok(fields.length >= 2, 'Visiting card must expose editable text fields');
+  const updatedVc = fillEng.applyFieldUpdatesToDoc(vcDoc, { [fields[0].objectId]: 'REPLACED NAME' });
+  assert.equal(updatedVc.objects[fields[0].objectId].text, 'REPLACED NAME');
+
+  const kitRes = fillEng.applyBrandKitToDoc(
+    vcDoc,
+    {
+      ...fillEng.DEFAULT_BRAND_KIT,
+      companyName: 'Mosaddaq Labs',
+      personName: 'Mosaddaq',
+      phone: '+880 1700-000000',
+      email: 'team@mosaddaq.dev',
+      website: 'mosaddaq.dev',
+    },
+    { applyColors: true, applyLogo: false }
+  );
+  assert.ok(kitRes.updatedFields >= 1, 'Brand Kit must populate matching template fields');
+
+  // 2. Photo slot crop/mask SVG wrapping
+  const maskedUrl = fillEng.buildMaskedPhotoSvgDataUrl('data:image/png;base64,AA==', 200, 200, {
+    fit: 'cover',
+    mask: 'circle',
+    zoom: 1.5,
+    panX: 10,
+    panY: -5,
+  });
+  assert.ok(maskedUrl.startsWith('data:image/svg+xml;charset=utf-8,'));
+  assert.ok(decodeURIComponent(maskedUrl).includes('<ellipse'), 'Circle mask must produce an ellipse clipPath');
+  const placedDoc = fillEng.insertNewPhotoObject(vcDoc, 'data:image/png;base64,AA==', 'Portrait', { mask: 'rounded' });
+  assert.equal(Object.keys(placedDoc.objects).length, Object.keys(vcDoc.objects).length + 1);
+
+  // 3. CSV Mail Merge (quoted fields + auto-mapping + multi-artboard generation)
+  const parsed = impEng.parseCsvText('Name,Email,Note\n"Ada, Lovelace",ada@example.com,"First ""VIP"""\nGrace Hopper,grace@example.com,Keynote');
+  assert.deepEqual(parsed.headers, ['Name', 'Email', 'Note']);
+  assert.equal(parsed.rows.length, 2);
+  assert.equal(parsed.rows[0].Name, 'Ada, Lovelace');
+  assert.equal(parsed.rows[0].Note, 'First "VIP"');
+
+  const colMap = impEng.suggestCsvColumnMap(parsed.headers, fields);
+  const firstMappedObjId = Object.keys(colMap)[0] ?? fields[0].objectId;
+  const merged = impEng.generateBatchMultiArtboardDoc(vcDoc, parsed.rows, { [firstMappedObjId]: 'Name' });
+  assert.equal(merged.artboards.length, 2, 'Mail merge must generate one artboard per CSV row');
+
+  // 4. N-Up Print Sheet Imposition with crop marks & duplex back-page mirroring
+  const imp = impEng.generateImpositionSheetDoc(vcDoc, {
+    sheetId: 'a4',
+    orientation: 'portrait',
+    margin: 20,
+    gap: 8,
+    cropMarks: true,
+    duplexMirrorBack: true,
+  });
+  assert.ok(imp.layout.perSheet >= 4, `Expected >=4 cards per A4 sheet, got ${imp.layout.perSheet}`);
+  assert.ok(imp.doc.artboards.length >= 1 && imp.doc.layers.some((l) => l.name === 'Crop Marks'));
+
+  // 5. TemplateStudioModal + App.tsx wiring + Backup/Recovery helpers
+  const studioModal = fs.readFileSync(path.resolve(root, 'src/components/TemplateStudioModal.tsx'), 'utf8');
+  const earlyReturn = studioModal.indexOf('if (!isOpen) return null;');
+  assert.ok(earlyReturn > -1);
+  assert.ok(!/\b(useState|useEffect|useMemo|useCallback|useRef)\s*\(/.test(studioModal.slice(earlyReturn)));
+
+  const storageText = fs.readFileSync(path.resolve(root, 'src/storage/projectStorage.ts'), 'utf8');
+  assert.ok(storageText.includes('loadAutosaveRecoveryAsync') && storageText.includes('exportStudioBackupJson') && storageText.includes('importStudioBackupJson'));
+
+  const appText = fs.readFileSync(path.resolve(root, 'src/App.tsx'), 'utf8');
+  assert.ok(appText.includes('TemplateStudioModal') && appText.includes('Restore Session'));
 });
 
 async function runAll() {

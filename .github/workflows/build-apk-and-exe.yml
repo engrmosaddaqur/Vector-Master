@@ -42,7 +42,7 @@ jobs:
       - name: Install Dependencies
         run: |
           rm -f bun.lock
-          npm install --no-audit --no-fund --legacy-peer-deps
+          npm install --no-audit --no-fund --legacy-peer-deps --prefer-offline
 
       - name: Generate Native Icons
         run: node scripts/generate-assets.mjs
@@ -137,8 +137,8 @@ jobs:
       - name: Install Dependencies & Capacitor Android
         run: |
           rm -f bun.lock
-          npm install --no-audit --no-fund --legacy-peer-deps
-          npm install --no-save --no-audit --no-fund --legacy-peer-deps @capacitor/core@^7.0.0 @capacitor/cli@^7.0.0 @capacitor/android@^7.0.0
+          npm install --no-audit --no-fund --legacy-peer-deps --prefer-offline
+          npm install --no-save --no-audit --no-fund --legacy-peer-deps @capacitor/core@7.1.0 @capacitor/cli@7.1.0 @capacitor/android@7.1.0
 
       - name: Generate Native App Icons & Build Frontend
         run: |
@@ -164,12 +164,12 @@ jobs:
           set -euo pipefail
           cd android
           chmod +x gradlew
-          ./gradlew assembleRelease --no-daemon --stacktrace --max-workers=2
+          ./gradlew assembleRelease --no-daemon --warning-mode=summary --stacktrace --max-workers=2
 
           APK_SRC="$(find app/build/outputs/apk/release -name '*.apk' -type f | head -n 1 || true)"
           if [ -z "$APK_SRC" ] || [ ! -f "$APK_SRC" ]; then
             echo "Release APK not found, falling back to assembleDebug..."
-            ./gradlew assembleDebug --no-daemon --stacktrace --max-workers=2
+            ./gradlew assembleDebug --no-daemon --warning-mode=summary --stacktrace --max-workers=2
             APK_SRC="$(find app/build/outputs/apk/debug -name '*.apk' -type f | head -n 1 || true)"
           fi
           if [ -z "$APK_SRC" ] || [ ! -f "$APK_SRC" ]; then
@@ -288,8 +288,8 @@ jobs:
         shell: bash
         run: |
           rm -f bun.lock
-          npm install --no-audit --no-fund --legacy-peer-deps
-          npm install --no-save --no-audit --no-fund --legacy-peer-deps electron@^35.0.0 electron-builder@^26.0.0
+          npm install --no-audit --no-fund --legacy-peer-deps --prefer-offline
+          npm install --no-save --no-audit --no-fund --legacy-peer-deps electron@35.1.5 electron-builder@26.0.12
 
       - name: Generate Windows Icons & Build Frontend
         shell: bash

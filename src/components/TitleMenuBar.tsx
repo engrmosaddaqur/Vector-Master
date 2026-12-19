@@ -46,6 +46,7 @@ import {
   Ungroup,
   Unlink,
   Unlock,
+  Wand2,
   X,
 } from 'lucide-react';
 import { ToolOptions } from '../app/useVectorEditor';
@@ -112,6 +113,7 @@ interface TitleMenuBarProps {
   onRedo: () => void;
   onAction: (actionId: string) => void;
   onOpenTemplates: () => void;
+  onOpenTemplateStudio?: () => void;
   onOpenAi: () => void;
   isHomeView: boolean;
   onToggleHomeView: () => void;
@@ -160,6 +162,7 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
   onRedo,
   onAction,
   onOpenTemplates,
+  onOpenTemplateStudio,
   onOpenAi,
   isHomeView,
   onToggleHomeView,
@@ -757,11 +760,23 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
             type="button"
             onClick={onOpenTemplates}
             title="New / Templates"
-            className="px-2 py-0.5 rounded text-[11px] font-medium bg-sky-600 hover:bg-sky-500 text-white flex items-center gap-1 whitespace-nowrap"
+            className="px-2 py-0.5 rounded text-[11px] font-medium bg-sky-600 hover:bg-sky-500 text-white flex items-center gap-1 whitespace-nowrap shrink-0"
           >
             <LayoutTemplate className="w-3 h-3" />
             <span className="hidden xl:inline">Templates</span>
           </button>
+
+          {onOpenTemplateStudio && (
+            <button
+              type="button"
+              onClick={onOpenTemplateStudio}
+              title="Template Studio — Fill & Replace, Brand Kit, Mail Merge, Print Sheet & Backup"
+              className="px-2 py-0.5 rounded text-[11px] font-medium border border-[var(--vm-border)] bg-[var(--vm-bg-elevated)] hover:border-sky-500/70 text-[var(--vm-text-primary)] flex items-center gap-1 whitespace-nowrap shrink-0"
+            >
+              <Wand2 className="w-3 h-3 text-sky-400" />
+              <span className="hidden 2xl:inline">Fill &amp; Merge</span>
+            </button>
+          )}
 
           <button
             type="button"

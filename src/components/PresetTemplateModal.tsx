@@ -86,6 +86,42 @@ function getScaledBoxSize(width: number, height: number, maxW = 58, maxH = 42): 
   return { w: Math.max(14, Math.round(maxH * ratio)), h: maxH };
 }
 
+const cardArtboardThumbCache = new Map<string, string>();
+
+function getCardArtboardThumbUrl(tpl: DesignTemplate, pageIdx: number): string {
+  if (pageIdx <= 0) return getTemplateThumbnailUrl(tpl);
+  const key = `${tpl.id}_p${pageIdx}`;
+  const cached = cardArtboardThumbCache.get(key);
+  if (cached) return cached;
+  const doc = tpl.build();
+  const ab = doc.artboards[Math.min(pageIdx, doc.artboards.length - 1)];
+  if (!ab) return getTemplateThumbnailUrl(tpl);
+  const url = renderScopedArtboardSvgUrl(doc, ab, key);
+  cardArtboardThumbCache.set(key, url);
+  return url;
+}
+
+const QUICK_TEMPLATE_LINKS: Array<{ label: string; category: string }> = [
+  { label: 'Visiting Cards', category: 'Visiting Card' },
+  { label: 'ID Cards', category: 'ID Card' },
+  { label: 'Booklets', category: 'Booklet & Catalog' },
+  { label: 'Banners', category: 'Banner' },
+];
+
+function matchesTemplateQuery(tpl: DesignTemplate, rawQuery: string): boolean {
+  const q = rawQuery.trim().toLowerCase();
+  if (!q) return true;
+  const haystack = `${tpl.name} ${tpl.category} ${tpl.description} ${tpl.width}x${tpl.height} ${tpl.width}×${tpl.height}`.toLowerCase();
+  if (haystack.includes(q)) return true;
+  const tokens = q.split(/\s+/).filter(Boolean);
+  return tokens.every((tok) => {
+    if (haystack.includes(tok)) return true;
+    // Handle common plurals like "ids", "cards", "booklets", "banners", "brochures", "flyers"
+    const stem = tok.length > 2 && tok.endsWith('s') ? tok.slice(0, -1) : tok;
+    return stem.length >= 2 && haystack.includes(stem);
+  });
+}
+
 export const PresetTemplateModal: React.FC<PresetTemplateModalProps> = ({
   isOpen,
   initialTab = 'documents',
@@ -107,6 +143,7 @@ export const PresetTemplateModal: React.FC<PresetTemplateModalProps> = ({
   const [previewTemplateId, setPreviewTemplateId] = useState<string | null>(null);
   const [previewArtboardIndex, setPreviewArtboardIndex] = useState(0);
   const [previewZoom, setPreviewZoom] = useState<PreviewZoom>('fit');
+  const [cardPages, setCardPages] = useState<Record<string, number>>({});
   const [brokenThumbIds, setBrokenThumbIds] = useState<Record<string, boolean>>({});
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [projectError, setProjectError] = useState<string | null>(null);
@@ -128,8 +165,10 @@ export const PresetTemplateModal: React.FC<PresetTemplateModalProps> = ({
   const [resolution, setResolution] = useState(300);
 
   useEffect(() => {
-    setCategory(mapInitialCategory(initialTab));
-  }, [initialTab]);
+    if (isOpen) {
+      setCategory(mapInitialCategory(initialTab));
+    }
+  }, [isOpen, initialTab]);
 
   useEffect(() => {
     if (!isOpen) {
@@ -171,17 +210,9 @@ export const PresetTemplateModal: React.FC<PresetTemplateModalProps> = ({
   }, [templateCategoryCounts]);
 
   const filteredDesignTemplates = useMemo(() => {
-    const q = templateSearch.trim().toLowerCase();
     return DESIGN_TEMPLATES.filter((t) => {
       const catOk = templateCat === 'All' || t.category === templateCat;
-      const qOk =
-        !q ||
-        t.name.toLowerCase().includes(q) ||
-        t.category.toLowerCase().includes(q) ||
-        t.description.toLowerCase().includes(q) ||
-        `${t.width}x${t.height}`.includes(q) ||
-        `${t.width}×${t.height}`.includes(q);
-      return catOk && qOk;
+      return catOk && matchesTemplateQuery(t, templateSearch);
     });
   }, [templateCat, templateSearch]);
 
@@ -207,14 +238,8 @@ export const PresetTemplateModal: React.FC<PresetTemplateModalProps> = ({
   }, [category, presetSearch]);
 
   const matchingTemplatesForPresetQuery = useMemo(() => {
-    const q = presetSearch.trim().toLowerCase();
-    if (!q) return 0;
-    return DESIGN_TEMPLATES.filter(
-      (t) =>
-        t.name.toLowerCase().includes(q) ||
-        t.category.toLowerCase().includes(q) ||
-        t.description.toLowerCase().includes(q)
-    ).length;
+    if (!presetSearch.trim()) return 0;
+    return DESIGN_TEMPLATES.filter((t) => matchesTemplateQuery(t, presetSearch)).length;
   }, [presetSearch]);
 
   const previewIndex = useMemo(
@@ -474,6 +499,27 @@ export const PresetTemplateModal: React.FC<PresetTemplateModalProps> = ({
                   )}
                 </div>
               </div>
+
+              {!presetSearch.trim() && (
+                <div className="flex items-center gap-2 overflow-x-auto pb-0.5 text-[11px]">
+                  <span className="text-[var(--vm-text-muted)] whitespace-nowrap shrink-0">Browse templates:</span>
+                  {QUICK_TEMPLATE_LINKS.map((item) => (
+                    <button
+                      key={item.category}
+                      type="button"
+                      onClick={() => {
+                        setTemplateCat(item.category);
+                        setTemplateSearch('');
+                        setTemplateLimit(48);
+                        setCategory('Templates');
+                      }}
+                      className="text-sky-400 hover:text-sky-300 font-medium whitespace-nowrap shrink-0 transition-colors"
+                    >
+                      {item.label} ({templateCategoryCounts.get(item.category) ?? 0})
+                    </button>
+                  ))}
+                </div>
+              )}
 
               {presetSearch.trim() && matchingTemplatesForPresetQuery > 0 && (
                 <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-md border border-[var(--vm-border)] bg-[var(--vm-bg-panel)] text-xs">
@@ -856,8 +902,9 @@ export const PresetTemplateModal: React.FC<PresetTemplateModalProps> = ({
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                     {visibleTemplates.map((tpl) => {
                       const hasFailed = Boolean(brokenThumbIds[tpl.id]);
-                      const multiPageLabel =
-                        tpl.artboards && tpl.artboards > 1 ? ` · ${tpl.artboards} pages` : '';
+                      const pageCount = tpl.artboards && tpl.artboards > 1 ? tpl.artboards : 1;
+                      const activeCardPage = Math.min(cardPages[tpl.id] ?? 0, pageCount - 1);
+                      const multiPageLabel = pageCount > 1 ? ` · ${pageCount} pages` : '';
                       return (
                         <article
                           key={tpl.id}
@@ -880,8 +927,8 @@ export const PresetTemplateModal: React.FC<PresetTemplateModalProps> = ({
                                 </div>
                               ) : (
                                 <img
-                                  src={getTemplateThumbnailUrl(tpl)}
-                                  alt={tpl.name}
+                                  src={getCardArtboardThumbUrl(tpl, activeCardPage)}
+                                  alt={`${tpl.name}${pageCount > 1 ? ` — Page ${activeCardPage + 1}` : ''}`}
                                   loading="lazy"
                                   referrerPolicy="no-referrer"
                                   onError={() =>
@@ -910,6 +957,29 @@ export const PresetTemplateModal: React.FC<PresetTemplateModalProps> = ({
                                 <span>Use Template</span>
                               </button>
                             </div>
+
+                            {pageCount > 1 && (
+                              <div className="absolute bottom-2 right-2 z-10 flex items-center gap-1 rounded bg-slate-900/80 p-0.5 backdrop-blur-xs">
+                                {Array.from({ length: pageCount }).map((_, idx) => (
+                                  <button
+                                    key={idx}
+                                    type="button"
+                                    aria-label={`Show page ${idx + 1} preview for ${tpl.name}`}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setCardPages((prev) => ({ ...prev, [tpl.id]: idx }));
+                                    }}
+                                    className={`px-1.5 py-0.5 rounded-[3px] text-[10px] font-mono-tabular leading-none transition-colors ${
+                                      activeCardPage === idx
+                                        ? 'bg-sky-500 text-white font-semibold'
+                                        : 'text-slate-200 hover:text-white'
+                                    }`}
+                                  >
+                                    P{idx + 1}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
                           </div>
 
                           {/* Card Body & Quick Action */}

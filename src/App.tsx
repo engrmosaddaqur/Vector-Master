@@ -18,6 +18,7 @@ import { QrGeneratorModal } from './components/QrGeneratorModal';
 import { RecolorArtworkModal } from './components/RecolorArtworkModal';
 import { StartWorkspace } from './components/StartWorkspace';
 import { StudioModalType, StudioModals } from './components/StudioModals';
+import { TemplateStudioModal, TemplateStudioTab } from './components/TemplateStudioModal';
 import { TitleMenuBar } from './components/TitleMenuBar';
 import { ToolsSidebar } from './components/ToolsSidebar';
 import { createDefaultFill, createNewDocument, createVectorObject } from './engine/documentFactory';
@@ -40,7 +41,12 @@ import {
   VectorDocument,
   ViewSettings,
 } from './engine/types';
-import { base64ToArrayBuffer, listCustomFonts } from './storage/projectStorage';
+import {
+  base64ToArrayBuffer,
+  clearAutosaveRecovery,
+  listCustomFonts,
+  loadAutosaveRecoveryAsync,
+} from './storage/projectStorage';
 import { exportDocument } from './export/exportEngine';
 import {
   extractEmbeddedVmpFromAiBuffer,
@@ -174,6 +180,12 @@ export default function App() {
   });
   const [printModalOpen, setPrintModalOpen] = useState<boolean>(false);
   const [recolorModalOpen, setRecolorModalOpen] = useState<boolean>(false);
+  const [templateStudio, setTemplateStudio] = useState<{ open: boolean; tab: TemplateStudioTab }>({
+    open: false,
+    tab: 'fill',
+  });
+  const [recoverableDoc, setRecoverableDoc] = useState<VectorDocument | null>(null);
+  const recoveryCheckedRef = useRef(false);
   const [toolsCollapsed, setToolsCollapsed] = useState<boolean>(false);
   const [panelsCollapsed, setPanelsCollapsed] = useState<boolean>(false);
   const [panelDockSide, setPanelDockSide] = useState<'left' | 'right'>('right');
@@ -212,6 +224,16 @@ export default function App() {
   useEffect(() => {
     void refreshCustomFonts();
   }, [refreshCustomFonts]);
+
+  useEffect(() => {
+    if (recoveryCheckedRef.current) return;
+    recoveryCheckedRef.current = true;
+    void loadAutosaveRecoveryAsync().then((saved) => {
+      if (saved && saved.id !== editor.doc.id && Object.keys(saved.objects).length > 0) {
+        setRecoverableDoc(saved);
+      }
+    });
+  }, [editor.doc.id]);
 
   useEffect(() => {
     const onResize = () => setIsMobile(window.innerWidth < 768);
@@ -2401,6 +2423,7 @@ export default function App() {
               onRedo={editor.redo}
               onAction={handleMenuAction}
               onOpenTemplates={() => setPresetModal({ open: true, tab: 'templates' })}
+              onOpenTemplateStudio={() => setTemplateStudio({ open: true, tab: 'fill' })}
               onOpenAi={() => {
                 editor.focusPanel('ai-assistant');
                 setIsHomeView(false);
@@ -3095,6 +3118,50 @@ export default function App() {
         onCreateDocument={(newDoc, label) => openDocumentInTab(newDoc, label)}
         onApplyPalette={editor.applyColorPaletteToSelection}
       />
+
+      <TemplateStudioModal
+        isOpen={templateStudio.open}
+        initialTab={templateStudio.tab}
+        doc={editor.doc}
+        onClose={() => setTemplateStudio((p) => ({ ...p, open: false }))}
+        onUpdateDoc={(nextDoc, label) => {
+          editor.commitDoc((d) => {
+            Object.assign(d, nextDoc);
+          }, label ?? 'Template Update');
+        }}
+        onOpenDocumentInTab={(newDoc, label) => openDocumentInTab(newDoc, label)}
+      />
+
+      {recoverableDoc && (
+        <div
+          className="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 px-4 py-2.5 rounded-lg bg-[var(--vm-bg-panel)] border border-sky-500/60 shadow-xl flex items-center gap-3 text-xs text-[var(--vm-text-primary)] max-w-[92vw]"
+          role="status"
+        >
+          <span className="truncate">
+            Unsaved session found: <strong>{recoverableDoc.name}</strong> ({Object.keys(recoverableDoc.objects).length} objects)
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              openDocumentInTab(recoverableDoc, `Recovered ${recoverableDoc.name}`);
+              setRecoverableDoc(null);
+            }}
+            className="px-2.5 py-1 rounded bg-sky-600 hover:bg-sky-500 text-white font-semibold whitespace-nowrap shrink-0"
+          >
+            Restore Session
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              clearAutosaveRecovery();
+              setRecoverableDoc(null);
+            }}
+            className="px-2 py-1 rounded border border-[var(--vm-border)] hover:bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)] whitespace-nowrap shrink-0"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       <StudioModals
         modal={studioModal}

@@ -422,3 +422,116 @@ export function deleteCustomFont(id: string): CustomFontAsset[] {
   }
   return next;
 }
+
+export async function loadAutosaveRecoveryAsync(): Promise<VectorDocument | null> {
+  try {
+    const db = await openDb();
+    try {
+      const row = await new Promise<{ id: string; doc?: VectorDocument } | undefined>((resolve, reject) => {
+        const tx = db.transaction(STORE_AUTOSAVE, 'readonly');
+        const req = tx.objectStore(STORE_AUTOSAVE).get('latest');
+        req.onsuccess = () => resolve(req.result as { id: string; doc?: VectorDocument } | undefined);
+        req.onerror = () => reject(req.error ?? new Error('Autosave read failed'));
+      });
+      const candidate = row?.doc;
+      if (
+        candidate &&
+        Array.isArray(candidate.artboards) &&
+        candidate.artboards.length > 0 &&
+        Array.isArray(candidate.layers) &&
+        candidate.layers.length > 0 &&
+        candidate.objects
+      ) {
+        return candidate;
+      }
+    } finally {
+      db.close();
+    }
+  } catch {
+    // Fall back to synchronous localStorage snapshot below
+  }
+  return loadAutosaveRecovery();
+}
+
+export interface StudioBackupPayload {
+  format: 'vector-master-backup';
+  version: 1;
+  exportedAt: string;
+  projects: VectorDocument[];
+  preferences?: EditorPreferences;
+  brandKit?: Record<string, unknown>;
+  customFonts?: CustomFontAsset[];
+}
+
+export async function exportStudioBackupJson(): Promise<{ json: string; projectCount: number }> {
+  const summaries = await listProjectsFromStore();
+  const projects: VectorDocument[] = [];
+  for (const s of summaries) {
+    const loaded = await loadProjectFromStore(s.id);
+    if (loaded) projects.push(loaded);
+  }
+  let brandKit: Record<string, unknown> | undefined;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const rawKit = localStorage.getItem('vm_brand_kit_v1');
+      if (rawKit) brandKit = JSON.parse(rawKit) as Record<string, unknown>;
+    }
+  } catch {
+    // Ignore malformed brand kit
+  }
+
+  const payload: StudioBackupPayload = {
+    format: 'vector-master-backup',
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    projects,
+    preferences: loadPreferences(),
+    brandKit,
+    customFonts: listCustomFonts(),
+  };
+  return { json: JSON.stringify(payload, null, 2), projectCount: projects.length };
+}
+
+export async function importStudioBackupJson(
+  jsonText: string
+): Promise<{ projectsRestored: number; brandKitRestored: boolean; fontsRestored: number }> {
+  const parsed = JSON.parse(jsonText) as Partial<StudioBackupPayload>;
+  if (!parsed || parsed.format !== 'vector-master-backup' || !Array.isArray(parsed.projects)) {
+    throw new Error('Invalid backup file. Expected a VECTOR MASTER JSON backup.');
+  }
+
+  let projectsRestored = 0;
+  for (const doc of parsed.projects) {
+    if (doc && doc.id && Array.isArray(doc.artboards) && Array.isArray(doc.layers) && doc.objects) {
+      await saveProjectToStore(doc);
+      projectsRestored += 1;
+    }
+  }
+
+  if (parsed.preferences && typeof parsed.preferences === 'object') {
+    savePreferences({ ...DEFAULT_PREFERENCES, ...parsed.preferences });
+  }
+
+  let brandKitRestored = false;
+  if (parsed.brandKit && typeof parsed.brandKit === 'object' && typeof localStorage !== 'undefined') {
+    try {
+      localStorage.setItem('vm_brand_kit_v1', JSON.stringify(parsed.brandKit));
+      brandKitRestored = true;
+    } catch {
+      // Ignore quota
+    }
+  }
+
+  let fontsRestored = 0;
+  if (Array.isArray(parsed.customFonts)) {
+    for (const f of parsed.customFonts) {
+      if (f && f.id && f.family && f.dataBase64) {
+        saveCustomFont(f);
+        fontsRestored += 1;
+      }
+    }
+  }
+
+  return { projectsRestored, brandKitRestored, fontsRestored };
+}
+

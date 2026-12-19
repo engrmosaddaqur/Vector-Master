@@ -15,7 +15,7 @@ files:
   - "!node_modules/**"
 win:
   icon: desktop/icon.ico
-  signExecutable: false
+  signAndEditExecutable: false
   target:
     - target: nsis
       arch:
