@@ -19,9 +19,13 @@ import { RecolorArtworkModal } from './components/RecolorArtworkModal';
 import { StartWorkspace } from './components/StartWorkspace';
 import { StudioModalType, StudioModals } from './components/StudioModals';
 import { TemplateStudioModal, TemplateStudioTab } from './components/TemplateStudioModal';
+import { ContextRibbon } from './components/ContextRibbon';
 import { TitleMenuBar } from './components/TitleMenuBar';
 import { ToolsLayoutMode, ToolsSidebar } from './components/ToolsSidebar';
 import { ExactShapeCreateParams, UniversalToolDialog } from './components/UniversalToolDialog';
+import { ExportRibbonState, TraceRibbonState } from './engine/controlBarSchema';
+import { ScreenMode, nextScreenMode } from './engine/toolStateSchema';
+import { traceImageObjectToVectors } from './engine/imageTraceEngine';
 import {
   createDefaultFill,
   createDefaultStroke,
@@ -53,10 +57,12 @@ import {
   ArrowHeadType,
   BlendModeType,
   CustomWorkspacePreset,
+  EditingMode,
   HistoryEntry,
   PanelId,
   PerspectiveMode,
   PolarPreset,
+  ProjectSummary,
   ToolId,
   UnitType,
   VectorDocument,
@@ -66,7 +72,9 @@ import {
   base64ToArrayBuffer,
   clearAutosaveRecovery,
   listCustomFonts,
+  listProjectsFromStore,
   loadAutosaveRecoveryAsync,
+  loadProjectFromStore,
 } from './storage/projectStorage';
 import { exportDocument } from './export/exportEngine';
 import {
@@ -78,6 +86,7 @@ import {
   readImageFileAsVectorObject,
   validateVmpProject,
 } from './import/fileImporter';
+import { parseVmPackage, serializeToVmString } from './engine/vmPackage';
 import { AiAssistantPanel } from './panels/AiAssistantPanel';
 import {
   ActionsPanel,
@@ -235,6 +244,101 @@ export default function App() {
   const [panelFloating, setPanelFloating] = useState<boolean>(false);
   const [ribbonCollapsed, setRibbonCollapsed] = useState<boolean>(false);
   const [customFontFamilies, setCustomFontFamilies] = useState<string[]>([]);
+  const [activeEditingMode, setActiveEditingMode] = useState<EditingMode>(() => {
+    try {
+      const saved = window.localStorage.getItem('vm_editing_mode_v1');
+      if (
+        saved === 'vector' ||
+        saved === 'text' ||
+        saved === 'pixel_trace' ||
+        saved === 'layout' ||
+        saved === 'export_prep'
+      ) {
+        return saved;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return 'vector';
+  });
+  const handleChangeEditingMode = useCallback((mode: EditingMode) => {
+    setActiveEditingMode(mode);
+    // Auto-show Context-Aware Ribbon when switching Editing Mode (guarded, no loop)
+    setRibbonCollapsed(false);
+    try {
+      window.localStorage.setItem('vm_editing_mode_v1', mode);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+  const [screenMode, setScreenMode] = useState<ScreenMode>('normal');
+  const cycleScreenMode = useCallback(() => {
+    setScreenMode((prev) => {
+      const next = nextScreenMode(prev);
+      if (next === 'normal') {
+        editor.setView((v) => ({ ...v, presentationMode: false }));
+        setPanelsCollapsed(false);
+        setToolsCollapsed(false);
+        editor.setStatusMessage('Screen Mode: Normal');
+      } else if (next === 'fullscreen-menus') {
+        editor.setView((v) => ({ ...v, presentationMode: false }));
+        setPanelsCollapsed(true);
+        setToolsCollapsed(true);
+        editor.setStatusMessage('Screen Mode: Full Screen with Menus (F)');
+      } else {
+        editor.setView((v) => ({ ...v, presentationMode: true }));
+        editor.setStatusMessage('Screen Mode: Full Screen — Press F or Esc to exit');
+      }
+      return next;
+    });
+  }, [editor]);
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isEditing =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+      if (isEditing) return;
+      if (e.key === 'f' || e.key === 'F') {
+        if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+          e.preventDefault();
+          cycleScreenMode();
+        }
+      } else if (e.key === 'Escape' && screenMode === 'fullscreen') {
+        setScreenMode('normal');
+        editor.setView((v) => ({ ...v, presentationMode: false }));
+        setPanelsCollapsed(false);
+        setToolsCollapsed(false);
+        editor.setStatusMessage('Screen Mode: Normal');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [cycleScreenMode, editor, screenMode]);
+  const [recentProjects, setRecentProjects] = useState<ProjectSummary[]>([]);
+  const lastSelectionRef = useRef<string[]>([]);
+
+  const refreshRecentProjects = useCallback(async () => {
+    try {
+      const list = await listProjectsFromStore();
+      setRecentProjects(list.slice(0, 8));
+    } catch {
+      // IndexedDB unavailable
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshRecentProjects();
+  }, [refreshRecentProjects]);
+
+  useEffect(() => {
+    if (editor.selectedIds.length > 0) {
+      lastSelectionRef.current = editor.selectedIds;
+    }
+  }, [editor.selectedIds]);
 
   const openVmpInputRef = useRef<HTMLInputElement>(null);
   const importFileInputRef = useRef<HTMLInputElement>(null);
@@ -836,6 +940,79 @@ export default function App() {
       if (mod && e.shiftKey && key === 'o' && editor.selectedObjects.some((o) => o.type === 'text')) {
         e.preventDefault();
         editor.expandSelectedToPaths();
+        return;
+      }
+      if (mod && !e.shiftKey && !e.altKey && key === 'w') {
+        e.preventDefault();
+        closeTab(activeTabId);
+        return;
+      }
+      if (mod && !e.shiftKey && !e.altKey && key === 'b') {
+        e.preventDefault();
+        editor.pasteClipboard(true);
+        editor.arrangeSelected('back');
+        return;
+      }
+      if (mod && !e.shiftKey && !e.altKey && key === 'r') {
+        e.preventDefault();
+        editor.setView((v) => ({ ...v, showRulers: !v.showRulers }));
+        return;
+      }
+      if (mod && !e.shiftKey && !e.altKey && key === 'u') {
+        e.preventDefault();
+        editor.setView((v) => ({ ...v, showSmartGuides: !v.showSmartGuides }));
+        return;
+      }
+      if (mod && e.altKey && !e.shiftKey && key === 'p') {
+        e.preventDefault();
+        setStudioModal('doc-setup');
+        return;
+      }
+      if (mod && e.shiftKey && !e.altKey && key === 'k') {
+        e.preventDefault();
+        setStudioModal('color-settings');
+        return;
+      }
+      if (mod && e.shiftKey && e.altKey && key === 'k') {
+        e.preventDefault();
+        setStudioModal('shortcuts');
+        return;
+      }
+      if (mod && e.altKey && key === 'y') {
+        e.preventDefault();
+        editor.setView((v) => ({ ...v, viewMode: v.viewMode === 'pixel' ? 'preview' : 'pixel' }));
+        return;
+      }
+      if (mod && e.altKey && key === 'a') {
+        e.preventDefault();
+        const ab = editor.activeArtboard;
+        const onAb = Object.values(editor.doc.objects)
+          .filter(
+            (o) =>
+              o.visible !== false &&
+              !o.locked &&
+              o.x + o.width >= ab.x &&
+              o.x <= ab.x + ab.width &&
+              o.y + o.height >= ab.y &&
+              o.y <= ab.y + ab.height
+          )
+          .map((o) => o.id);
+        editor.setSelectedIds(onAb);
+        editor.setStatusMessage(`Selected ${onAb.length} object(s) on active artboard`);
+        return;
+      }
+      if (mod && key === '6') {
+        e.preventDefault();
+        const prev = lastSelectionRef.current.filter((id) => Boolean(editor.doc.objects[id]));
+        if (prev.length > 0) {
+          editor.setSelectedIds(prev);
+          editor.setStatusMessage(`Reselected ${prev.length} object(s)`);
+        }
+        return;
+      }
+      if (mod && e.shiftKey && (e.key === '"' || e.key === "'")) {
+        e.preventDefault();
+        editor.setView((v) => ({ ...v, snapToGrid: !v.snapToGrid }));
         return;
       }
       if (e.key === 'Delete' || e.key === 'Backspace') {
@@ -1488,6 +1665,31 @@ export default function App() {
             else editor.setStatusMessage(`Saved ${res.location || `${editor.doc.name}.vmp`}`);
           }
           break;
+        case 'file:save-vm':
+        case 'file:export-vmpack': {
+          const fmt = actionId === 'file:export-vmpack' ? 'vmpack' : 'vm';
+          const ext = `.${fmt}`;
+          const serialized = serializeToVmString(editor.doc, fmt);
+          const safeName = `${editor.doc.name.replace(/[\\/:*?"<>|]+/g, '_')}${ext}`;
+          if (window.electronAPI?.saveVmpFile) {
+            const res = await window.electronAPI.saveVmpFile(safeName, serialized, { forceDialog: true });
+            if (typeof res === 'object' && res !== null && res.canceled) {
+              editor.setStatusMessage('Save cancelled');
+            } else {
+              editor.setStatusMessage(`Saved ${safeName} package`);
+            }
+          } else {
+            const blob = new Blob([serialized], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = safeName;
+            a.click();
+            URL.revokeObjectURL(url);
+            editor.setStatusMessage(`Exported ${safeName} (manifest + integrity hash)`);
+          }
+          break;
+        }
         case 'file:import':
           void triggerNativeOpenOrInput(importFileInputRef, false);
           break;
@@ -1511,6 +1713,18 @@ export default function App() {
           break;
         case 'file:close':
           closeTab(activeTabId);
+          break;
+        case 'file:close-all':
+          setTabs((prev) => prev.slice(0, 1));
+          setIsHomeView(true);
+          editor.setStatusMessage('Closed all documents');
+          break;
+        case 'file:place':
+          void triggerNativeOpenOrInput(importFileInputRef, false);
+          break;
+        case 'file:export-screens':
+          editor.focusPanel('export');
+          setIsHomeView(false);
           break;
         case 'file:exit':
           if (window.electronAPI?.close) window.electronAPI.close();
@@ -1576,12 +1790,64 @@ export default function App() {
         case 'edit:preferences':
           setStudioModal('preferences');
           break;
+        case 'edit:paste-in-back':
+          editor.pasteClipboard(true);
+          editor.arrangeSelected('back');
+          break;
+        case 'edit:find-replace':
+          setStudioModal('find-replace');
+          break;
+        case 'edit:color-settings':
+          setStudioModal('color-settings');
+          break;
+        case 'edit:prefs:general':
+        case 'edit:prefs:selection':
+        case 'edit:prefs:type':
+        case 'edit:prefs:units':
+        case 'edit:prefs:guides':
+        case 'edit:prefs:plugins': {
+          const sec = actionId.replace('edit:prefs:', '') as
+            | 'general'
+            | 'selection'
+            | 'type'
+            | 'units'
+            | 'guides'
+            | 'plugins';
+          editor.setPreferences((p) => ({ ...p, prefsSection: sec }));
+          setStudioModal('preferences');
+          break;
+        }
         case 'select:all':
           editor.selectAll();
           break;
+        case 'select:artboard': {
+          const ab = editor.activeArtboard;
+          const ids = Object.values(editor.doc.objects)
+            .filter(
+              (o) =>
+                o.visible !== false &&
+                !o.locked &&
+                o.x + o.width >= ab.x &&
+                o.x <= ab.x + ab.width &&
+                o.y + o.height >= ab.y &&
+                o.y <= ab.y + ab.height
+            )
+            .map((o) => o.id);
+          editor.setSelectedIds(ids);
+          editor.setStatusMessage(`Selected ${ids.length} object(s) on active artboard`);
+          break;
+        }
         case 'select:none':
           editor.deselectAll();
           break;
+        case 'select:reselect': {
+          const prev = lastSelectionRef.current.filter((id) => Boolean(editor.doc.objects[id]));
+          if (prev.length > 0) {
+            editor.setSelectedIds(prev);
+            editor.setStatusMessage(`Reselected ${prev.length} object(s)`);
+          }
+          break;
+        }
         case 'select:inverse':
           editor.selectInverse();
           break;
@@ -1609,6 +1875,14 @@ export default function App() {
         case 'select:type-path':
           editor.selectByCriteria('type', 'path');
           break;
+        case 'select:clipping-masks': {
+          const masks = Object.values(editor.doc.objects)
+            .filter((o) => o.type === 'group' && o.isClippingMask)
+            .map((o) => o.id);
+          editor.setSelectedIds(masks);
+          editor.setStatusMessage(`Selected ${masks.length} clipping mask(s)`);
+          break;
+        }
         case 'obj:flip-h':
           editor.flipSelected('horizontal');
           break;
@@ -1670,6 +1944,26 @@ export default function App() {
             editor.lockSelected();
           }
           break;
+        case 'obj:lock-above': {
+          const firstId = editor.selectedIds[0];
+          if (firstId) {
+            const firstObj = editor.doc.objects[firstId];
+            const layer = editor.doc.layers.find((l) => l.id === firstObj?.layerId);
+            if (layer) {
+              const idx = layer.objectIds.indexOf(firstId);
+              if (idx >= 0) {
+                const aboveIds = layer.objectIds.slice(idx + 1);
+                editor.commitDoc((d) => {
+                  for (const id of aboveIds) {
+                    if (d.objects[id]) d.objects[id].locked = true;
+                  }
+                }, 'Lock All Above');
+                editor.setStatusMessage(`Locked ${aboveIds.length} object(s) above selection`);
+              }
+            }
+          }
+          break;
+        }
         case 'obj:unlock-all':
           editor.unlockAll();
           break;
@@ -1873,7 +2167,17 @@ export default function App() {
           setIsHomeView(false);
           break;
         default:
-          if (actionId.startsWith('tool:dialog:transform:')) {
+          if (actionId.startsWith('file:open-recent:')) {
+            const pid = actionId.replace('file:open-recent:', '');
+            void loadProjectFromStore(pid).then((loaded) => {
+              if (loaded) {
+                openDocumentInTab(loaded, `Open ${loaded.name}`);
+                setIsHomeView(false);
+              } else {
+                editor.setStatusMessage('Recent project not found.');
+              }
+            });
+          } else if (actionId.startsWith('tool:dialog:transform:')) {
             const m = actionId.replace('tool:dialog:transform:', '') as TransformDialogMode;
             setUniversalDialog({ kind: 'transform', initialTab: m });
           } else if (actionId.startsWith('tool:dialog:shape:')) {
@@ -1907,6 +2211,49 @@ export default function App() {
           break;
         case 'type:align-right':
           editor.updateSelectedObjects({ textAlign: 'right' }, 'Align Text Right');
+          break;
+        case 'type:leading-up':
+          editor.updateSelectedObjects(
+            (o) => ({ lineHeight: Number(Math.min(3, (o.lineHeight ?? 1.25) + 0.1).toFixed(2)) }),
+            'Increase Leading'
+          );
+          break;
+        case 'type:leading-down':
+          editor.updateSelectedObjects(
+            (o) => ({ lineHeight: Number(Math.max(0.7, (o.lineHeight ?? 1.25) - 0.1).toFixed(2)) }),
+            'Decrease Leading'
+          );
+          break;
+        case 'type:tracking-up':
+          editor.updateSelectedObjects(
+            (o) => ({ letterSpacing: Math.min(200, (o.letterSpacing ?? 0) + 1) }),
+            'Loosen Tracking'
+          );
+          break;
+        case 'type:tracking-down':
+          editor.updateSelectedObjects(
+            (o) => ({ letterSpacing: Math.max(-20, (o.letterSpacing ?? 0) - 1) }),
+            'Tighten Tracking'
+          );
+          break;
+        case 'type:fit-headline':
+          editor.updateSelectedObjects((o) => {
+            if (o.type !== 'text' || !o.text) return {};
+            const targetW = Math.max(40, o.width);
+            const approxChars = Math.max(1, o.text.length);
+            const nextSize = Math.max(8, Math.min(240, Math.round((targetW / approxChars) * 1.65)));
+            return { fontSize: nextSize };
+          }, 'Fit Headline');
+          break;
+        case 'type:area-options':
+          editor.updateSelectedObjects(
+            (o) => (o.type === 'text' ? convertTextObjectMode(o, 'area') : {}),
+            'Area Type Options'
+          );
+          editor.focusPanel('paragraph');
+          break;
+        case 'type:create-outlines':
+          editor.expandSelectedToPaths();
           break;
         case 'type:bangla': {
           const layer = editor.doc.layers.find((l) => l.id === editor.doc.activeLayerId) ?? editor.doc.layers[0];
@@ -1953,6 +2300,40 @@ export default function App() {
               },
             }),
             'Toggle Blur'
+          );
+          break;
+        case 'fx:radial-blur':
+          editor.updateSelectedObjects(
+            (o) => ({
+              effects: {
+                ...o.effects,
+                blur: { enabled: true, radius: Math.max(8, (o.effects.blur?.radius ?? 0) + 4) },
+              },
+            }),
+            'Radial Blur'
+          );
+          break;
+        case 'fx:inner-glow':
+        case 'fx:feather':
+          editor.updateSelectedObjects(
+            (o) => ({
+              effects: {
+                ...o.effects,
+                blur: { enabled: true, radius: actionId === 'fx:feather' ? 6 : 3 },
+              },
+            }),
+            actionId === 'fx:feather' ? 'Feather' : 'Inner Glow'
+          );
+          break;
+        case 'fx:raster-settings':
+          setStudioModal('raster-effects');
+          break;
+        case 'fx:3d-extrude':
+        case 'fx:3d-revolve':
+        case 'fx:3d-inflate':
+          editor.focusPanel('appearance');
+          editor.setStatusMessage(
+            `Opened Appearance panel for ${actionId.replace('fx:3d-', '3D ').toUpperCase()}`
           );
           break;
         case 'fx:opacity-50':
@@ -2039,6 +2420,22 @@ export default function App() {
         case 'help:updates':
           editor.setStatusMessage('VECTOR MASTER v1.0 is up to date.');
           break;
+        case 'help:modes':
+          setStudioModal('editing-modes');
+          break;
+        case 'help:diagnostics':
+          setStudioModal('diagnostics');
+          break;
+        case 'window:ws:web-ui':
+          handleChangeEditingMode('layout');
+          editor.setView((v) => ({ ...v, snapToPixel: true, showGrid: true }));
+          editor.setStatusMessage('Workspace: Web & UI (Snap to Pixel enabled)');
+          break;
+        case 'window:ws:tracing':
+          handleChangeEditingMode('pixel_trace');
+          editor.setView((v) => ({ ...v, viewMode: 'pixel', snapToPixel: true }));
+          editor.setStatusMessage('Workspace: Tracing / Pixel Edit');
+          break;
         case 'dock:toggle-tools':
           setToolsCollapsed((v) => !v);
           break;
@@ -2069,6 +2466,37 @@ export default function App() {
           setPanelDockSide('right');
           setPanelFloating(false);
           break;
+        case 'pf:unite':
+        case 'pf:subtract':
+        case 'pf:intersect':
+        case 'pf:exclude':
+          editor.applyPathfinder(actionId.slice(3) as PathfinderOp);
+          break;
+        case 'type:italic':
+          editor.updateSelectedObjects(
+            (o) => ({ fontStyle: o.fontStyle === 'italic' ? 'normal' : 'italic' }),
+            'Toggle Italic'
+          );
+          break;
+        case 'type:underline':
+          editor.updateSelectedObjects(
+            (o) => ({ textDecoration: o.textDecoration === 'underline' ? 'none' : 'underline' }),
+            'Toggle Underline'
+          );
+          break;
+        case 'view:snap-grid':
+          editor.setView((v) => ({ ...v, snapToGrid: !v.snapToGrid }));
+          break;
+        case 'view:fit':
+          editor.zoomToFit();
+          break;
+        case 'obj:transform-again':
+          editor.duplicateSelected();
+          break;
+        case 'tool:crop':
+          editor.setActiveTool('knife');
+          editor.setStatusMessage('Use Knife / Crop tool or Clipping Mask to crop selection.');
+          break;
       }
     },
     [activeTabId, closeTab, editor]
@@ -2080,10 +2508,38 @@ export default function App() {
     if (!file) return;
     try {
       const text = await file.text();
-      const parsed = validateVmpProject(text);
-      openDocumentInTab(parsed, `Open ${file.name}`);
+      const lower = file.name.toLowerCase();
+      if (lower.endsWith('.vm') || lower.endsWith('.vmpack')) {
+        const res = parseVmPackage(text);
+        openDocumentInTab(res.doc, `Open ${file.name}`);
+        if (res.warnings.length > 0) {
+          editor.setStatusMessage(`Opened ${file.name} (${res.warnings.length} warning(s): ${res.warnings[0]})`);
+        } else {
+          editor.setStatusMessage(`Opened ${file.name} (v${res.manifest.schemaVersion}, verified)`);
+        }
+      } else {
+        // Auto-detect .vm/.vmpack envelope even if extension was renamed
+        let handled = false;
+        try {
+          const probe = JSON.parse(text) as { format?: string; manifest?: unknown };
+          if (probe && (probe.format === 'vm' || probe.format === 'vmpack' || probe.manifest)) {
+            const res = parseVmPackage(text);
+            openDocumentInTab(res.doc, `Open ${file.name}`);
+            if (res.warnings.length > 0) {
+              editor.setStatusMessage(`Opened ${file.name} (${res.warnings.length} warning(s))`);
+            }
+            handled = true;
+          }
+        } catch {
+          // fall through to legacy validator
+        }
+        if (!handled) {
+          const parsed = validateVmpProject(text);
+          openDocumentInTab(parsed, `Open ${file.name}`);
+        }
+      }
     } catch (err) {
-      editor.setStatusMessage(err instanceof Error ? err.message : 'Invalid .vmp file');
+      editor.setStatusMessage(err instanceof Error ? err.message : 'Invalid .vmp / .vm / .vmpack file');
     }
   };
 
@@ -2093,7 +2549,13 @@ export default function App() {
       const layer = editor.doc.layers.find((l) => l.id === editor.doc.activeLayerId) ?? editor.doc.layers[0];
 
       try {
-        if (ext === 'vmp') {
+        if (ext === 'vm' || ext === 'vmpack') {
+          const res = parseVmPackage(await file.text());
+          openDocumentInTab(res.doc, `Import ${file.name}`);
+          if (res.warnings.length > 0) {
+            editor.setStatusMessage(`Imported ${file.name} (${res.warnings.length} warning(s))`);
+          }
+        } else if (ext === 'vmp') {
           const parsed = validateVmpProject(await file.text());
           openDocumentInTab(parsed, `Import ${file.name}`);
         } else if (ext === 'svg') {
@@ -2467,7 +2929,7 @@ export default function App() {
 
   return (
     <>
-      <input ref={openVmpInputRef} type="file" accept=".vmp,application/json" className="hidden" onChange={handleOpenVmpFile} />
+      <input ref={openVmpInputRef} type="file" accept=".vmp,.vm,.vmpack,application/json" className="hidden" onChange={handleOpenVmpFile} />
       <input
         ref={importFileInputRef}
         type="file"
@@ -2635,6 +3097,11 @@ export default function App() {
               onSaveCustomWorkspace={() => setStudioModal('save-workspace')}
               onApplyCustomWorkspace={applyCustomWorkspace}
               onDeleteCustomWorkspace={deleteCustomWorkspace}
+              activeEditingMode={activeEditingMode}
+              onChangeEditingMode={handleChangeEditingMode}
+              hasLastSelection={lastSelectionRef.current.length > 0}
+              openTabsCount={tabs.length}
+              recentProjects={recentProjects}
               onOpenQrModal={() => setQrModalState({ open: true, targetPosition: null })}
               onInsertQuickQr={() => {
                 try {
@@ -2690,6 +3157,77 @@ export default function App() {
             />
           )}
 
+          {/* Phase 4: Context-Aware Ribbon (Mode & Selection Dynamic Sub-bar) */}
+          {!editor.view.presentationMode && !isHomeView && (
+            <ContextRibbon
+              doc={editor.doc}
+              activeArtboard={editor.activeArtboard}
+              selectedObjects={editor.selectedObjects}
+              activeEditingMode={activeEditingMode}
+              onChangeEditingMode={handleChangeEditingMode}
+              view={editor.view}
+              setView={editor.setView}
+              collapsed={ribbonCollapsed}
+              onToggleCollapse={() => setRibbonCollapsed((v) => !v)}
+              onAction={handleMenuAction}
+              onCommitDoc={editor.commitDoc}
+              onMutateDocSilent={editor.mutateDocSilent}
+              onAlign={editor.alignSelected}
+              onDistribute={editor.distributeSelected}
+              onTraceRaster={async (opts: TraceRibbonState) => {
+                const imgObj = editor.selectedObjects.find((o) => o.type === 'image');
+                if (!imgObj) {
+                  editor.setStatusMessage('Select a raster image first to trace.');
+                  return;
+                }
+                try {
+                  editor.setStatusMessage(`Tracing (${opts.preset})...`);
+                  const traced = await traceImageObjectToVectors(imgObj, editor.doc.activeLayerId || editor.doc.layers[0].id, {
+                    mode: opts.preset,
+                    threshold: opts.threshold,
+                    simplifyEpsilon: Math.max(0.4, (100 - opts.paths) / 20),
+                    smoothCurves: opts.corners < 75,
+                  });
+                  if (traced.length > 0) {
+                    editor.addObjects(traced, true, `Image Trace (${opts.preset})`);
+                    editor.setStatusMessage(`Traced ${traced.length} vector path(s)`);
+                  } else {
+                    editor.setStatusMessage('No vector contours detected. Try adjusting Threshold.');
+                  }
+                } catch (err) {
+                  editor.setStatusMessage(err instanceof Error ? err.message : 'Image trace failed');
+                }
+              }}
+              onQuickExport={async (opts: ExportRibbonState & { scope: 'selection' | 'artboard'; cleanSvg?: boolean }) => {
+                const res = await exportDocument(editor.doc, editor.selectedIds, {
+                  format: opts.format,
+                  scope: opts.scope,
+                  scale: opts.scale,
+                  transparentBg: opts.format !== 'pdf',
+                  backgroundColor: '#FFFFFF',
+                  quality: 0.92,
+                  filename: `${editor.doc.name}-${opts.scale}x`,
+                  printMarks: opts.trimBleed ? { cropMarks: true, bleedBox: true, registrationMarks: false, colorBars: false } : undefined,
+                });
+                if (!res.canceled) {
+                  editor.setStatusMessage(`Exported ${opts.format.toUpperCase()} @ ${opts.scale}x`);
+                }
+              }}
+              onAddArtboard={() => editor.addArtboard()}
+              onDeleteArtboard={() => {
+                if (editor.doc.artboards.length <= 1) return;
+                const activeId = editor.doc.activeArtboardId;
+                editor.commitDoc((d) => {
+                  d.artboards = d.artboards.filter((a) => a.id !== activeId);
+                  if (d.artboards.length > 0) d.activeArtboardId = d.artboards[0].id;
+                }, 'Delete Artboard');
+              }}
+              onFitArtboard={editor.zoomToFit}
+              onOpenPanel={(pid) => editor.focusPanel(pid as PanelId)}
+              onStatus={editor.setStatusMessage}
+            />
+          )}
+
           {/* Main View: Home Start Screen (Ref 1/2) OR Full Studio Workspace (Ref 4) */}
           {isHomeView ? (
             <StartWorkspace
@@ -2740,6 +3278,8 @@ export default function App() {
                     onPathfinder={editor.applyPathfinder}
                     onUngroup={editor.ungroupSelected}
                     onSelectShapeBuilder={() => editor.setActiveTool('shape-builder')}
+                    onMakeClippingMask={editor.createClippingMask}
+                    activeEditingMode={activeEditingMode}
                     onApplyGradient={editor.applyGradientPreset}
                     onApplyPalette={editor.applyColorPaletteToSelection}
                     onAddLayer={editor.addLayer}
@@ -2864,6 +3404,8 @@ export default function App() {
                     onToggleCollapse={() => setToolsCollapsed((v) => !v)}
                     layoutMode={toolsLayout}
                     onChangeLayoutMode={handleChangeToolsLayout}
+                    screenMode={screenMode}
+                    onCycleScreenMode={cycleScreenMode}
                   />
                 ) : null;
 
@@ -3379,6 +3921,9 @@ export default function App() {
         setPreferences={editor.setPreferences}
         onSaveCustomWorkspace={saveCustomWorkspace}
         onDeleteCustomWorkspace={deleteCustomWorkspace}
+        activeEditingMode={activeEditingMode}
+        onChangeEditingMode={handleChangeEditingMode}
+        onStatusMessage={editor.setStatusMessage}
       />
 
       <QrGeneratorModal

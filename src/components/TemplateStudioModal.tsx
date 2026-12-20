@@ -229,12 +229,24 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
     }
   }, [isOpen, initialTab, doc.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const autoMappedCsvKeyRef = useRef<string>('');
+
   useEffect(() => {
-    if (!isOpen) return;
-    if (parsedCsv.headers.length > 0 && Object.keys(fieldToColMap).length === 0) {
-      setFieldToColMap(suggestCsvColumnMap(parsedCsv.headers, textFields));
+    if (!isOpen) {
+      autoMappedCsvKeyRef.current = '';
+      return;
     }
-  }, [isOpen, parsedCsv.headers, textFields, fieldToColMap]);
+    if (parsedCsv.headers.length === 0) return;
+    const key = `${doc.id}:${parsedCsv.headers.join('\0')}`;
+    if (autoMappedCsvKeyRef.current === key) return;
+    if (Object.keys(fieldToColMap).length === 0) {
+      autoMappedCsvKeyRef.current = key;
+      const suggested = suggestCsvColumnMap(parsedCsv.headers, textFields);
+      if (Object.keys(suggested).length > 0) {
+        setFieldToColMap(suggested);
+      }
+    }
+  }, [isOpen, doc.id, parsedCsv.headers, textFields, fieldToColMap]);
 
   useEffect(() => {
     if (!isOpen) return;

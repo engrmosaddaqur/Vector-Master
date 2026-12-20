@@ -8,15 +8,22 @@ import {
   AlignStartVertical,
   ArrowLeftRight,
   Copy,
+  Crosshair,
   Eye,
   EyeOff,
+  FolderPlus,
+  Grid,
+  LayoutGrid,
+  List,
   Lock,
   Plus,
+  Scissors,
   Trash2,
   Unlock,
   Upload,
   Download,
 } from 'lucide-react';
+import { parseVmaseOrPaletteJson, serializeVmase } from '../engine/vmPackage';
 import { createMeshGridNodes, subdivideMeshGrid } from '../engine/advancedToolsEngine';
 import { VECTOR_BRUSH_PRESETS } from '../engine/brushEngine';
 import { PathfinderOp } from '../engine/booleanOps';
@@ -34,7 +41,7 @@ import {
   parseCssColorToHex,
   rgbToHex,
 } from '../engine/colorEngine';
-import { AlignMode, DistributeMode } from '../engine/documentFactory';
+import { AlignMode, DistributeMode, createVectorObject } from '../engine/documentFactory';
 import { traceImageObjectToVectors, ImageTraceMode } from '../engine/imageTraceEngine';
 import { BUILTIN_PATTERNS, renderPatternDefToSvg } from '../engine/patternEngine';
 import {
@@ -133,6 +140,7 @@ interface SharedPanelProps {
   onExpandToPaths?: () => void | Promise<void>;
   onUngroup?: () => void;
   onSelectShapeBuilder?: () => void;
+  onMakeClippingMask?: () => void;
 }
 
 export const PropertiesPanel: React.FC<SharedPanelProps> = ({
@@ -917,49 +925,328 @@ export const LayersPanel: React.FC<SharedPanelProps> = ({
   onAddLayer,
   onDeleteLayer,
   onDuplicateLayer,
+  onMakeClippingMask,
+  onStatus,
 }) => {
-  const [draggedLayerIdx, setDraggedLayerIdx] = useState<number | null>(null);
+  const [dragState, setDragState] = useState<
+    | { kind: 'layer'; fromIdx: number }
+    | { kind: 'obj'; oid: string; fromLayerId: string }
+    | null
+  >(null);
+  const [dropGuide, setDropGuide] = useState<{
+    targetId: string;
+    pos: 'before' | 'inside' | 'after';
+    blocked?: boolean;
+  } | null>(null);
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
+  const activeLayer = doc.layers.find((l) => l.id === doc.activeLayerId) ?? doc.layers[0];
+
+  const handleAddSublayer = () => {
+    const targetLayerId = doc.activeLayerId || doc.layers[0]?.id;
+    const layer = doc.layers.find((l) => l.id === targetLayerId);
+    if (!layer || layer.locked) {
+      onStatus?.('Unlock active layer before adding a sublayer.');
+      return;
+    }
+    const subId = nextId('grp');
+    onCommitDoc((d) => {
+      const lyr = d.layers.find((x) => x.id === targetLayerId);
+      if (!lyr) return;
+      const subName = `Sublayer ${Object.values(d.objects).filter((o) => o.type === 'group').length + 1}`;
+      d.objects[subId] = createVectorObject('group', lyr.id, {
+        id: subId,
+        name: subName,
+        x: 0,
+        y: 0,
+        width: 100,
+        height: 100,
+        visible: true,
+        locked: false,
+        fill: { type: 'none', color: '#FFFFFF' },
+        stroke: {
+          type: 'none',
+          color: '#0F172A',
+          width: 0,
+          dashArray: [],
+          lineCap: 'round',
+          lineJoin: 'round',
+          miterLimit: 4,
+          startArrow: 'none',
+          endArrow: 'none',
+        },
+        childrenIds: [],
+      });
+      lyr.objectIds.push(subId);
+    }, 'New Sublayer');
+    setSelectedIds([subId]);
+  };
+
+  const handleLocateSelected = () => {
+    if (selectedIds.length === 0) return;
+    const target = doc.objects[selectedIds[0]];
+    if (!target) return;
+    onCommitDoc((d) => {
+      d.activeLayerId = target.layerId;
+    }, 'Locate Object Layer');
+    onStatus?.(`Located "${target.name}"`);
+  };
+
+  const renderObjectRow = (oid: string, layerId: string, layerLocked: boolean, depth = 0): React.ReactNode => {
+    const obj = doc.objects[oid];
+    if (!obj) return null;
+    const isSel = selectedIds.includes(oid);
+    const isGroup = obj.type === 'group' && Array.isArray(obj.childrenIds);
+    const isExpanded = expandedGroups[oid] !== false;
+    const guideHere = dropGuide?.targetId === oid ? dropGuide : null;
+    const isLockedParent = layerLocked || obj.locked;
+
+    return (
+      <div key={oid} className="space-y-0.5">
+        <div
+          draggable={!obj.locked && !layerLocked}
+          onDragStart={(e) => {
+            e.stopPropagation();
+            setDragState({ kind: 'obj', oid, fromLayerId: layerId });
+          }}
+          onDragOver={(e) => {
+            if (!dragState || dragState.kind !== 'obj' || dragState.oid === oid) return;
+            e.preventDefault();
+            e.stopPropagation();
+            const rect = e.currentTarget.getBoundingClientRect();
+            const rel = (e.clientY - rect.top) / Math.max(1, rect.height);
+            const pos: 'before' | 'inside' | 'after' =
+              isGroup && rel > 0.25 && rel < 0.75 ? 'inside' : rel < 0.5 ? 'before' : 'after';
+            const blocked = pos === 'inside' && isLockedParent;
+            setDropGuide({ targetId: oid, pos, blocked });
+          }}
+          onDragLeave={() => setDropGuide((g) => (g?.targetId === oid ? null : g))}
+          onDrop={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (!dragState || dragState.kind !== 'obj' || dragState.oid === oid) {
+              setDragState(null);
+              setDropGuide(null);
+              return;
+            }
+            const rect = e.currentTarget.getBoundingClientRect();
+            const rel = (e.clientY - rect.top) / Math.max(1, rect.height);
+            const pos: 'before' | 'inside' | 'after' =
+              isGroup && rel > 0.25 && rel < 0.75 ? 'inside' : rel < 0.5 ? 'before' : 'after';
+            if ((pos === 'inside' && isLockedParent) || layerLocked) {
+              onStatus?.('Cannot drop into a locked layer or group.');
+              setDragState(null);
+              setDropGuide(null);
+              return;
+            }
+            const movingId = dragState.oid;
+            const fromLyrId = dragState.fromLayerId;
+            onCommitDoc((d) => {
+              const fromLyr = d.layers.find((x) => x.id === fromLyrId);
+              const toLyr = d.layers.find((x) => x.id === layerId);
+              const movingObj = d.objects[movingId];
+              if (!fromLyr || !toLyr || !movingObj) return;
+              // Remove from previous layer or parent group
+              fromLyr.objectIds = fromLyr.objectIds.filter((x) => x !== movingId);
+              for (const maybeGrp of Object.values(d.objects)) {
+                if (maybeGrp.childrenIds?.includes(movingId)) {
+                  maybeGrp.childrenIds = maybeGrp.childrenIds.filter((x) => x !== movingId);
+                }
+              }
+              movingObj.layerId = layerId;
+              if (pos === 'inside' && d.objects[oid]?.type === 'group') {
+                const grp = d.objects[oid];
+                grp.childrenIds = [...(grp.childrenIds ?? []), movingId];
+              } else {
+                const tIdx = toLyr.objectIds.indexOf(oid);
+                const insertAt = tIdx === -1 ? toLyr.objectIds.length : pos === 'before' ? tIdx + 1 : tIdx;
+                toLyr.objectIds.splice(insertAt, 0, movingId);
+              }
+            }, 'Reorder Layer Object');
+            setDragState(null);
+            setDropGuide(null);
+          }}
+          onClick={() => setSelectedIds([oid])}
+          style={{ paddingLeft: `${6 + depth * 12}px` }}
+          className={`relative flex items-center justify-between pr-1.5 py-1 rounded cursor-pointer text-[11px] transition-colors ${
+            isSel
+              ? 'bg-sky-500/20 text-sky-200'
+              : 'text-[var(--vm-text-secondary)] hover:bg-black/15'
+          } ${
+            guideHere?.pos === 'before'
+              ? 'border-t-2 border-t-sky-400'
+              : guideHere?.pos === 'after'
+                ? 'border-b-2 border-b-sky-400'
+                : guideHere?.pos === 'inside'
+                  ? guideHere.blocked
+                    ? 'ring-1 ring-rose-500 bg-rose-500/15'
+                    : 'ring-1 ring-sky-400 bg-sky-500/20'
+                  : ''
+          }`}
+        >
+          <span className="flex items-center gap-1.5 min-w-0 truncate">
+            {isGroup && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setExpandedGroups((prev) => ({ ...prev, [oid]: !(prev[oid] !== false) }));
+                }}
+                className="text-[9px] text-[var(--vm-text-muted)] w-3 shrink-0"
+              >
+                {isExpanded ? '▾' : '▸'}
+              </button>
+            )}
+            <span className="text-[9px] uppercase font-mono-tabular px-1 rounded bg-white/5 text-[var(--vm-text-muted)] shrink-0">
+              {obj.type === 'group' ? (obj.isClippingMask ? 'MSK' : 'GRP') : obj.type.slice(0, 3)}
+            </span>
+            <span className="truncate">{obj.name}</span>
+          </span>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              title="Toggle Visibility"
+              onClick={(e) => {
+                e.stopPropagation();
+                onCommitDoc((d) => {
+                  if (d.objects[oid]) d.objects[oid].visible = !d.objects[oid].visible;
+                }, 'Toggle Object Visibility');
+              }}
+            >
+              {obj.visible ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3 opacity-40" />}
+            </button>
+            <button
+              type="button"
+              title="Toggle Lock"
+              onClick={(e) => {
+                e.stopPropagation();
+                onCommitDoc((d) => {
+                  if (d.objects[oid]) d.objects[oid].locked = !d.objects[oid].locked;
+                }, 'Toggle Object Lock');
+              }}
+            >
+              {obj.locked ? <Lock className="w-3 h-3 text-amber-400" /> : <Unlock className="w-3 h-3 opacity-45" />}
+            </button>
+            {/* Illustrator-style double-ring Target / Selection Indicator */}
+            <button
+              type="button"
+              title="Target / Select Object"
+              onClick={(e) => {
+                e.stopPropagation();
+                setSelectedIds(e.shiftKey ? Array.from(new Set([...selectedIds, oid])) : [oid]);
+              }}
+              className={`w-3.5 h-3.5 rounded-full border flex items-center justify-center ${
+                isSel ? 'border-sky-400 ring-1 ring-sky-400/50 bg-sky-400/30' : 'border-[var(--vm-text-muted)]/50 hover:border-sky-400'
+              }`}
+            >
+              {isSel && <span className="w-1.5 h-1.5 rounded-full bg-sky-300" />}
+            </button>
+          </div>
+        </div>
+        {isGroup && isExpanded && obj.childrenIds && obj.childrenIds.length > 0 && (
+          <div className="space-y-0.5">
+            {[...obj.childrenIds].reverse().map((cid) => renderObjectRow(cid, layerId, isLockedParent, depth + 1))}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   return (
-    <div className="p-2 space-y-2 text-xs">
+    <div className="p-2 flex flex-col gap-2 text-xs h-full">
       <div className="flex items-center justify-between px-1">
         <span className="font-semibold text-[var(--vm-text-secondary)]">Layers ({doc.layers.length})</span>
-        <button
-          type="button"
-          onClick={onAddLayer}
-          className="px-2 py-1 rounded bg-sky-600 hover:bg-sky-500 text-white flex items-center gap-1 text-[11px]"
-        >
-          <Plus className="w-3 h-3" /> New Layer
-        </button>
+        <span className="text-[10px] font-mono-tabular text-[var(--vm-text-muted)]">
+          {selectedIds.length > 0 ? `${selectedIds.length} sel` : 'Drag to reorder'}
+        </span>
       </div>
 
-      <div className="space-y-1.5 max-h-80 overflow-y-auto">
+      <div className="space-y-1.5 flex-1 min-h-0 max-h-80 overflow-y-auto pr-0.5">
         {doc.layers.map((layer, idx) => {
           const isActive = layer.id === doc.activeLayerId;
+          const layerGuide = dropGuide?.targetId === layer.id ? dropGuide : null;
+          const childSet = new Set<string>();
+          for (const oid of layer.objectIds) {
+            const o = doc.objects[oid];
+            if (o?.childrenIds) o.childrenIds.forEach((cid) => childSet.add(cid));
+          }
+          const topLevelIds = layer.objectIds.filter((oid) => !childSet.has(oid));
+          const hasSelectedChild = layer.objectIds.some((oid) => selectedIds.includes(oid));
+
           return (
             <div
               key={layer.id}
               draggable
-              onDragStart={() => setDraggedLayerIdx(idx)}
-              onDragOver={(e) => e.preventDefault()}
-              onDrop={() => {
-                if (draggedLayerIdx === null || draggedLayerIdx === idx) return;
-                onCommitDoc((draft) => {
-                  const [moved] = draft.layers.splice(draggedLayerIdx, 1);
-                  draft.layers.splice(idx, 0, moved);
-                }, 'Reorder Layers');
-                setDraggedLayerIdx(null);
+              onDragStart={() => setDragState({ kind: 'layer', fromIdx: idx })}
+              onDragOver={(e) => {
+                if (!dragState) return;
+                e.preventDefault();
+                const rect = e.currentTarget.getBoundingClientRect();
+                const rel = (e.clientY - rect.top) / Math.max(1, rect.height);
+                const pos: 'before' | 'inside' | 'after' =
+                  dragState.kind === 'obj' && rel > 0.2 && rel < 0.8 ? 'inside' : rel < 0.5 ? 'before' : 'after';
+                setDropGuide({ targetId: layer.id, pos, blocked: dragState.kind === 'obj' && layer.locked });
               }}
-              className={`rounded-lg border transition-colors ${
+              onDragLeave={() => setDropGuide((g) => (g?.targetId === layer.id ? null : g))}
+              onDrop={(e) => {
+                e.preventDefault();
+                if (!dragState) return;
+                if (dragState.kind === 'layer') {
+                  if (dragState.fromIdx !== idx) {
+                    onCommitDoc((draft) => {
+                      const [moved] = draft.layers.splice(dragState.fromIdx, 1);
+                      draft.layers.splice(idx, 0, moved);
+                    }, 'Reorder Layers');
+                  }
+                } else if (dragState.kind === 'obj') {
+                  if (layer.locked) {
+                    onStatus?.('Cannot drop into a locked layer.');
+                  } else {
+                    const movingId = dragState.oid;
+                    const fromLyrId = dragState.fromLayerId;
+                    onCommitDoc((d) => {
+                      const fromLyr = d.layers.find((x) => x.id === fromLyrId);
+                      const toLyr = d.layers.find((x) => x.id === layer.id);
+                      const movingObj = d.objects[movingId];
+                      if (!fromLyr || !toLyr || !movingObj) return;
+                      fromLyr.objectIds = fromLyr.objectIds.filter((x) => x !== movingId);
+                      for (const g of Object.values(d.objects)) {
+                        if (g.childrenIds?.includes(movingId)) {
+                          g.childrenIds = g.childrenIds.filter((x) => x !== movingId);
+                        }
+                      }
+                      movingObj.layerId = layer.id;
+                      toLyr.objectIds.push(movingId);
+                    }, 'Move Object to Layer');
+                  }
+                }
+                setDragState(null);
+                setDropGuide(null);
+              }}
+              className={`relative rounded-lg border overflow-hidden transition-colors ${
                 isActive ? 'border-sky-500/60 bg-sky-500/10' : 'border-[var(--vm-border)] bg-[var(--vm-bg-elevated)]'
+              } ${
+                layerGuide?.pos === 'before'
+                  ? 'border-t-2 border-t-sky-400'
+                  : layerGuide?.pos === 'after'
+                    ? 'border-b-2 border-b-sky-400'
+                    : layerGuide?.pos === 'inside'
+                      ? layerGuide.blocked
+                        ? 'ring-1 ring-rose-500'
+                        : 'ring-1 ring-sky-400'
+                      : ''
               }`}
             >
+              {/* 3px Left Color Tag Bar */}
+              <span
+                aria-hidden
+                className="absolute left-0 top-0 bottom-0 w-[3px]"
+                style={{ backgroundColor: layer.color }}
+              />
               <div
-                className="flex items-center justify-between px-2 py-1.5 cursor-pointer gap-1"
+                className="flex items-center justify-between pl-2.5 pr-1.5 py-1.5 cursor-pointer gap-1"
                 onClick={() => onCommitDoc((d) => { d.activeLayerId = layer.id; }, 'Select Layer')}
               >
                 <div className="flex items-center gap-1.5 min-w-0 flex-1">
-                  <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: layer.color }} />
                   <input
                     type="text"
                     value={layer.name}
@@ -1012,72 +1299,86 @@ export const LayersPanel: React.FC<SharedPanelProps> = ({
                     }}
                     className="p-1 rounded hover:bg-black/15"
                   >
-                    <Copy className="w-3.5 h-3.5 opacity-70" />
+                    <Copy className="w-3 h-3 opacity-70" />
                   </button>
-                  {doc.layers.length > 1 && (
-                    <button
-                      type="button"
-                      title="Delete Layer"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onDeleteLayer(layer.id);
-                      }}
-                      className="p-1 rounded hover:bg-rose-500/20 text-rose-400"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  )}
+                  {/* Illustrator-style double-ring Layer Target Indicator */}
+                  <button
+                    type="button"
+                    title="Select All on Layer"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (!layer.locked) {
+                        setSelectedIds(layer.objectIds.filter((oid) => Boolean(doc.objects[oid]) && !doc.objects[oid].locked));
+                      }
+                    }}
+                    className={`ml-0.5 w-3.5 h-3.5 rounded-full border flex items-center justify-center ${
+                      hasSelectedChild ? 'border-sky-400 ring-1 ring-sky-400/50 bg-sky-400/20' : 'border-[var(--vm-text-muted)]/60 hover:border-sky-400'
+                    }`}
+                  >
+                    {hasSelectedChild && <span className="w-1.5 h-1.5 rounded-full bg-sky-400" />}
+                  </button>
                 </div>
               </div>
 
-              {/* Layer objects list */}
-              {layer.objectIds.length > 0 && (
-                <div className="border-t border-[var(--vm-border-subtle)] px-2 py-1 space-y-0.5 max-h-36 overflow-y-auto">
-                  {[...layer.objectIds].reverse().map((oid) => {
-                    const obj = doc.objects[oid];
-                    if (!obj) return null;
-                    const isSel = selectedIds.includes(oid);
-                    return (
-                      <div
-                        key={oid}
-                        onClick={() => setSelectedIds([oid])}
-                        className={`flex items-center justify-between px-1.5 py-1 rounded cursor-pointer text-[11px] ${
-                          isSel ? 'bg-sky-500/25 text-sky-300' : 'text-[var(--vm-text-secondary)] hover:bg-black/10'
-                        }`}
-                      >
-                        <span className="truncate">{obj.name}</span>
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onCommitDoc((d) => {
-                                if (d.objects[oid]) d.objects[oid].visible = !d.objects[oid].visible;
-                              }, 'Toggle Object Visibility');
-                            }}
-                          >
-                            {obj.visible ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3 opacity-40" />}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onCommitDoc((d) => {
-                                if (d.objects[oid]) d.objects[oid].locked = !d.objects[oid].locked;
-                              }, 'Toggle Object Lock');
-                            }}
-                          >
-                            {obj.locked ? <Lock className="w-3 h-3 text-amber-400" /> : <Unlock className="w-3 h-3 opacity-50" />}
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
+              {/* Layer hierarchy objects */}
+              {topLevelIds.length > 0 && (
+                <div className="border-t border-[var(--vm-border-subtle)] pl-1 pr-1 py-1 space-y-0.5 max-h-40 overflow-y-auto">
+                  {[...topLevelIds].reverse().map((oid) => renderObjectRow(oid, layer.id, layer.locked, 0))}
                 </div>
               )}
             </div>
           );
         })}
+      </div>
+
+      {/* Footer Actions: New Sublayer, New Layer, Make Clipping Mask, Locate Object, Delete */}
+      <div className="pt-1.5 border-t border-[var(--vm-border-subtle)] flex items-center justify-between gap-1 shrink-0">
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            title="New Sublayer"
+            onClick={handleAddSublayer}
+            className="p-1.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500 text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)]"
+          >
+            <FolderPlus className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            title="New Layer"
+            onClick={onAddLayer}
+            className="p-1.5 rounded bg-sky-600 hover:bg-sky-500 text-white"
+          >
+            <Plus className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            title="Make Clipping Mask"
+            disabled={selectedIds.length < 2 || !onMakeClippingMask}
+            onClick={() => onMakeClippingMask?.()}
+            className="p-1.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500 text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] disabled:opacity-35"
+          >
+            <Scissors className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            title="Locate Selected Object"
+            disabled={selectedIds.length === 0}
+            onClick={handleLocateSelected}
+            className="p-1.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500 text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] disabled:opacity-35"
+          >
+            <Crosshair className="w-3.5 h-3.5" />
+          </button>
+        </div>
+        {activeLayer && doc.layers.length > 1 && (
+          <button
+            type="button"
+            title={`Delete ${activeLayer.name}`}
+            onClick={() => onDeleteLayer(activeLayer.id)}
+            className="p-1.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-rose-500 text-rose-400"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+          </button>
+        )}
       </div>
     </div>
   );
@@ -1553,6 +1854,7 @@ export const SwatchesPanel: React.FC<SharedPanelProps> = ({
   selectedObjects,
   onCommitDoc,
   onUpdateSelected,
+  onApplyGradient,
   defaultFillColor = '#38BDF8',
   defaultStrokeColor = '#0F172A',
   activeSwatchTarget,
@@ -1562,10 +1864,13 @@ export const SwatchesPanel: React.FC<SharedPanelProps> = ({
   onOpenRecolor,
   onCreatePattern,
   onUpdateGlobalSwatch,
+  onStatus,
 }) => {
   const [importError, setImportError] = useState<string | null>(null);
   const [localTarget, setLocalTarget] = useState<'fill' | 'stroke'>('fill');
   const [editingGlobalId, setEditingGlobalId] = useState<string | null>(null);
+  const [filterKind, setFilterKind] = useState<'all' | 'colors' | 'gradients' | 'patterns'>('all');
+  const [viewMode, setViewMode] = useState<'small' | 'large' | 'list'>('small');
   const target = activeSwatchTarget ?? localTarget;
   const setTarget = (t: 'fill' | 'stroke') => {
     setLocalTarget(t);
@@ -1580,6 +1885,43 @@ export const SwatchesPanel: React.FC<SharedPanelProps> = ({
     onCommitDoc((d) => {
       d.swatches.push({ id: nextId('sw'), name: color, color, custom: true, isGlobal: true });
     }, 'Save Global Swatch');
+  };
+
+  const handleAddColorGroup = () => {
+    const baseColors = selectedObjects.length > 0
+      ? Array.from(new Set(selectedObjects.map((o) => normalizeHex(o.fill.color))))
+      : ['#1A73E8', '#38BDF8', '#0EA5E9'];
+    onCommitDoc((d) => {
+      baseColors.forEach((hex, idx) => {
+        if (!d.swatches.some((s) => normalizeHex(s.color) === hex)) {
+          d.swatches.push({ id: nextId('sw'), name: `Group ${idx + 1} ${hex}`, color: hex, custom: true, isGlobal: true });
+        }
+      });
+    }, 'Add Swatch Group');
+    onStatus?.(`Added ${baseColors.length} swatch(es) to document palette.`);
+  };
+
+  const handleDeleteUnused = () => {
+    const usedHexes = new Set<string>();
+    const usedGlobalIds = new Set<string>();
+    for (const o of Object.values(doc.objects)) {
+      if (o.fill?.type === 'solid') {
+        usedHexes.add(normalizeHex(o.fill.color));
+        if (o.fill.globalSwatchId) usedGlobalIds.add(o.fill.globalSwatchId);
+      }
+      if (o.stroke?.type === 'solid') {
+        usedHexes.add(normalizeHex(o.stroke.color));
+        if (o.stroke.globalSwatchId) usedGlobalIds.add(o.stroke.globalSwatchId);
+      }
+    }
+    const before = doc.swatches.length;
+    onCommitDoc((d) => {
+      d.swatches = d.swatches.filter(
+        (s) => !s.custom || usedGlobalIds.has(s.id) || usedHexes.has(normalizeHex(s.color))
+      );
+    }, 'Delete Unused Swatches');
+    const removed = before - doc.swatches.filter((s) => !s.custom || usedGlobalIds.has(s.id) || usedHexes.has(normalizeHex(s.color))).length;
+    onStatus?.(`Removed ${removed} unused custom swatch(es).`);
   };
 
   const applySwatch = (sw: { id: string; name: string; color: string; isGlobal?: boolean }) => {
@@ -1609,33 +1951,57 @@ export const SwatchesPanel: React.FC<SharedPanelProps> = ({
     }
   };
 
-  const handleExportPalette = () => {
-    const blob = new Blob([JSON.stringify(doc.swatches, null, 2)], { type: 'application/json' });
+  const handleExportVmase = () => {
+    const content = serializeVmase(doc.swatches, `${doc.name} Swatches`);
+    const blob = new Blob([content], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${doc.name}-swatches.json`;
+    a.download = `${doc.name}-palette.vmase`;
     a.click();
     URL.revokeObjectURL(url);
+    onStatus?.(`Exported ${doc.name}-palette.vmase`);
   };
 
   const editingSwatch = editingGlobalId ? doc.swatches.find((s) => s.id === editingGlobalId) : undefined;
+  const docGradList = Object.values(doc.gradients ?? {});
+  const gradients = docGradList.length > 0 ? docGradList : GRADIENT_PRESETS;
+  const patterns = Object.values(doc.patterns ?? BUILTIN_PATTERNS);
 
   return (
-    <div className="p-3 space-y-3 text-xs">
+    <div className="p-2.5 space-y-2.5 text-xs">
       {importError && (
         <div className="p-2 rounded bg-rose-500/15 border border-rose-500/30 text-rose-300 text-[11px]">
           {importError}
         </div>
       )}
-      <div className="flex items-center justify-between gap-1">
+
+      {/* Top Action Bar */}
+      <div className="flex items-center justify-between gap-1 flex-wrap">
         <div className="flex items-center gap-1">
           <button
             type="button"
             onClick={handleSaveCurrent}
-            className="px-2 py-1 rounded bg-sky-600 hover:bg-sky-500 text-white text-[11px] flex items-center gap-1"
+            title="Add Selected Fill/Stroke as Global Swatch"
+            className="px-2 py-1 rounded bg-sky-600 hover:bg-sky-500 text-white text-[10px] font-medium flex items-center gap-1"
           >
-            <Plus className="w-3 h-3" /> Save Swatch
+            <Plus className="w-3 h-3" /> Swatch
+          </button>
+          <button
+            type="button"
+            onClick={handleAddColorGroup}
+            title="Add Color Group from Selection"
+            className="p-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500"
+          >
+            <FolderPlus className="w-3 h-3" />
+          </button>
+          <button
+            type="button"
+            onClick={handleDeleteUnused}
+            title="Delete Unused Custom Swatches"
+            className="p-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-rose-500 text-rose-400"
+          >
+            <Trash2 className="w-3 h-3" />
           </button>
           <div className="flex rounded bg-[var(--vm-bg-elevated)] p-0.5 border border-[var(--vm-border)]">
             <button
@@ -1659,17 +2025,17 @@ export const SwatchesPanel: React.FC<SharedPanelProps> = ({
             <button
               type="button"
               onClick={onOpenRecolor}
-              title="Recolor Artwork (Hue Wheel & Color Remapping)"
-              className="px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500 text-[10px] font-medium"
+              title="Recolor Artwork"
+              className="px-1.5 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500 text-[10px] font-medium"
             >
               Recolor
             </button>
           )}
-          <label className="p-1.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] cursor-pointer" title="Import Palette JSON">
+          <label className="p-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] cursor-pointer hover:border-sky-500" title="Import .vmase / JSON Palette">
             <Upload className="w-3 h-3" />
             <input
               type="file"
-              accept=".json"
+              accept=".vmase,.json"
               className="hidden"
               onChange={async (e) => {
                 const file = e.target.files?.[0];
@@ -1677,124 +2043,202 @@ export const SwatchesPanel: React.FC<SharedPanelProps> = ({
                 if (!file) return;
                 try {
                   setImportError(null);
-                  const arr = JSON.parse(await file.text());
-                  if (!Array.isArray(arr)) {
-                    setImportError('Palette JSON must be an array of hex colors or swatch objects.');
-                    return;
-                  }
-                  const imported: Array<{ name: string; color: string }> = [];
-                  arr.forEach((c) => {
-                    if (typeof c === 'string') {
-                      const hex = parseCssColorToHex(c);
-                      imported.push({ name: hex, color: hex });
-                    } else if (c && typeof c === 'object' && typeof c.color === 'string') {
-                      const hex = parseCssColorToHex(c.color);
-                      imported.push({ name: typeof c.name === 'string' && c.name ? c.name : hex, color: hex });
-                    }
-                  });
+                  const imported = parseVmaseOrPaletteJson(await file.text());
                   if (imported.length === 0) {
-                    setImportError('No valid colors found in palette JSON.');
+                    setImportError('No valid colors found in palette file.');
                     return;
                   }
                   onCommitDoc((d) => {
                     imported.forEach((sw) => {
-                      d.swatches.push({ id: nextId('sw'), name: sw.name, color: sw.color, custom: true });
+                      const hex = parseCssColorToHex(sw.color);
+                      d.swatches.push({
+                        id: nextId('sw'),
+                        name: sw.name || hex,
+                        color: hex,
+                        custom: true,
+                        isGlobal: sw.isGlobal,
+                        isSpot: sw.isSpot,
+                      });
                     });
-                  }, 'Import Swatches');
+                  }, 'Import .vmase Palette');
+                  onStatus?.(`Imported ${imported.length} swatches from ${file.name}`);
                 } catch {
-                  setImportError('Invalid JSON palette file.');
+                  setImportError('Invalid .vmase / JSON palette file.');
                 }
               }}
             />
           </label>
           <button
             type="button"
-            onClick={handleExportPalette}
-            title="Export Palette JSON"
-            className="p-1.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)]"
+            onClick={handleExportVmase}
+            title="Export .vmase Swatch Palette"
+            className="p-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500"
           >
             <Download className="w-3 h-3" />
           </button>
         </div>
       </div>
 
-      <div className="grid grid-cols-6 gap-1.5">
-        {doc.swatches.map((sw) => (
-          <div key={sw.id} className="group relative">
+      {/* Filter & View Mode Row */}
+      <div className="flex items-center justify-between gap-1 border-b border-[var(--vm-border-subtle)] pb-1.5">
+        <div className="flex items-center gap-0.5">
+          {(
+            [
+              ['all', 'All'],
+              ['colors', 'Colors'],
+              ['gradients', 'Grads'],
+              ['patterns', 'Pats'],
+            ] as const
+          ).map(([id, label]) => (
             <button
+              key={id}
               type="button"
-              title={`${sw.name}${sw.isGlobal ? ' (Global)' : ''}${sw.isSpot ? ' (Spot Ink)' : ''} — Double-click to live-edit Global`}
-              onClick={() => applySwatch(sw)}
-              onDoubleClick={() => setEditingGlobalId(sw.id)}
-              className="w-full aspect-square rounded border border-white/20 hover:scale-105 transition-transform relative overflow-hidden"
-              style={{ backgroundColor: sw.color }}
+              onClick={() => setFilterKind(id)}
+              className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
+                filterKind === id
+                  ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
+                  : 'text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)]'
+              }`}
             >
-              {sw.isGlobal && (
-                <span
-                  aria-label="Global Swatch"
-                  className="absolute bottom-0 left-0 w-0 h-0 border-b-[9px] border-r-[9px] border-b-white border-r-transparent"
-                />
-              )}
-              {sw.isSpot && (
-                <span
-                  aria-label="Spot Color"
-                  className="absolute bottom-0 right-0 w-2.5 h-2.5 bg-white text-[7px] font-bold text-slate-900 flex items-center justify-center leading-none rounded-tl-xs"
+              {label}
+            </button>
+          ))}
+        </div>
+        <div className="flex items-center gap-0.5">
+          <button
+            type="button"
+            title="Small Thumbnails"
+            onClick={() => setViewMode('small')}
+            className={`p-1 rounded ${viewMode === 'small' ? 'bg-sky-500/20 text-sky-300' : 'text-[var(--vm-text-muted)]'}`}
+          >
+            <Grid className="w-3 h-3" />
+          </button>
+          <button
+            type="button"
+            title="Large Thumbnails"
+            onClick={() => setViewMode('large')}
+            className={`p-1 rounded ${viewMode === 'large' ? 'bg-sky-500/20 text-sky-300' : 'text-[var(--vm-text-muted)]'}`}
+          >
+            <LayoutGrid className="w-3 h-3" />
+          </button>
+          <button
+            type="button"
+            title="List View"
+            onClick={() => setViewMode('list')}
+            className={`p-1 rounded ${viewMode === 'list' ? 'bg-sky-500/20 text-sky-300' : 'text-[var(--vm-text-muted)]'}`}
+          >
+            <List className="w-3 h-3" />
+          </button>
+        </div>
+      </div>
+
+      {/* Color Swatches */}
+      {(filterKind === 'all' || filterKind === 'colors') && (
+        <div
+          className={
+            viewMode === 'list'
+              ? 'space-y-1 max-h-48 overflow-y-auto'
+              : viewMode === 'large'
+                ? 'grid grid-cols-4 gap-1.5'
+                : 'grid grid-cols-6 gap-1.5'
+          }
+        >
+          {doc.swatches.map((sw) =>
+            viewMode === 'list' ? (
+              <div
+                key={sw.id}
+                onClick={() => applySwatch(sw)}
+                onDoubleClick={() => setEditingGlobalId(sw.id)}
+                className="flex items-center justify-between gap-2 px-1.5 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500 cursor-pointer"
+              >
+                <span className="flex items-center gap-2 min-w-0">
+                  <span className="w-4 h-4 rounded-xs border border-white/20 shrink-0" style={{ backgroundColor: sw.color }} />
+                  <span className="truncate text-[11px]">{sw.name}</span>
+                </span>
+                <span className="flex items-center gap-1 shrink-0 font-mono-tabular text-[9px] text-[var(--vm-text-muted)]">
+                  {sw.isGlobal && <span className="text-emerald-400">G</span>}
+                  {sw.isSpot && <span className="text-sky-400">S</span>}
+                  <span>{doc.colorMode}</span>
+                </span>
+              </div>
+            ) : (
+              <div key={sw.id} className="group relative">
+                <button
+                  type="button"
+                  title={`${sw.name}${sw.isGlobal ? ' (Global)' : ''}${sw.isSpot ? ' (Spot Ink)' : ''} — Double-click to live-edit`}
+                  onClick={() => applySwatch(sw)}
+                  onDoubleClick={() => setEditingGlobalId(sw.id)}
+                  className="w-full aspect-square rounded border border-white/20 hover:scale-105 transition-transform relative overflow-hidden"
+                  style={{ backgroundColor: sw.color }}
+                >
+                  {sw.isGlobal && (
+                    <span
+                      aria-label="Global Swatch"
+                      className="absolute bottom-0 left-0 w-0 h-0 border-b-[9px] border-r-[9px] border-b-white border-r-transparent"
+                    />
+                  )}
+                  {sw.isSpot && (
+                    <span
+                      aria-label="Spot Color"
+                      className="absolute bottom-0 right-0 w-2.5 h-2.5 bg-white text-[7px] font-bold text-slate-900 flex items-center justify-center leading-none rounded-tl-xs"
+                    >
+                      S
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  title={sw.isGlobal ? 'Unmark Global Swatch' : 'Make Global Swatch'}
+                  onClick={() =>
+                    onCommitDoc((d) => {
+                      const found = d.swatches.find((x) => x.id === sw.id);
+                      if (found) found.isGlobal = !found.isGlobal;
+                    }, 'Toggle Global Swatch')
+                  }
+                  className={`hidden group-hover:flex absolute -bottom-1 -left-1 w-4 h-4 rounded-full items-center justify-center text-[8px] font-bold border ${
+                    sw.isGlobal
+                      ? 'bg-emerald-500 text-white border-white/40'
+                      : 'bg-[var(--vm-bg-panel)] text-[var(--vm-text-secondary)] border-[var(--vm-border)]'
+                  }`}
+                >
+                  G
+                </button>
+                <button
+                  type="button"
+                  title={sw.isSpot ? 'Unmark Spot Ink' : 'Mark as Spot Ink'}
+                  onClick={() =>
+                    onCommitDoc((d) => {
+                      const found = d.swatches.find((x) => x.id === sw.id);
+                      if (found) found.isSpot = !found.isSpot;
+                    }, 'Toggle Spot Swatch')
+                  }
+                  className={`hidden group-hover:flex absolute -top-1 -left-1 w-4 h-4 rounded-full items-center justify-center text-[8px] font-bold border ${
+                    sw.isSpot
+                      ? 'bg-sky-500 text-white border-white/40'
+                      : 'bg-[var(--vm-bg-panel)] text-[var(--vm-text-secondary)] border-[var(--vm-border)]'
+                  }`}
                 >
                   S
-                </span>
-              )}
-            </button>
-            <button
-              type="button"
-              title={sw.isGlobal ? 'Unmark Global Swatch' : 'Make Global Swatch (Live Linked)'}
-              onClick={() =>
-                onCommitDoc((d) => {
-                  const found = d.swatches.find((x) => x.id === sw.id);
-                  if (found) found.isGlobal = !found.isGlobal;
-                }, 'Toggle Global Swatch')
-              }
-              className={`hidden group-hover:flex absolute -bottom-1 -left-1 w-4 h-4 rounded-full items-center justify-center text-[8px] font-bold border ${
-                sw.isGlobal
-                  ? 'bg-emerald-500 text-white border-white/40'
-                  : 'bg-[var(--vm-bg-panel)] text-[var(--vm-text-secondary)] border-[var(--vm-border)]'
-              }`}
-            >
-              G
-            </button>
-            <button
-              type="button"
-              title={sw.isSpot ? 'Unmark Spot Ink' : 'Mark as Spot Ink'}
-              onClick={() =>
-                onCommitDoc((d) => {
-                  const found = d.swatches.find((x) => x.id === sw.id);
-                  if (found) found.isSpot = !found.isSpot;
-                }, 'Toggle Spot Swatch')
-              }
-              className={`hidden group-hover:flex absolute -top-1 -left-1 w-4 h-4 rounded-full items-center justify-center text-[8px] font-bold border ${
-                sw.isSpot
-                  ? 'bg-sky-500 text-white border-white/40'
-                  : 'bg-[var(--vm-bg-panel)] text-[var(--vm-text-secondary)] border-[var(--vm-border)]'
-              }`}
-            >
-              S
-            </button>
-            {sw.custom && (
-              <button
-                type="button"
-                title="Delete Swatch"
-                onClick={() =>
-                  onCommitDoc((d) => {
-                    d.swatches = d.swatches.filter((x) => x.id !== sw.id);
-                  }, 'Delete Swatch')
-                }
-                className="hidden group-hover:flex absolute -top-1 -right-1 w-4 h-4 rounded-full bg-rose-600 text-white items-center justify-center text-[9px]"
-              >
-                ×
-              </button>
-            )}
-          </div>
-        ))}
-      </div>
+                </button>
+                {sw.custom && (
+                  <button
+                    type="button"
+                    title="Delete Swatch"
+                    onClick={() =>
+                      onCommitDoc((d) => {
+                        d.swatches = d.swatches.filter((x) => x.id !== sw.id);
+                      }, 'Delete Swatch')
+                    }
+                    className="hidden group-hover:flex absolute -top-1 -right-1 w-4 h-4 rounded-full bg-rose-600 text-white items-center justify-center text-[9px]"
+                  >
+                    ×
+                  </button>
+                )}
+              </div>
+            )
+          )}
+        </div>
+      )}
 
       {editingSwatch && (
         <div className="p-2 rounded bg-[var(--vm-bg-elevated)] border border-sky-500/50 flex items-center justify-between gap-2">
@@ -1819,54 +2263,98 @@ export const SwatchesPanel: React.FC<SharedPanelProps> = ({
         </div>
       )}
 
+      {/* Gradients Section */}
+      {(filterKind === 'all' || filterKind === 'gradients') && (
+        <div className="pt-1.5 border-t border-[var(--vm-border-subtle)] space-y-1.5">
+          <span className="text-[11px] font-semibold text-[var(--vm-text-secondary)]">Gradient Swatches</span>
+          <div className={viewMode === 'list' ? 'space-y-1' : 'grid grid-cols-4 gap-1.5'}>
+            {gradients.slice(0, 8).map((g) => {
+              const cssStops = g.stops.map((s) => `${s.color} ${Math.round(s.offset * 100)}%`).join(', ');
+              const bg =
+                g.type === 'radial'
+                  ? `radial-gradient(circle, ${cssStops})`
+                  : `linear-gradient(${g.angle ?? 45}deg, ${cssStops})`;
+              return (
+                <button
+                  key={g.id}
+                  type="button"
+                  disabled={selectedObjects.length === 0}
+                  onClick={() => onApplyGradient(g)}
+                  title={`Apply Gradient: ${g.name}`}
+                  className={
+                    viewMode === 'list'
+                      ? 'w-full px-1.5 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500 flex items-center gap-2 disabled:opacity-45'
+                      : 'h-6 rounded border border-white/15 hover:border-sky-400 disabled:opacity-45'
+                  }
+                  style={viewMode === 'list' ? undefined : { background: bg }}
+                >
+                  {viewMode === 'list' && (
+                    <>
+                      <span className="w-6 h-3.5 rounded-xs shrink-0 border border-white/15" style={{ background: bg }} />
+                      <span className="text-[11px] truncate">{g.name}</span>
+                    </>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Vector Pattern Swatches */}
-      <div className="pt-2 border-t border-[var(--vm-border-subtle)] space-y-1.5">
-        <div className="flex items-center justify-between">
-          <span className="text-[11px] font-semibold text-[var(--vm-text-secondary)]">Pattern Swatches</span>
-          {onCreatePattern && (
-            <button
-              type="button"
-              disabled={selectedObjects.length === 0}
-              onClick={onCreatePattern}
-              className="px-2 py-0.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500 text-[10px] disabled:opacity-40"
-            >
-              + Pattern
-            </button>
-          )}
-        </div>
-        <div className="grid grid-cols-4 gap-1.5">
-          {Object.values(doc.patterns ?? BUILTIN_PATTERNS).map((pat) => {
-            const tilePreview = `data:image/svg+xml;utf8,${encodeURIComponent(
-              `<svg xmlns="http://www.w3.org/2000/svg" width="${pat.width}" height="${pat.height}" viewBox="0 0 ${pat.width} ${pat.height}"><defs>${renderPatternDefToSvg(pat, 'sw_pat')}</defs><rect width="100%" height="100%" fill="url(#sw_pat)" /></svg>`
-            )}`;
-            return (
+      {(filterKind === 'all' || filterKind === 'patterns') && (
+        <div className="pt-1.5 border-t border-[var(--vm-border-subtle)] space-y-1.5">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-semibold text-[var(--vm-text-secondary)]">Pattern Swatches</span>
+            {onCreatePattern && (
               <button
-                key={pat.id}
                 type="button"
-                title={`Apply Pattern: ${pat.name} (${pat.tileMode})`}
                 disabled={selectedObjects.length === 0}
-                onClick={() =>
-                  onUpdateSelected(
-                    { fill: { type: 'pattern', color: '#38BDF8', patternId: pat.id } },
-                    `Pattern: ${pat.name}`
-                  )
-                }
-                className="p-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500 text-center space-y-0.5 disabled:opacity-45"
+                onClick={onCreatePattern}
+                className="px-2 py-0.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500 text-[10px] disabled:opacity-40"
               >
-                <div
-                  className="h-6 w-full rounded-xs border border-white/10"
-                  style={{ backgroundImage: `url("${tilePreview}")`, backgroundSize: '14px 14px' }}
-                />
-                <div className="text-[9px] truncate">{pat.name}</div>
+                + Pattern
               </button>
-            );
-          })}
+            )}
+          </div>
+          <div className={viewMode === 'list' ? 'space-y-1' : 'grid grid-cols-4 gap-1.5'}>
+            {patterns.map((pat) => {
+              const tilePreview = `data:image/svg+xml;utf8,${encodeURIComponent(
+                `<svg xmlns="http://www.w3.org/2000/svg" width="${pat.width}" height="${pat.height}" viewBox="0 0 ${pat.width} ${pat.height}"><defs>${renderPatternDefToSvg(pat, 'sw_pat')}</defs><rect width="100%" height="100%" fill="url(#sw_pat)" /></svg>`
+              )}`;
+              return (
+                <button
+                  key={pat.id}
+                  type="button"
+                  title={`Apply Pattern: ${pat.name} (${pat.tileMode})`}
+                  disabled={selectedObjects.length === 0}
+                  onClick={() =>
+                    onUpdateSelected(
+                      { fill: { type: 'pattern', color: '#38BDF8', patternId: pat.id } },
+                      `Pattern: ${pat.name}`
+                    )
+                  }
+                  className={
+                    viewMode === 'list'
+                      ? 'w-full px-1.5 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500 flex items-center gap-2 disabled:opacity-45'
+                      : 'p-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] hover:border-sky-500 text-center space-y-0.5 disabled:opacity-45'
+                  }
+                >
+                  <div
+                    className={viewMode === 'list' ? 'h-4 w-6 rounded-xs border border-white/10 shrink-0' : 'h-6 w-full rounded-xs border border-white/10'}
+                    style={{ backgroundImage: `url("${tilePreview}")`, backgroundSize: '14px 14px' }}
+                  />
+                  <div className={viewMode === 'list' ? 'text-[11px] truncate' : 'text-[9px] truncate'}>{pat.name}</div>
+                </button>
+              );
+            })}
+          </div>
         </div>
-      </div>
+      )}
 
       <div className="text-[10px] text-[var(--vm-text-muted)]">
-        Hover swatch: <span className="font-mono-tabular font-semibold text-emerald-400">G</span> Global live-link (double-click to edit),{' '}
-        <span className="font-mono-tabular font-semibold text-sky-400">S</span> Spot ink.
+        <span className="font-mono-tabular font-semibold text-emerald-400">G</span> Global live-link ·{' '}
+        <span className="font-mono-tabular font-semibold text-sky-400">S</span> Spot ink · <span className="font-mono-tabular">.vmase</span> palette ready.
       </div>
     </div>
   );

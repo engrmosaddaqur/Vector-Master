@@ -1,0 +1,42 @@
+{
+  "presetVersion": "1.0.0",
+  "id": "ws_essentials_classic",
+  "name": "Essentials Classic",
+  "builtIn": true,
+  "recommendedModes": ["vector", "layout"],
+  "responsive": {
+    "desktopMinWidthPx": 1100,
+    "tabletMinWidthPx": 768,
+    "phoneFallbackLayout": "bottom_sheet_drawer"
+  },
+  "chrome": {
+    "menuBarVisible": true,
+    "controlBarVisible": true,
+    "contextRibbonAutoShow": true,
+    "toolRailColumns": 1,
+    "showModifierHudOnTouch": true
+  },
+  "docks": {
+    "left": [],
+    "right": [
+      {
+        "groupId": "grp_inspector",
+        "widthPx": 280,
+        "collapsed": false,
+        "activeTab": "properties",
+        "tabs": ["properties", "transform", "align", "pathfinder"]
+      },
+      {
+        "groupId": "grp_stack",
+        "widthPx": 260,
+        "collapsed": false,
+        "activeTab": "layers",
+        "splits": [
+          { "ratio": 0.55, "activeTab": "layers", "tabs": ["layers", "artboards"] },
+          { "ratio": 0.45, "activeTab": "swatches", "tabs": ["swatches", "color", "gradient"] }
+        ]
+      }
+    ]
+  },
+  "floatingPanels": []
+}

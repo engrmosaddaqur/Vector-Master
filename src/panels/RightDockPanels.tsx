@@ -36,7 +36,14 @@ import {
 import { PathfinderOp } from '../engine/booleanOps';
 import { AlignMode, DistributeMode } from '../engine/documentFactory';
 import { PathDistortEffectType, PathDistortOptions } from '../engine/pathEffectsEngine';
-import { AnchorPoint, Artboard, GradientDef, HistoryEntry, PanelId, ToolId, VectorDocument, VectorObject, WarpPresetId } from '../engine/types';
+import {
+  DEFAULT_MODE_PANEL_LAYOUTS,
+  DockLayoutState,
+  createDefaultDockLayout,
+  loadDockLayoutState,
+  saveDockLayoutState,
+} from '../engine/dockLayoutSchema';
+import { AnchorPoint, Artboard, EditingMode, GradientDef, HistoryEntry, PanelId, ToolId, VectorDocument, VectorObject, WarpPresetId } from '../engine/types';
 import {
   AlignPanel,
   ColorPanel,
@@ -180,6 +187,8 @@ interface RightDockPanelsProps {
   onSmoothAnchorPoint?: (objId: string, pointIndices: number[], tension?: number) => void;
   onUngroup?: () => void;
   onSelectShapeBuilder?: () => void;
+  activeEditingMode?: EditingMode;
+  onMakeClippingMask?: () => void;
 }
 
 const PANEL_META: Record<PanelId, { label: string; icon: React.ReactNode }> = {
@@ -234,21 +243,46 @@ const ALL_RAIL_PANELS: PanelId[] = [
 ];
 
 export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
-  const [width, setWidth] = useState(296);
+  const initialLayoutRef = useRef<DockLayoutState | null>(null);
+  if (!initialLayoutRef.current) {
+    initialLayoutRef.current = typeof window !== 'undefined'
+      ? loadDockLayoutState()
+      : createDefaultDockLayout(props.activeEditingMode ?? 'vector');
+  }
+  const initLayout = initialLayoutRef.current;
+  const initStack = initLayout.docks.right.find((g) => g.groupId === 'grp_stack');
+  const initSplits = initStack?.splits;
+
+  const [width, setWidth] = useState(() => initStack?.widthPx && initStack.widthPx >= 248 ? initStack.widthPx : 296);
   const [isResizing, setIsResizing] = useState(false);
   const [localCollapsed, setLocalCollapsed] = useState(false);
   const [localDockSide, setLocalDockSide] = useState<'left' | 'right'>('right');
   const [localFloating, setLocalFloating] = useState(false);
   const [floatingShaded, setFloatingShaded] = useState(false);
-  const [floatingPos, setFloatingPos] = useState<{ x: number; y: number }>(() => ({
-    x: typeof window !== 'undefined' ? Math.max(120, window.innerWidth - 360) : 720,
-    y: 92,
-  }));
+  const [floatingPos, setFloatingPos] = useState<{ x: number; y: number }>(() => {
+    const saved = initLayout.floatingPanels[0];
+    if (saved && Number.isFinite(saved.x) && Number.isFinite(saved.y)) {
+      return { x: saved.x, y: saved.y };
+    }
+    return {
+      x: typeof window !== 'undefined' ? Math.max(120, window.innerWidth - 360) : 720,
+      y: 92,
+    };
+  });
 
   const [stackedMode, setStackedMode] = useState(true);
-  const [topTab, setTopTab] = useState<PanelId>('layers');
-  const [midTab, setMidTab] = useState<PanelId>('appearance');
-  const [botTab, setBotTab] = useState<PanelId>('color');
+  const [topTab, setTopTab] = useState<PanelId>(() => {
+    const cand = initSplits?.[0]?.activeTab;
+    return cand && STACK_TOP_TABS.includes(cand) ? cand : 'layers';
+  });
+  const [midTab, setMidTab] = useState<PanelId>(() => {
+    const cand = initSplits?.[1]?.activeTab;
+    return cand && STACK_MID_TABS.includes(cand) ? cand : 'appearance';
+  });
+  const [botTab, setBotTab] = useState<PanelId>(() => {
+    const cand = initSplits?.[2]?.activeTab;
+    return cand && STACK_BOT_TABS.includes(cand) ? cand : 'color';
+  });
   const [footerTab, setFooterTab] = useState<PanelId>('doc-info');
 
   const [topExpanded, setTopExpanded] = useState(true);
@@ -366,6 +400,78 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
       setStackedMode(false);
     }
   }, [props.panelFocusNonce, props.activeRightPanel]);
+
+  // Auto-adapt dock tabs when EditingMode switches (guarded by ref to prevent update loops)
+  const lastModeRef = useRef<EditingMode | undefined>(props.activeEditingMode);
+  useEffect(() => {
+    const mode = props.activeEditingMode;
+    if (!mode || mode === lastModeRef.current) return;
+    lastModeRef.current = mode;
+    const preset = DEFAULT_MODE_PANEL_LAYOUTS[mode];
+    if (!preset) return;
+
+    const placeTab = (pid: PanelId) => {
+      const resolved: PanelId = pid === 'paragraph' ? 'character' : pid;
+      if (STACK_TOP_TABS.includes(resolved)) setTopTab(resolved);
+      else if (STACK_MID_TABS.includes(resolved)) setMidTab(resolved);
+      else if (STACK_BOT_TABS.includes(resolved)) setBotTab(resolved);
+      else if (STACK_FOOTER_TABS.includes(resolved)) setFooterTab(resolved);
+    };
+
+    placeTab(preset.topTab);
+    placeTab(preset.midTab);
+    placeTab(preset.footerTab);
+    placeTab(preset.primaryPanel);
+    setStackedMode(true);
+    setTopExpanded(true);
+    setMidExpanded(true);
+    setBotExpanded(true);
+  }, [props.activeEditingMode]);
+
+  // Persist DockLayoutState schema to localStorage whenever layout changes
+  useEffect(() => {
+    const activeMode: EditingMode = props.activeEditingMode ?? 'vector';
+    const preset = DEFAULT_MODE_PANEL_LAYOUTS[activeMode];
+    const layoutState: DockLayoutState = {
+      workspaceId: preset.workspaceId,
+      activeMode,
+      docks: {
+        right: [
+          {
+            groupId: 'grp_inspector',
+            widthPx: width,
+            collapsed,
+            activeTab: props.activeRightPanel,
+            tabs: ['properties', 'transform', 'align', 'pathfinder'],
+          },
+          {
+            groupId: 'grp_stack',
+            widthPx: width,
+            collapsed,
+            activeTab: topTab,
+            tabs: ['layers', 'swatches', 'color', 'gradient', 'appearance'],
+            splits: [
+              { ratio: 0.44, activeTab: topTab, tabs: STACK_TOP_TABS },
+              { ratio: 0.36, activeTab: midTab, tabs: STACK_MID_TABS },
+              { ratio: 0.2, activeTab: botTab, tabs: STACK_BOT_TABS },
+            ],
+          },
+        ],
+      },
+      floatingPanels: floating
+        ? [
+            {
+              panelId: props.activeRightPanel,
+              x: floatingPos.x,
+              y: floatingPos.y,
+              width: 316,
+              shaded: floatingShaded,
+            },
+          ]
+        : [],
+    };
+    saveDockLayoutState(layoutState);
+  }, [props.activeEditingMode, props.activeRightPanel, width, collapsed, topTab, midTab, botTab, floating, floatingPos.x, floatingPos.y, floatingShaded]);
 
   const selectRailPanel = (pid: PanelId) => {
     const resolved: PanelId = pid === 'paragraph' ? 'character' : pid;
@@ -684,7 +790,14 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
               <span className="text-[var(--vm-text-secondary)]">{PANEL_META[activePid].label}</span>
             </>
           ) : (
-            <span>Studio Dock</span>
+            <span className="flex items-center gap-1.5">
+              <span>Studio Dock</span>
+              {props.activeEditingMode && (
+                <span className="px-1 py-px rounded-xs text-[9px] uppercase tracking-wider bg-[var(--vm-bg-elevated)] text-[var(--vm-accent)] border border-[var(--vm-border-subtle)]">
+                  {props.activeEditingMode.replace('_', ' ')}
+                </span>
+              )}
+            </span>
           )}
         </div>
         <div className="flex items-center gap-0.5 shrink-0">
@@ -818,11 +931,24 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
 
   return (
     <>
+      {!isRailOnly && (
+        <div
+          onClick={() => setCollapsed(true)}
+          aria-hidden="true"
+          className="hidden max-[900px]:block fixed inset-0 z-30 bg-black/40 backdrop-blur-[1px]"
+        />
+      )}
       <aside
         className={`relative shrink-0 h-full bg-[var(--vm-bg-panel)] ${
           dockSide === 'right' ? 'border-l' : 'border-r'
         } border-[var(--vm-border)] flex select-none overflow-hidden ${
           isResizing ? '' : 'vm-dock-panel'
+        } ${
+          !isRailOnly
+            ? `max-[900px]:fixed max-[900px]:top-0 max-[900px]:bottom-0 max-[900px]:z-40 max-[900px]:shadow-2xl ${
+                dockSide === 'right' ? 'max-[900px]:right-0' : 'max-[900px]:left-0'
+              }`
+            : ''
         }`}
         style={{ width: isRailOnly ? 36 : width }}
       >

@@ -741,7 +741,11 @@ export interface ViewSettings {
   presentationMode: boolean;
   viewMode?: 'preview' | 'outline' | 'pixel' | 'overprint';
   livePaintGapSize?: 'small' | 'medium' | 'large';
+  gpuPreview?: boolean;
+  snapToPixel?: boolean;
 }
+
+export type EditingMode = 'vector' | 'text' | 'pixel_trace' | 'layout' | 'export_prep';
 
 export interface HistoryEntry {
   id: string;
@@ -800,4 +804,12 @@ export interface EditorPreferences {
   onboardingDismissed: boolean;
   customWorkspaces?: CustomWorkspacePreset[];
   customShortcuts?: Record<string, string>;
+  rasterEffectsDpi?: 72 | 150 | 300;
+  rasterEffectsBg?: 'transparent' | 'white';
+  rasterEffectsAntiAlias?: boolean;
+  rasterEffectsPadding?: number;
+  colorWorkingRgb?: 'sRGB' | 'Display-P3' | 'Adobe-RGB';
+  colorWorkingCmyk?: 'US-Web-Coated-SWOP' | 'FOGRA39' | 'Japan-Color';
+  colorRenderingIntent?: 'perceptual' | 'relative-colorimetric' | 'saturation' | 'absolute-colorimetric';
+  prefsSection?: 'general' | 'selection' | 'type' | 'units' | 'guides' | 'plugins';
 }

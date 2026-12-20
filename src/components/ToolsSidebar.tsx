@@ -7,6 +7,7 @@ import {
   ChevronsLeft,
   ChevronsRight,
   ChevronUp,
+  Maximize2,
   MoreHorizontal,
   PanelLeftClose,
   PanelLeftOpen,
@@ -15,6 +16,11 @@ import {
 } from 'lucide-react';
 import { DrawMode } from '../app/useVectorEditor';
 import { normalizeHex } from '../engine/colorEngine';
+import {
+  LONG_PRESS_FLYOUT_MS,
+  ScreenMode,
+  resolveToolGroupId,
+} from '../engine/toolStateSchema';
 import { ToolId, WorkspaceMode } from '../engine/types';
 import {
   ALL_TOOLS,
@@ -52,6 +58,8 @@ interface ToolsSidebarProps {
   onToggleCollapse?: () => void;
   layoutMode?: ToolsLayoutMode;
   onChangeLayoutMode?: (mode: ToolsLayoutMode) => void;
+  screenMode?: ScreenMode;
+  onCycleScreenMode?: () => void;
 }
 
 interface HoveredToolTip {
@@ -90,6 +98,8 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
   onToggleCollapse,
   layoutMode: controlledLayoutMode,
   onChangeLayoutMode,
+  screenMode = 'normal',
+  onCycleScreenMode,
 }) => {
   // Default to classic 2-column Illustrator toolbar layout matching the reference layout
   const [twoCol, setTwoCol] = useState(true);
@@ -99,7 +109,7 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
     setLocalLayoutMode(m);
     onChangeLayoutMode?.(m);
   };
-  const [gridHeight, setGridHeight] = useState<number>(520);
+  const [verticalDensity, setVerticalDensity] = useState<'normal' | 'compact' | 'ultra'>('normal');
   const [localCollapsed, setLocalCollapsed] = useState(false);
   const collapsed = controlledCollapsed ?? localCollapsed;
   const toggleCollapsed = () => {
@@ -128,18 +138,42 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
   const sidebarRef = useRef<HTMLElement>(null);
   const flyoutRef = useRef<HTMLDivElement>(null);
   const drawerRef = useRef<HTMLDivElement>(null);
+  const gridContainerRef = useRef<HTMLDivElement>(null);
   const toolGridRef = useRef<HTMLDivElement>(null);
+  const measureRafRef = useRef<number | null>(null);
+
+  const measureLayoutAndScroll = useCallback(() => {
+    const outer = gridContainerRef.current;
+    if (outer && outer.clientHeight > 0) {
+      const h = outer.clientHeight;
+      setVerticalDensity((prev) => {
+        if (prev === 'ultra') return h > 355 ? (h > 460 ? 'normal' : 'compact') : 'ultra';
+        if (prev === 'compact') return h < 320 ? 'ultra' : h > 460 ? 'normal' : 'compact';
+        return h < 320 ? 'ultra' : h < 425 ? 'compact' : 'normal';
+      });
+    }
+    const el = toolGridRef.current;
+    if (!el) return;
+    const canUp = el.scrollTop > 4;
+    const canDown = el.scrollTop + el.clientHeight < el.scrollHeight - 6;
+    setScrollState((prev) => (prev.canUp === canUp && prev.canDown === canDown ? prev : { canUp, canDown }));
+  }, []);
 
   const updateScrollState = useCallback(() => {
     const el = toolGridRef.current;
     if (!el) return;
-    if (el.clientHeight > 0) {
-      setGridHeight((prev) => (Math.abs(prev - el.clientHeight) > 2 ? el.clientHeight : prev));
-    }
-    const canUp = el.scrollTop > 3;
-    const canDown = el.scrollTop + el.clientHeight < el.scrollHeight - 3;
+    const canUp = el.scrollTop > 4;
+    const canDown = el.scrollTop + el.clientHeight < el.scrollHeight - 6;
     setScrollState((prev) => (prev.canUp === canUp && prev.canDown === canDown ? prev : { canUp, canDown }));
   }, []);
+
+  const scheduleMeasure = useCallback(() => {
+    if (measureRafRef.current !== null) return;
+    measureRafRef.current = window.requestAnimationFrame(() => {
+      measureRafRef.current = null;
+      measureLayoutAndScroll();
+    });
+  }, [measureLayoutAndScroll]);
 
   // Keep groupPrimaryTool synced whenever activeTool changes via shortcut, menu, or command search
   useEffect(() => {
@@ -277,28 +311,28 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
 
   // Adaptive vertical density so ALL 30 standard tool groups fit on screen with zero scrolling
   const fitDensity: 'normal' | 'compact' | 'ultra' =
-    layoutMode === 'horizontal-rows' || !twoCol
-      ? 'normal'
-      : gridHeight < 325
-        ? 'ultra'
-        : gridHeight < 430
-          ? 'compact'
-          : 'normal';
+    layoutMode === 'horizontal-rows' || !twoCol ? 'normal' : verticalDensity;
   const colCount = twoCol ? (fitDensity === 'ultra' ? 3 : 2) : 1;
   const dockWidthClass = collapsed ? 'w-7' : colCount === 3 ? 'w-[92px]' : twoCol ? 'w-[68px]' : 'w-[42px]';
 
   useEffect(() => {
-    const el = toolGridRef.current;
-    if (!el) return;
-    updateScrollState();
-    const ro = new ResizeObserver(updateScrollState);
-    ro.observe(el);
-    window.addEventListener('resize', updateScrollState);
+    const outer = gridContainerRef.current;
+    const grid = toolGridRef.current;
+    if (!outer && !grid) return;
+    scheduleMeasure();
+    const ro = new ResizeObserver(scheduleMeasure);
+    if (outer) ro.observe(outer);
+    if (grid && grid !== outer) ro.observe(grid);
+    window.addEventListener('resize', scheduleMeasure);
     return () => {
       ro.disconnect();
-      window.removeEventListener('resize', updateScrollState);
+      window.removeEventListener('resize', scheduleMeasure);
+      if (measureRafRef.current !== null) {
+        window.cancelAnimationFrame(measureRafRef.current);
+        measureRafRef.current = null;
+      }
     };
-  }, [collapsed, twoCol, layoutMode, visibleGroups.length, updateScrollState]);
+  }, [collapsed, twoCol, layoutMode, visibleGroups.length, scheduleMeasure]);
 
   const getPrimaryTool = (groupId: string, tools: ToolDef[]): ToolDef => {
     const activeInGroup = tools.find((t) => t.id === activeTool);
@@ -809,13 +843,13 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
             } ${collapsed ? '-translate-x-6 scale-95 opacity-0 pointer-events-none' : 'translate-x-0 scale-100 opacity-100'}`}
           >
             {/* Adaptive Fit-to-Screen Categorized Tool Grid */}
-            <div className="relative flex-1 w-full min-h-0 flex flex-col">
+            <div ref={gridContainerRef} className="relative flex-1 w-full min-h-0 flex flex-col">
               {scrollState.canUp && (
                 <button
                   type="button"
                   aria-label="Scroll Tools Up"
                   onClick={() => toolGridRef.current?.scrollBy({ top: -72, behavior: 'smooth' })}
-                  className="w-full h-3 shrink-0 flex items-center justify-center bg-[var(--vm-bg-app)]/95 border-b border-[var(--vm-border-subtle)] text-[var(--vm-accent)] hover:bg-[var(--vm-bg-elevated)]"
+                  className="absolute top-0 inset-x-0 z-10 h-3 flex items-center justify-center bg-[var(--vm-bg-app)]/95 border-b border-[var(--vm-border-subtle)] text-[var(--vm-accent)] hover:bg-[var(--vm-bg-elevated)]"
                 >
                   <ChevronUp className="w-3 h-3" />
                 </button>
@@ -913,7 +947,7 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
                             holdOpenedGroupRef.current = group.id;
                             holdActiveRef.current = true;
                             openGroupFlyout(group, targetBtn, true);
-                          }, 220);
+                          }, LONG_PRESS_FLYOUT_MS);
                         }}
                         onPointerUp={() => {
                           clearHoldTimer();
@@ -960,6 +994,7 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
                             else openGroupFlyout(group, e.currentTarget, false);
                           }
                         }}
+                        data-canonical-group={resolveToolGroupId(primary.id)}
                         className={`group/tool relative rounded-xs flex items-center justify-center vm-tool-btn ${
                           colCount === 3
                             ? 'w-[27px] h-[19px]'
@@ -1028,7 +1063,7 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
                   type="button"
                   aria-label="Scroll Tools Down"
                   onClick={() => toolGridRef.current?.scrollBy({ top: 72, behavior: 'smooth' })}
-                  className="w-full h-3.5 shrink-0 flex items-center justify-center bg-[var(--vm-bg-app)]/95 border-t border-[var(--vm-border-subtle)] text-[var(--vm-accent)] hover:bg-[var(--vm-bg-elevated)]"
+                  className="absolute bottom-0 inset-x-0 z-10 h-3.5 flex items-center justify-center bg-[var(--vm-bg-app)]/95 border-t border-[var(--vm-border-subtle)] text-[var(--vm-accent)] hover:bg-[var(--vm-bg-elevated)]"
                 >
                   <ChevronDown className="w-3 h-3" />
                 </button>
@@ -1274,6 +1309,37 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
               >
                 <MoreHorizontal className="w-3.5 h-3.5" />
               </button>
+
+              {/* Screen Mode Toggle (Normal / Full Screen with Menus / Full Screen) — Shortcut: F */}
+              {onCycleScreenMode && (
+                <button
+                  type="button"
+                  data-screen-mode={screenMode}
+                  aria-label={`Change Screen Mode (${screenMode}) (F)`}
+                  onMouseEnter={(e) =>
+                    showHoverTooltip(e.currentTarget, {
+                      id: 'screen-mode',
+                      name:
+                        screenMode === 'normal'
+                          ? 'Screen Mode: Normal'
+                          : screenMode === 'fullscreen-menus'
+                            ? 'Screen Mode: Full Screen w/ Menus'
+                            : 'Screen Mode: Full Screen',
+                      shortcut: 'F',
+                      description: 'Cycle Normal → Full Screen with Menus → Full Screen.',
+                    })
+                  }
+                  onMouseLeave={clearHoverTooltip}
+                  onClick={onCycleScreenMode}
+                  className={`w-full h-4 rounded-xs flex items-center justify-center border vm-tool-btn ${
+                    screenMode === 'normal'
+                      ? 'border-transparent text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]'
+                      : 'border-[var(--vm-accent)]/40 bg-[var(--vm-accent)]/15 text-[var(--vm-accent)]'
+                  }`}
+                >
+                  <Maximize2 className="w-2.5 h-2.5" />
+                </button>
+              )}
             </div>
           </div>
         </div>

@@ -171,7 +171,7 @@ export const InlineTextEditor: React.FC<InlineTextEditorProps> = ({
     const belowTop =
       screenRect.y + Math.max(screenRect.height, scaledFontSize * lineHeight + 12) + 22;
     const top = aboveTop >= 8 ? aboveTop : Math.max(8, Math.min(belowTop, viewportSize.height - tbH - 12));
-    setToolbarPos({ left: clampedLeft, top });
+    setToolbarPos((prev) => (prev.left === clampedLeft && prev.top === top ? prev : { left: clampedLeft, top }));
   }, [
     screenRect.x,
     screenRect.y,

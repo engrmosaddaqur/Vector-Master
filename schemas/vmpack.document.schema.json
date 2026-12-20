@@ -1,0 +1,129 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://vectormaster.local/schemas/vmpack.document.v1.json",
+  "title": "Vector Master Document Schema",
+  "type": "object",
+  "required": ["schemaVersion", "document", "layers"],
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": {
+      "type": "string",
+      "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)$"
+    },
+    "document": {
+      "type": "object",
+      "required": ["id", "title", "units", "colorSpace", "dpi", "artboards"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 255 },
+        "units": { "enum": ["px", "mm", "cm", "pt"] },
+        "colorSpace": { "enum": ["sRGB", "DisplayP3", "CMYK"] },
+        "dpi": { "type": "number", "minimum": 1, "maximum": 2400 },
+        "artboards": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/artboard" }
+        }
+      }
+    },
+    "layers": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/layerNode" }
+    }
+  },
+  "$defs": {
+    "bleedBox": {
+      "type": "object",
+      "required": ["top", "right", "bottom", "left"],
+      "properties": {
+        "top": { "type": "number", "minimum": 0 },
+        "right": { "type": "number", "minimum": 0 },
+        "bottom": { "type": "number", "minimum": 0 },
+        "left": { "type": "number", "minimum": 0 }
+      }
+    },
+    "artboard": {
+      "type": "object",
+      "required": ["id", "name", "x", "y", "width", "height", "bleed"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "width": { "type": "number", "exclusiveMinimum": 0 },
+        "height": { "type": "number", "exclusiveMinimum": 0 },
+        "bleed": { "$ref": "#/$defs/bleedBox" }
+      }
+    },
+    "transform2D": {
+      "type": "object",
+      "required": ["tx", "ty", "sx", "sy", "rotationDeg"],
+      "properties": {
+        "tx": { "type": "number" },
+        "ty": { "type": "number" },
+        "sx": { "type": "number", "not": { "const": 0 } },
+        "sy": { "type": "number", "not": { "const": 0 } },
+        "rotationDeg": { "type": "number" }
+      }
+    },
+    "pathCommand": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["op", "x", "y"],
+          "properties": { "op": { "const": "M" }, "x": { "type": "number" }, "y": { "type": "number" } }
+        },
+        {
+          "type": "object",
+          "required": ["op", "x", "y"],
+          "properties": { "op": { "const": "L" }, "x": { "type": "number" }, "y": { "type": "number" } }
+        },
+        {
+          "type": "object",
+          "required": ["op", "x1", "y1", "x2", "y2", "x", "y"],
+          "properties": {
+            "op": { "const": "C" },
+            "x1": { "type": "number" }, "y1": { "type": "number" },
+            "x2": { "type": "number" }, "y2": { "type": "number" },
+            "x": { "type": "number" }, "y": { "type": "number" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["op"],
+          "properties": { "op": { "const": "Z" } }
+        }
+      ]
+    },
+    "layerNode": {
+      "type": "object",
+      "required": ["id", "name", "visible", "locked", "opacity", "blendMode", "children"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "colorTag": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+        "visible": { "type": "boolean" },
+        "locked": { "type": "boolean" },
+        "opacity": { "type": "number", "minimum": 0, "maximum": 1 },
+        "blendMode": { "type": "string" },
+        "children": { "type": "array", "items": { "$ref": "#/$defs/sceneNode" } }
+      }
+    },
+    "sceneNode": {
+      "type": "object",
+      "required": ["id", "type", "name", "visible", "locked", "opacity", "blendMode", "transform"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "type": { "enum": ["path", "text", "raster", "group"] },
+        "name": { "type": "string" },
+        "visible": { "type": "boolean" },
+        "locked": { "type": "boolean" },
+        "opacity": { "type": "number", "minimum": 0, "maximum": 1 },
+        "blendMode": { "type": "string" },
+        "transform": { "$ref": "#/$defs/transform2D" },
+        "unsupported": { "type": "boolean" },
+        "rawPayload": {}
+      }
+    }
+  }
+}

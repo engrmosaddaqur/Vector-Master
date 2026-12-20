@@ -14,6 +14,7 @@ import {
   Bold,
   BringToFront,
   Check,
+  ChevronRight,
   ChevronUp,
   Clipboard,
   Combine,
@@ -59,15 +60,26 @@ import { DEFAULT_PERSPECTIVE_SETTINGS, PERSPECTIVE_PRESETS } from '../engine/per
 import { QrErrorCorrectionLevel, QrModuleStyle } from '../engine/qrEngine';
 import { VectorGridPattern } from '../engine/vectorGridEngine';
 import {
+  EDITING_MODES,
+  MENU_REGISTRY,
+  MenuEvaluationContext,
+  MenuItemSchema,
+  evaluateMenuItem,
+  flattenMenuRegistry,
+  resolveDynamicChildren,
+} from '../engine/menuRegistry';
+import {
   ArrowHeadType,
   BlendModeType,
   CustomWorkspacePreset,
+  EditingMode,
   GraphChartType,
   LiquifyMode,
   PanelId,
   PerspectiveMode,
   PerspectivePlane,
   PolarPreset,
+  ProjectSummary,
   SymbolStampPreset,
   ToolId,
   VectorDocument,
@@ -85,14 +97,7 @@ import {
 } from '../presets/presetsData';
 import { ALL_TOOLS, getToolById } from '../tools/toolDefinitions';
 
-interface MenuItem {
-  label: string;
-  shortcut?: string;
-  checked?: boolean;
-  disabled?: boolean;
-  divider?: boolean;
-  action: () => void;
-}
+const FLATTENED_MENU_COMMANDS = flattenMenuRegistry(MENU_REGISTRY);
 
 interface TitleMenuBarProps {
   doc: VectorDocument;
@@ -143,6 +148,11 @@ interface TitleMenuBarProps {
   selectedAnchorsCount?: number;
   onAlignKeyObject?: (mode: 'left' | 'center' | 'right' | 'top' | 'middle' | 'bottom', toArtboard: boolean, keyObjectId?: string | null) => void;
   onDistributeSpacing?: (mode: 'horizontal' | 'vertical', spacingPx?: number | null, keyObjectId?: string | null) => void;
+  activeEditingMode?: EditingMode;
+  onChangeEditingMode?: (mode: EditingMode) => void;
+  hasLastSelection?: boolean;
+  openTabsCount?: number;
+  recentProjects?: ProjectSummary[];
 }
 
 export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
@@ -193,8 +203,14 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
   selectedAnchorsCount = 0,
   onAlignKeyObject,
   onDistributeSpacing,
+  activeEditingMode = 'vector',
+  onChangeEditingMode,
+  hasLastSelection = false,
+  openTabsCount = 1,
+  recentProjects = [],
 }) => {
   const [openMenu, setOpenMenu] = useState<{ name: string; top: number; left: number } | null>(null);
+  const [openSubmenu, setOpenSubmenu] = useState<{ id: string; top: number; left: number; items: MenuItemSchema[] } | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
   const [aspectLocked, setAspectLocked] = useState(false);
@@ -209,6 +225,7 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
     const handleOutside = (e: MouseEvent) => {
       if (menuContainerRef.current && !menuContainerRef.current.contains(e.target as Node)) {
         setOpenMenu(null);
+        setOpenSubmenu(null);
       }
       if (searchRef.current && !searchRef.current.contains(e.target as Node)) {
         setSearchOpen(false);
@@ -217,10 +234,14 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setOpenMenu(null);
+        setOpenSubmenu(null);
         setSearchOpen(false);
       }
     };
-    const handleResize = () => setOpenMenu(null);
+    const handleResize = () => {
+      setOpenMenu(null);
+      setOpenSubmenu(null);
+    };
     window.addEventListener('mousedown', handleOutside);
     window.addEventListener('keydown', handleKey);
     window.addEventListener('resize', handleResize);
@@ -236,270 +257,207 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
   const multiSelection = selectedObjects.length >= 2;
   const activeToolDef = getToolById(activeTool);
 
-  const menus: Record<string, MenuItem[]> = {
-    File: [
-      { label: 'Home / Start Screen', action: onToggleHomeView },
-      { label: 'New Document...', shortcut: 'Ctrl+N', action: () => onAction('file:new') },
-      { label: 'New from Template...', action: () => onAction('file:templates') },
-      { label: 'Open Project (.vmp)...', shortcut: 'Ctrl+O', action: () => onAction('file:open') },
-      { label: 'Open Recent...', action: () => onAction('file:recent'), divider: true },
-      { label: 'Save Project', shortcut: 'Ctrl+S', action: () => onAction('file:save') },
-      { label: 'Save As (.vmp)...', shortcut: 'Ctrl+Shift+S', action: () => onAction('file:save-as') },
-      { label: 'Save a Copy (.vmp)', action: () => onAction('file:save-copy'), divider: true },
-      { label: 'Import (SVG, PNG, JPG, DXF, PDF)...', action: () => onAction('file:import') },
-      { label: 'Export...', shortcut: 'Ctrl+E', action: () => onAction('file:export') },
-      { label: 'Export for Screens...', action: () => onAction('file:export'), divider: true },
-      { label: 'Document Setup...', action: () => onAction('file:doc-setup') },
-      { label: `Color Mode: ${doc.colorMode} (Switch)`, action: () => onAction('file:toggle-color-mode') },
-      { label: 'Print...', shortcut: 'Ctrl+P', action: () => onAction('file:print'), divider: true },
-      { label: 'Close Document', action: () => onAction('file:close') },
-      { label: 'Exit Application', action: () => onAction('file:exit') },
-    ],
-    Edit: [
-      { label: 'Undo', shortcut: 'Ctrl+Z', disabled: !canUndo, action: onUndo },
-      { label: 'Redo', shortcut: 'Ctrl+Shift+Z', disabled: !canRedo, action: onRedo, divider: true },
-      { label: 'Cut', shortcut: 'Ctrl+X', disabled: !hasSelection, action: () => onAction('edit:cut') },
-      { label: 'Copy', shortcut: 'Ctrl+C', disabled: !hasSelection, action: () => onAction('edit:copy') },
-      { label: 'Paste', shortcut: 'Ctrl+V', action: () => onAction('edit:paste') },
-      { label: 'Paste in Place', shortcut: 'Ctrl+Shift+V', action: () => onAction('edit:paste-in-place') },
-      { label: 'Duplicate', shortcut: 'Ctrl+D', disabled: !hasSelection, action: () => onAction('edit:duplicate') },
-      { label: 'Duplicate in Place', disabled: !hasSelection, action: () => onAction('edit:duplicate-in-place') },
-      { label: 'Delete', shortcut: 'Del', disabled: !hasSelection, action: () => onAction('edit:delete'), divider: true },
-      { label: 'Clear Unlocked on Active Layer', action: () => onAction('edit:clear-layer') },
-      { label: 'Select All', shortcut: 'Ctrl+A', action: () => onAction('select:all') },
-      { label: 'Deselect', shortcut: 'Ctrl+Shift+A', action: () => onAction('select:none'), divider: true },
-      { label: 'Recolor Artwork...', action: () => onAction('edit:recolor') },
-      { label: 'Preferences...', action: () => onAction('edit:preferences') },
-      { label: 'Keyboard Shortcuts...', action: () => onAction('help:shortcuts') },
-    ],
-    Object: [
-      { label: 'Transform Panel...', disabled: !hasSelection, action: () => (onFocusPanel ?? onTogglePanel)('transform') },
-      { label: 'Rotate 90° CW', disabled: !hasSelection, action: () => onAction('obj:rotate-cw') },
-      { label: 'Rotate 90° CCW', disabled: !hasSelection, action: () => onAction('obj:rotate-ccw') },
-      { label: 'Flip Horizontal', disabled: !hasSelection, action: () => onAction('obj:flip-h') },
-      { label: 'Flip Vertical', disabled: !hasSelection, action: () => onAction('obj:flip-v'), divider: true },
-      { label: 'Bring to Front', shortcut: 'Ctrl+Shift+]', disabled: !hasSelection, action: () => onAction('obj:front') },
-      { label: 'Bring Forward', disabled: !hasSelection, action: () => onAction('obj:forward') },
-      { label: 'Send Backward', disabled: !hasSelection, action: () => onAction('obj:backward') },
-      { label: 'Send to Back', shortcut: 'Ctrl+Shift+[', disabled: !hasSelection, action: () => onAction('obj:back'), divider: true },
-      { label: 'Group', shortcut: 'Ctrl+G', disabled: !multiSelection, action: () => onAction('obj:group') },
-      {
-        label: 'Ungroup',
-        shortcut: 'Ctrl+Shift+G',
-        disabled: !selectedObjects.some((o) => o.type === 'group' && Boolean(o.childrenIds?.length)),
-        action: () => onAction('obj:ungroup'),
-        divider: true,
-      },
-      { label: firstSel?.locked ? 'Unlock Selection' : 'Lock Selection', disabled: !hasSelection, action: () => onAction('obj:toggle-lock') },
-      { label: 'Unlock All', action: () => onAction('obj:unlock-all') },
-      { label: 'Hide Selection', disabled: !hasSelection, action: () => onAction('obj:hide') },
-      { label: 'Show All', action: () => onAction('obj:show-all'), divider: true },
-      { label: 'Expand to Paths', disabled: !hasSelection, action: () => onAction('obj:expand') },
-      { label: 'Expand Appearance', disabled: !hasSelection, action: () => onAction('obj:expand-appearance') },
-      { label: 'Make Live Paint Group', disabled: !hasSelection, action: () => onAction('obj:live-paint') },
-      { label: 'Join Paths', shortcut: 'Ctrl+J', disabled: !multiSelection, action: () => onAction('obj:join') },
-      { label: 'Average Anchors', shortcut: 'Ctrl+Alt+J', disabled: !hasSelection, action: () => onAction('obj:average') },
-      { label: 'Add Anchor Points', disabled: !hasSelection, action: () => onAction('obj:add-anchors') },
-      { label: 'Split Into Grid (2×2)', disabled: !hasSelection, action: () => onAction('obj:split-grid') },
-      { label: 'Clean Up Stray Paths', action: () => onAction('obj:cleanup'), divider: true },
-      { label: 'Offset Path (+8px)', disabled: !hasSelection, action: () => onAction('obj:offset-pos') },
-      { label: 'Offset Path (-8px)', disabled: !hasSelection, action: () => onAction('obj:offset-neg') },
-      { label: 'Outline Stroke', disabled: !hasSelection, action: () => onAction('obj:outline-stroke') },
-      { label: 'Simplify Path', disabled: !hasSelection, action: () => onAction('obj:simplify') },
-      { label: 'Round Corners (12px)', disabled: !hasSelection, action: () => onAction('obj:round-12') },
-      { label: 'Smooth Path Anchors', disabled: !hasSelection, action: () => onAction('obj:smooth'), divider: true },
-      { label: 'Create Symbol from Selection', disabled: !hasSelection, action: () => onAction('sym:create') },
-      { label: 'Sync Symbol Instances', disabled: !selectedObjects.some((o) => Boolean(o.symbolId)), action: () => onAction('sym:sync') },
-      { label: 'Break Symbol Link', disabled: !selectedObjects.some((o) => Boolean(o.symbolId)), action: () => onAction('sym:unlink'), divider: true },
-      { label: 'Make Clipping Mask', disabled: !multiSelection, action: () => onAction('obj:clip') },
-      { label: 'Make Compound Path', disabled: !multiSelection, action: () => onAction('obj:compound') },
-      {
-        label: 'Release Compound / Clipping Mask',
-        disabled: !selectedObjects.some((o) => Boolean((o.isCompoundPath && o.compoundPaths && o.compoundPaths.length > 1) || (o.type === 'group' && o.isClippingMask))),
-        action: () => onAction('obj:release-compound'),
-        divider: true,
-      },
-      { label: 'Repeat: Radial', disabled: !hasSelection, action: () => onAction('obj:repeat-radial') },
-      { label: 'Repeat: Mirror', disabled: !hasSelection, action: () => onAction('obj:repeat-mirror') },
-      { label: 'Repeat: Grid', disabled: !hasSelection, action: () => onAction('obj:repeat-grid') },
-      {
-        label: 'Expand Live Repeat',
-        disabled: !(firstSel?.type === 'group' && firstSel.repeatMode && firstSel.repeatMode !== 'none'),
-        action: () => onAction('obj:repeat-expand'),
-      },
-      {
-        label: 'Intertwine Overlapping Paths',
-        disabled: !multiSelection && firstSel?.type !== 'group',
-        action: () => onAction('obj:intertwine'),
-        divider: true,
-      },
-      { label: 'Blend: Replace Spine', disabled: !multiSelection, action: () => onAction('obj:blend-replace-spine') },
-      {
-        label: 'Blend: Reverse Front-to-Back',
-        disabled: !selectedObjects.some((o) => Boolean(o.blendGroup)),
-        action: () => onAction('obj:blend-reverse'),
-      },
-      { label: 'Envelope Distort: Arc', disabled: !hasSelection, action: () => onAction('obj:envelope-arc') },
-      { label: 'Envelope Distort: Flag', disabled: !hasSelection, action: () => onAction('obj:envelope-flag'), divider: true },
-      {
-        label: 'Knockout Group',
-        disabled: !hasSelection,
-        checked: Boolean(firstSel?.knockoutGroup),
-        action: () => onAction('obj:knockout-group'),
-      },
-      {
-        label: 'Isolate Blending',
-        disabled: !hasSelection,
-        checked: Boolean(firstSel?.isolateBlending),
-        action: () => onAction('obj:isolate-blending'),
-        divider: true,
-      },
-      { label: 'Pathfinder: Unite', disabled: !multiSelection, action: () => onAction('pathfinder:unite') },
-      { label: 'Pathfinder: Minus Front', disabled: !multiSelection, action: () => onAction('pathfinder:minus-front') },
-      { label: 'Pathfinder: Intersect', disabled: !multiSelection, action: () => onAction('pathfinder:intersect') },
-      { label: 'Pathfinder: Exclude', disabled: !multiSelection, action: () => onAction('pathfinder:exclude'), divider: true },
-      { label: 'Create Guides from Selection', disabled: !hasSelection, action: () => onAction('obj:create-guides'), divider: true },
-      { label: 'Align Left', disabled: !hasSelection, action: () => onAction('obj:align-left') },
-      { label: 'Align Center to Artboard', disabled: !hasSelection, action: () => onAction('obj:align-center') },
-      { label: 'Align Right', disabled: !hasSelection, action: () => onAction('obj:align-right') },
-      { label: 'Align Top', disabled: !hasSelection, action: () => onAction('obj:align-top') },
-      { label: 'Align Middle', disabled: !hasSelection, action: () => onAction('obj:align-middle') },
-      { label: 'Align Bottom', disabled: !hasSelection, action: () => onAction('obj:align-bottom') },
-      { label: 'Distribute Horizontally', disabled: selectedObjects.length < 3, action: () => onAction('obj:dist-h') },
-      { label: 'Distribute Vertically', disabled: selectedObjects.length < 3, action: () => onAction('obj:dist-v') },
-    ],
-    Type: [
-      { label: 'Create Text Object', shortcut: 'T', action: () => onAction('type:create') },
-      { label: 'Character Panel', action: () => (onFocusPanel ?? onTogglePanel)('character') },
-      { label: 'Paragraph Panel', action: () => (onFocusPanel ?? onTogglePanel)('paragraph') },
-      { label: 'Insert Bangla Typography (বাংলা)', action: () => onAction('type:bangla'), divider: true },
-      { label: 'Toggle Bold (700 / 400)', disabled: firstSel?.type !== 'text', action: () => onAction('type:bold') },
-      { label: 'Increase Font Size (+4pt)', disabled: firstSel?.type !== 'text', action: () => onAction('type:size-up') },
-      { label: 'Decrease Font Size (-4pt)', disabled: firstSel?.type !== 'text', action: () => onAction('type:size-down'), divider: true },
-      { label: 'Align Text Left', disabled: firstSel?.type !== 'text', action: () => onAction('type:align-left') },
-      { label: 'Align Text Center', disabled: firstSel?.type !== 'text', action: () => onAction('type:align-center') },
-      { label: 'Align Text Right', disabled: firstSel?.type !== 'text', action: () => onAction('type:align-right'), divider: true },
-      {
-        label: 'Convert to Outlines',
-        disabled: !selectedObjects.some((o) => o.type !== 'group' && o.type !== 'image'),
-        action: () => onAction('obj:expand'),
-      },
-      {
-        label: 'Thread Text Frames',
-        disabled: selectedObjects.filter((o) => o.type === 'text').length < 2,
-        action: () => onAction('type:thread'),
-      },
-      { label: 'Create Text on Path', action: () => onAction('type:on-path') },
-    ],
-    Select: [
-      { label: 'All', shortcut: 'Ctrl+A', action: () => onAction('select:all') },
-      { label: 'Deselect', action: () => onAction('select:none') },
-      { label: 'Inverse Selection', action: () => onAction('select:inverse'), divider: true },
-      { label: 'Same Fill Color', disabled: !hasSelection, action: () => onAction('select:same-fill') },
-      { label: 'Same Stroke Color', disabled: !hasSelection, action: () => onAction('select:same-stroke') },
-      { label: 'Same Stroke Weight', disabled: !hasSelection, action: () => onAction('select:same-weight') },
-      { label: 'Same Opacity', disabled: !hasSelection, action: () => onAction('select:same-opacity') },
-      { label: 'Same Blend Mode', disabled: !hasSelection, action: () => onAction('select:same-blend') },
-      { label: 'Same Appearance', disabled: !hasSelection, action: () => onAction('select:same-appearance'), divider: true },
-      { label: 'Select All Text Objects', action: () => onAction('select:type-text') },
-      { label: 'Select All Vector Paths', action: () => onAction('select:type-path') },
-    ],
-    Effect: [
-      { label: 'Toggle Drop Shadow', disabled: !hasSelection, action: () => onAction('fx:shadow') },
-      { label: 'Toggle Gaussian Blur', disabled: !hasSelection, action: () => onAction('fx:blur') },
-      { label: 'Set 50% Opacity', disabled: !hasSelection, action: () => onAction('fx:opacity-50') },
-      { label: 'Set 100% Opacity', disabled: !hasSelection, action: () => onAction('fx:opacity-100') },
-      { label: 'Multiply Blend Mode', disabled: !hasSelection, action: () => onAction('fx:blend-multiply'), divider: true },
-      { label: 'Distort & Stylize: Zig-Zag', disabled: !hasSelection, action: () => onAction('fx:zigzag') },
-      { label: 'Distort & Stylize: Smooth Wave', disabled: !hasSelection, action: () => onAction('fx:zigzag-smooth') },
-      { label: 'Distort & Stylize: Roughen', disabled: !hasSelection, action: () => onAction('fx:roughen') },
-      { label: 'Distort & Stylize: Pucker (-)', disabled: !hasSelection, action: () => onAction('fx:pucker') },
-      { label: 'Distort & Stylize: Bloat (+)', disabled: !hasSelection, action: () => onAction('fx:bloat') },
-      { label: 'Distort & Stylize: Twist Swirl', disabled: !hasSelection, action: () => onAction('fx:twist'), divider: true },
-      { label: 'Appearance & Effects Panel...', action: () => (onFocusPanel ?? onTogglePanel)('appearance') },
-    ],
-    View: [
-      { label: 'Zoom In', shortcut: 'Ctrl++', action: () => onAction('view:zoom-in') },
-      { label: 'Zoom Out', shortcut: 'Ctrl+-', action: () => onAction('view:zoom-out') },
-      { label: 'Fit Artboard in Window', shortcut: 'Ctrl+0', action: () => onAction('view:fit') },
-      { label: 'Fit Selection', action: () => onAction('view:fit-selection') },
-      { label: 'Actual Size (100%)', shortcut: 'Ctrl+1', action: () => onAction('view:actual'), divider: true },
-      { label: 'Rulers', checked: view.showRulers, action: () => setView((v) => ({ ...v, showRulers: !v.showRulers })) },
-      { label: 'Ruler Units: Pixels (px)', checked: doc.units === 'px', action: () => onAction('view:units-px') },
-      { label: 'Ruler Units: Points (pt)', checked: doc.units === 'pt', action: () => onAction('view:units-pt') },
-      { label: 'Ruler Units: Millimeters (mm)', checked: doc.units === 'mm', action: () => onAction('view:units-mm') },
-      { label: 'Ruler Units: Inches (in)', checked: doc.units === 'in', action: () => onAction('view:units-in'), divider: true },
-      { label: 'Guides', checked: view.showGuides, action: () => setView((v) => ({ ...v, showGuides: !v.showGuides })) },
-      { label: 'Add Center Guides', action: () => onAction('view:add-center-guides') },
-      { label: 'Lock Guides', checked: Boolean(view.lockGuides), action: () => setView((v) => ({ ...v, lockGuides: !v.lockGuides })) },
-      { label: 'Clear All Guides', disabled: doc.guides.length === 0, action: () => onAction('view:clear-guides'), divider: true },
-      { label: 'Smart Guides', checked: view.showSmartGuides, action: () => setView((v) => ({ ...v, showSmartGuides: !v.showSmartGuides })) },
-      { label: 'Grid', checked: view.showGrid, action: () => setView((v) => ({ ...v, showGrid: !v.showGrid })) },
-      { label: 'Magnetic Snap to Grid', checked: view.snapToGrid, action: () => setView((v) => ({ ...v, snapToGrid: !v.snapToGrid })) },
-      { label: 'Snap to Guides', checked: view.snapToGuides ?? true, action: () => setView((v) => ({ ...v, snapToGuides: !(v.snapToGuides ?? true) })), divider: true },
-      { label: 'Object Snap (OSNAP)', checked: view.snapToPoint, action: () => setView((v) => ({ ...v, snapToPoint: !v.snapToPoint, snapToObject: !v.snapToPoint })) },
-      { label: 'OSNAP: End Point', checked: view.snapEndpoints ?? true, action: () => setView((v) => ({ ...v, snapEndpoints: !(v.snapEndpoints ?? true) })) },
-      { label: 'OSNAP: Mid Point', checked: view.snapMidpoints ?? true, action: () => setView((v) => ({ ...v, snapMidpoints: !(v.snapMidpoints ?? true) })) },
-      { label: 'OSNAP: Center Point', checked: view.snapCenters ?? true, action: () => setView((v) => ({ ...v, snapCenters: !(v.snapCenters ?? true) })) },
-      { label: 'OSNAP: Intersection Point', checked: view.snapIntersections ?? true, action: () => setView((v) => ({ ...v, snapIntersections: !(v.snapIntersections ?? true) })) },
-      { label: 'OSNAP: Perpendicular Point', checked: view.snapPerpendicular ?? true, action: () => setView((v) => ({ ...v, snapPerpendicular: !(v.snapPerpendicular ?? true) })) },
-      { label: 'OSNAP: Vertex Point', checked: view.snapVertices ?? true, action: () => setView((v) => ({ ...v, snapVertices: !(v.snapVertices ?? true) })) },
-      { label: 'OSNAP: Nearest Edge Point', checked: Boolean(view.snapNearest), action: () => setView((v) => ({ ...v, snapNearest: !v.snapNearest })), divider: true },
-      { label: 'Polar Tracking', checked: view.polarEnabled ?? true, action: () => setView((v) => ({ ...v, polarEnabled: !(v.polarEnabled ?? true) })) },
-      { label: 'Polar: 30° / 45° / 60° / 75° / 90°', checked: (view.polarPreset ?? '30-45-60-75-90') === '30-45-60-75-90', action: () => setView((v) => ({ ...v, polarEnabled: true, polarPreset: '30-45-60-75-90' as PolarPreset })) },
-      { label: 'Polar: 15° Increment', checked: view.polarPreset === '15', action: () => setView((v) => ({ ...v, polarEnabled: true, polarPreset: '15' as PolarPreset })) },
-      { label: 'Polar: 30° Increment', checked: view.polarPreset === '30', action: () => setView((v) => ({ ...v, polarEnabled: true, polarPreset: '30' as PolarPreset })) },
-      { label: 'Polar: 45° Increment', checked: view.polarPreset === '45', action: () => setView((v) => ({ ...v, polarEnabled: true, polarPreset: '45' as PolarPreset })) },
-      { label: 'Polar: 90° Ortho', checked: view.polarPreset === '90', action: () => setView((v) => ({ ...v, polarEnabled: true, polarPreset: '90' as PolarPreset })), divider: true },
-      { label: 'Perspective Grid: Off', checked: (view.perspective?.mode ?? 'off') === 'off', action: () => setView((v) => ({ ...v, perspective: { ...(v.perspective ?? DEFAULT_PERSPECTIVE_SETTINGS), mode: 'off' } })) },
-      { label: 'Perspective: 1-Point Grid', checked: view.perspective?.mode === '1-point', action: () => setView((v) => ({ ...v, perspective: { ...(v.perspective ?? DEFAULT_PERSPECTIVE_SETTINGS), mode: '1-point' } })) },
-      { label: 'Perspective: 2-Point Grid', checked: view.perspective?.mode === '2-point', action: () => setView((v) => ({ ...v, perspective: { ...(v.perspective ?? DEFAULT_PERSPECTIVE_SETTINGS), mode: '2-point' } })) },
-      { label: 'Perspective: 3-Point Grid', checked: view.perspective?.mode === '3-point', action: () => setView((v) => ({ ...v, perspective: { ...(v.perspective ?? DEFAULT_PERSPECTIVE_SETTINGS), mode: '3-point' } })) },
-      { label: 'Perspective Plane Snapping', checked: view.perspective?.snapToPlane ?? true, action: () => setView((v) => ({ ...v, perspective: { ...(v.perspective ?? DEFAULT_PERSPECTIVE_SETTINGS), snapToPlane: !(v.perspective?.snapToPlane ?? true) } })), divider: true },
-      { label: 'Outline Mode (Wireframe)', shortcut: 'Ctrl+Y', checked: view.viewMode === 'outline', action: () => setView((v) => ({ ...v, viewMode: v.viewMode === 'outline' ? 'preview' : 'outline' })) },
-      { label: 'Pixel Preview', checked: view.viewMode === 'pixel', action: () => setView((v) => ({ ...v, viewMode: v.viewMode === 'pixel' ? 'preview' : 'pixel' })) },
-      { label: 'Overprint Preview', checked: view.viewMode === 'overprint', action: () => setView((v) => ({ ...v, viewMode: v.viewMode === 'overprint' ? 'preview' : 'overprint' })), divider: true },
-      { label: 'Show / Hide Selection Edges', checked: view.showEdges, action: () => setView((v) => ({ ...v, showEdges: !v.showEdges })) },
-      { label: 'Presentation Mode', checked: view.presentationMode, action: () => setView((v) => ({ ...v, presentationMode: !v.presentationMode })) },
-    ],
-    Window: [
-      { label: toolsCollapsed ? 'Expand Tools Dock' : 'Collapse Tools Dock', checked: !toolsCollapsed, action: () => onAction('dock:toggle-tools') },
-      { label: panelsCollapsed ? 'Expand Panels Dock' : 'Collapse Panels Dock', checked: !panelsCollapsed, action: () => onAction('dock:toggle-panels') },
-      { label: ribbonCollapsed ? 'Expand Editing Ribbon' : 'Collapse Editing Ribbon', checked: !ribbonCollapsed, action: () => onAction('dock:toggle-ribbon'), divider: true },
-      { label: 'Dock Panels on Left Side', checked: panelDockSide === 'left', action: () => onAction('dock:side-left') },
-      { label: 'Dock Panels on Right Side', checked: panelDockSide === 'right', action: () => onAction('dock:side-right') },
-      { label: panelFloating ? 'Re-Dock Active Panel' : 'Float Active Panel Window', checked: panelFloating, action: () => onAction('dock:toggle-float'), divider: true },
-      ...(['properties', 'layers', 'color', 'swatches', 'stroke', 'appearance', 'graphic-styles', 'align', 'pathfinder', 'gradient', 'transform', 'character', 'paragraph', 'artboards', 'actions', 'links', 'history', 'assets', 'export', 'doc-info', 'ai-assistant'] as PanelId[]).map(
-        (pid) => ({
-          label:
-            pid === 'doc-info'
-              ? 'Document Information'
-              : pid === 'ai-assistant'
-                ? 'AI Design Assistant'
-                : pid === 'graphic-styles'
-                  ? 'Graphic Styles'
-                  : pid.charAt(0).toUpperCase() + pid.slice(1),
-          checked: openPanels.includes(pid),
-          action: () => onTogglePanel(pid),
-        })
-      ),
-      { label: 'Save Current Workspace...', action: () => onSaveCustomWorkspace?.() },
-      ...customWorkspaces.map((cw) => ({
-        label: `Workspace: ${cw.name}`,
-        action: () => onApplyCustomWorkspace?.(cw.id),
-      })),
-      { label: 'Reset Workspace & Docks', divider: true, action: () => { onAction('dock:reset'); onResetWorkspace(); } },
-    ],
-    Help: [
-      { label: 'Documentation & Manual', action: () => onAction('help:docs') },
-      { label: 'Beginner Tutorial Guide', action: () => onAction('help:tutorial') },
-      { label: 'Keyboard Shortcuts', action: () => onAction('help:shortcuts') },
-      { label: 'Check for Updates', action: () => onAction('help:updates'), divider: true },
-      { label: 'About VECTOR MASTER v1.0', action: () => onAction('help:about') },
-    ],
+  const evalCtx: MenuEvaluationContext = useMemo(
+    () => ({
+      activeMode: activeEditingMode,
+      doc,
+      selectedObjects,
+      canUndo,
+      canRedo,
+      hasLastSelection,
+      openPanels,
+      view,
+      toolsCollapsed,
+      panelsCollapsed,
+      ribbonCollapsed,
+      panelDockSide,
+      panelFloating,
+      openTabsCount,
+      recentProjects,
+      customWorkspaces: customWorkspaces.map((cw) => ({ id: cw.id, name: cw.name })),
+    }),
+    [
+      activeEditingMode,
+      doc,
+      selectedObjects,
+      canUndo,
+      canRedo,
+      hasLastSelection,
+      openPanels,
+      view,
+      toolsCollapsed,
+      panelsCollapsed,
+      ribbonCollapsed,
+      panelDockSide,
+      panelFloating,
+      openTabsCount,
+      recentProjects,
+      customWorkspaces,
+    ]
+  );
+
+  // Unified dispatcher linking schema actionIds -> editor callbacks (single source of truth)
+  const runMenuActionId = (actionId: string) => {
+    setOpenMenu(null);
+    setOpenSubmenu(null);
+    if (actionId === 'edit:undo') return onUndo();
+    if (actionId === 'edit:redo') return onRedo();
+    if (actionId === 'file:home') return onToggleHomeView();
+    if (actionId === 'workspace:save') return onSaveCustomWorkspace?.();
+    if (actionId.startsWith('window:cw:')) return onApplyCustomWorkspace?.(actionId.slice(10));
+    if (actionId.startsWith('panel:toggle:')) return onTogglePanel(actionId.slice(13) as PanelId);
+    if (actionId.startsWith('panel:focus:')) return (onFocusPanel ?? onTogglePanel)(actionId.slice(12) as PanelId);
+    if (actionId === 'view:toggle-gpu') {
+      setView((v) => ({ ...v, gpuPreview: !(v.gpuPreview ?? true), viewMode: 'preview' }));
+      return;
+    }
+    if (actionId === 'view:outline') {
+      setView((v) => ({ ...v, viewMode: v.viewMode === 'outline' ? 'preview' : 'outline' }));
+      return;
+    }
+    if (actionId === 'view:pixel-preview') {
+      setView((v) => ({ ...v, viewMode: v.viewMode === 'pixel' ? 'preview' : 'pixel' }));
+      return;
+    }
+    if (actionId === 'view:overprint') {
+      setView((v) => ({ ...v, viewMode: v.viewMode === 'overprint' ? 'preview' : 'overprint' }));
+      return;
+    }
+    if (actionId === 'view:rulers') {
+      setView((v) => ({ ...v, showRulers: !v.showRulers }));
+      return;
+    }
+    if (actionId === 'view:guides') {
+      setView((v) => ({ ...v, showGuides: !v.showGuides }));
+      return;
+    }
+    if (actionId === 'view:lock-guides') {
+      setView((v) => ({ ...v, lockGuides: !v.lockGuides }));
+      return;
+    }
+    if (actionId === 'view:smart-guides') {
+      setView((v) => ({ ...v, showSmartGuides: !v.showSmartGuides }));
+      return;
+    }
+    if (actionId === 'view:grid') {
+      setView((v) => ({ ...v, showGrid: !v.showGrid }));
+      return;
+    }
+    if (actionId === 'view:snap-grid') {
+      setView((v) => ({ ...v, snapToGrid: !v.snapToGrid }));
+      return;
+    }
+    if (actionId === 'view:snap-pixel') {
+      setView((v) => ({ ...v, snapToPixel: !v.snapToPixel }));
+      return;
+    }
+    if (actionId === 'view:osnap') {
+      setView((v) => ({ ...v, snapToPoint: !v.snapToPoint, snapToObject: !v.snapToPoint }));
+      return;
+    }
+    if (actionId === 'view:snap-guides') {
+      setView((v) => ({ ...v, snapToGuides: !(v.snapToGuides ?? true) }));
+      return;
+    }
+    if (actionId === 'view:snap-endpoints') {
+      setView((v) => ({ ...v, snapEndpoints: !(v.snapEndpoints ?? true) }));
+      return;
+    }
+    if (actionId === 'view:snap-midpoints') {
+      setView((v) => ({ ...v, snapMidpoints: !(v.snapMidpoints ?? true) }));
+      return;
+    }
+    if (actionId === 'view:snap-centers') {
+      setView((v) => ({ ...v, snapCenters: !(v.snapCenters ?? true) }));
+      return;
+    }
+    if (actionId === 'view:snap-intersections') {
+      setView((v) => ({ ...v, snapIntersections: !(v.snapIntersections ?? true) }));
+      return;
+    }
+    if (actionId === 'view:snap-perpendicular') {
+      setView((v) => ({ ...v, snapPerpendicular: !(v.snapPerpendicular ?? true) }));
+      return;
+    }
+    if (actionId === 'view:snap-vertices') {
+      setView((v) => ({ ...v, snapVertices: !(v.snapVertices ?? true) }));
+      return;
+    }
+    if (actionId === 'view:snap-nearest') {
+      setView((v) => ({ ...v, snapNearest: !v.snapNearest }));
+      return;
+    }
+    if (actionId === 'view:polar') {
+      setView((v) => ({ ...v, polarEnabled: !(v.polarEnabled ?? true) }));
+      return;
+    }
+    if (actionId === 'view:polar-default') {
+      setView((v) => ({ ...v, polarEnabled: true, polarPreset: '30-45-60-75-90' as PolarPreset }));
+      return;
+    }
+    if (actionId === 'view:polar-15' || actionId === 'view:polar-30' || actionId === 'view:polar-45' || actionId === 'view:polar-90') {
+      const preset = actionId.replace('view:polar-', '') as PolarPreset;
+      setView((v) => ({ ...v, polarEnabled: true, polarPreset: preset }));
+      return;
+    }
+    if (actionId === 'view:persp-off' || actionId === 'view:persp-1' || actionId === 'view:persp-2' || actionId === 'view:persp-3') {
+      const mode: PerspectiveMode =
+        actionId === 'view:persp-off'
+          ? 'off'
+          : actionId === 'view:persp-1'
+            ? '1-point'
+            : actionId === 'view:persp-2'
+              ? '2-point'
+              : '3-point';
+      setView((v) => ({ ...v, perspective: { ...(v.perspective ?? DEFAULT_PERSPECTIVE_SETTINGS), mode } }));
+      return;
+    }
+    if (actionId === 'view:persp-snap') {
+      setView((v) => ({
+        ...v,
+        perspective: { ...(v.perspective ?? DEFAULT_PERSPECTIVE_SETTINGS), snapToPlane: !(v.perspective?.snapToPlane ?? true) },
+      }));
+      return;
+    }
+    if (actionId === 'view:edges') {
+      setView((v) => ({ ...v, showEdges: !v.showEdges }));
+      return;
+    }
+    if (actionId === 'view:presentation') {
+      setView((v) => ({ ...v, presentationMode: !v.presentationMode }));
+      return;
+    }
+    if (actionId === 'window:ws:essentials') {
+      onApplyPresetWorkspace?.('essentials');
+      return;
+    }
+    if (actionId === 'window:ws:illustration') {
+      onApplyPresetWorkspace?.('illustration');
+      return;
+    }
+    if (actionId === 'window:ws:typography') {
+      onApplyPresetWorkspace?.('typography');
+      return;
+    }
+    if (actionId === 'window:ws:web-ui') {
+      onApplyPresetWorkspace?.('essentials');
+      onAction('window:ws:web-ui');
+      return;
+    }
+    if (actionId === 'window:ws:tracing') {
+      onApplyPresetWorkspace?.('illustration');
+      onAction('window:ws:tracing');
+      return;
+    }
+    if (actionId === 'window:ws:reset') {
+      onAction('dock:reset');
+      onResetWorkspace();
+      return;
+    }
+    onAction(actionId);
   };
 
-  // Searchable command & tool palette
+  // Searchable command & tool palette powered by single-source-of-truth MENU_REGISTRY
   const searchResults = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return [];
@@ -515,21 +473,23 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
         });
       }
     }
-    for (const [mName, items] of Object.entries(menus)) {
-      for (const it of items) {
-        if (!it.disabled && it.label.toLowerCase().includes(q)) {
+    for (const cmd of FLATTENED_MENU_COMMANDS) {
+      if (cmd.label.toLowerCase().includes(q) || cmd.pathLabel.toLowerCase().includes(q)) {
+        const state = evaluateMenuItem(cmd.schema, evalCtx);
+        if (!state.disabled) {
           results.push({
-            id: `menu_${mName}_${it.label}`,
-            group: mName,
-            label: it.label,
-            badge: it.shortcut,
-            run: it.action,
+            id: `menu_${cmd.menu}_${cmd.id}`,
+            group: cmd.menu,
+            label: cmd.pathLabel,
+            badge: cmd.shortcut,
+            run: () => runMenuActionId(cmd.id),
           });
         }
       }
     }
-    return results.slice(0, 12);
-  }, [searchQuery, menus]);
+    return results.slice(0, 14);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchQuery, evalCtx]);
 
   const currentFillHex = normalizeHex(firstSel?.fill.color || toolOptions.defaultFill);
   const currentStrokeHex = normalizeHex(firstSel?.stroke.color || toolOptions.defaultStroke);
@@ -549,12 +509,96 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
           ? 'dotted'
           : 'dashed';
 
+  const activeModeMeta = EDITING_MODES.find((m) => m.id === activeEditingMode) ?? EDITING_MODES[0];
+
+  const renderMenuItemButton = (item: MenuItemSchema, isSubmenuRow = false) => {
+    const state = evaluateMenuItem(item, evalCtx);
+    const hasChildren = Boolean(item.dynamicKind || (item.children && item.children.length > 0));
+    const displayLabel =
+      item.id === 'file:toggle-color-mode'
+        ? `Color Mode: ${doc.colorMode} (Switch)`
+        : item.id === 'obj:toggle-lock'
+          ? firstSel?.locked
+            ? 'Unlock Selection'
+            : 'Lock Selection'
+          : item.label;
+
+    return (
+      <React.Fragment key={`${item.id}_${item.label}`}>
+        <button
+          type="button"
+          disabled={!hasChildren && state.disabled}
+          title={state.disabled ? state.reason : undefined}
+          onMouseEnter={(e) => {
+            if (isSubmenuRow) return;
+            if (hasChildren) {
+              const resolved = resolveDynamicChildren(item, evalCtx);
+              const rect = e.currentTarget.getBoundingClientRect();
+              const subW = 248;
+              const left =
+                rect.right + subW > window.innerWidth - 8
+                  ? Math.max(8, rect.left - subW + 2)
+                  : rect.right - 2;
+              const estH = Math.min(resolved.length * 30 + 16, window.innerHeight * 0.7);
+              const top = Math.max(8, Math.min(rect.top - 4, window.innerHeight - estH - 8));
+              setOpenSubmenu({ id: item.id, top, left, items: resolved });
+            } else {
+              setOpenSubmenu(null);
+            }
+          }}
+          onClick={(e) => {
+            if (hasChildren) {
+              const resolved = resolveDynamicChildren(item, evalCtx);
+              const rect = e.currentTarget.getBoundingClientRect();
+              const subW = 248;
+              const left =
+                rect.right + subW > window.innerWidth - 8
+                  ? Math.max(8, rect.left - subW + 2)
+                  : rect.right - 2;
+              const estH = Math.min(resolved.length * 30 + 16, window.innerHeight * 0.7);
+              const top = Math.max(8, Math.min(rect.top - 4, window.innerHeight - estH - 8));
+              setOpenSubmenu((prev) => (prev?.id === item.id ? null : { id: item.id, top, left, items: resolved }));
+              return;
+            }
+            runMenuActionId(item.id);
+          }}
+          className={`w-full px-2.5 py-2 md:py-1 text-left text-xs flex items-center justify-between transition-colors disabled:opacity-35 ${
+            openSubmenu?.id === item.id && !isSubmenuRow
+              ? 'bg-sky-500/20 text-sky-300'
+              : state.highlighted && !state.disabled
+                ? 'text-[var(--vm-text-primary)] bg-sky-500/[0.06] hover:bg-sky-500/20'
+                : 'text-[var(--vm-text-primary)] hover:bg-sky-500/15'
+          }`}
+        >
+          <span className="flex items-center gap-2 truncate">
+            <span className="w-3.5 flex items-center justify-center shrink-0">
+              {state.checked ? (
+                <Check className="w-3 h-3 text-sky-400" />
+              ) : state.highlighted && !state.disabled ? (
+                <span className="w-1.5 h-1.5 rounded-full bg-sky-400/90" />
+              ) : null}
+            </span>
+            <span className="truncate">{displayLabel}</span>
+          </span>
+          {hasChildren ? (
+            <ChevronRight className="w-3 h-3 text-[var(--vm-text-muted)] ml-3 shrink-0" />
+          ) : item.shortcut ? (
+            <span className="text-[10px] font-mono-tabular text-[var(--vm-text-muted)] ml-3 shrink-0">
+              {item.shortcut}
+            </span>
+          ) : null}
+        </button>
+        {item.divider && <div className="my-1 border-t border-[var(--vm-border-subtle)]" />}
+      </React.Fragment>
+    );
+  };
+
   return (
     <div className="shrink-0 z-40 select-none">
-      {/* Row 1: App Emblem + Top Menus + Workspace Preset + Quick Search + Window Controls */}
+      {/* Row 1: App Emblem + Schema-Driven 9 Top Menus + Editing Mode + Quick Search + Window Controls */}
       <div
         ref={menuContainerRef}
-        className="h-8 px-2 bg-[var(--vm-bg-app)] border-b border-[var(--vm-border)] flex items-center justify-between gap-2"
+        className="min-h-[40px] md:min-h-0 md:h-7 px-2 bg-[var(--vm-bg-app)] border-b border-[var(--vm-border)] flex items-center justify-between gap-2"
       >
         <div className="flex items-center gap-1 min-w-0">
           {/* Vector Master Brand Emblem */}
@@ -562,7 +606,7 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
             type="button"
             onClick={onToggleHomeView}
             title="VECTOR MASTER — Toggle Home / Workspace"
-            className="w-6 h-6 rounded-sm overflow-hidden border border-white/15 flex items-center justify-center shrink-0 mr-1 hover:border-sky-400 transition-colors bg-[#090D52]"
+            className="w-6 h-6 md:w-5 md:h-5 rounded-sm overflow-hidden border border-white/15 flex items-center justify-center shrink-0 mr-1 hover:border-sky-400 transition-colors bg-[#090D52]"
           >
             <img
               src="./assets/aistudio/Vector_Master_Gradient_Icon_c79e809e.png"
@@ -572,71 +616,85 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
             />
           </button>
 
-          {/* Menu Bar */}
-          <div className="flex items-center gap-0.5 overflow-x-auto">
-            {Object.entries(menus).map(([menuName, items]) => {
-              const isMenuOpen = openMenu?.name === menuName;
+          {/* 9 Schema-Driven Adobe Illustrator Menus (horizontally scrollable on Android/tablet) */}
+          <div className="flex items-center gap-0.5 overflow-x-auto no-scrollbar">
+            {MENU_REGISTRY.map((menuDef) => {
+              const isMenuOpen = openMenu?.name === menuDef.id;
+              const isMenuHighlighted = Boolean(menuDef.highlightModes?.includes(activeEditingMode));
               const openFromBtn = (btn: HTMLElement) => {
                 const r = btn.getBoundingClientRect();
+                setOpenSubmenu(null);
                 setOpenMenu({
-                  name: menuName,
+                  name: menuDef.id,
                   top: r.bottom + 2,
-                  left: Math.max(8, Math.min(r.left, window.innerWidth - 264)),
+                  left: Math.max(8, Math.min(r.left, window.innerWidth - 268)),
                 });
               };
               return (
-                <div key={menuName} className="relative">
+                <div key={menuDef.id} className="relative">
                   <button
                     type="button"
-                    onClick={(e) => (isMenuOpen ? setOpenMenu(null) : openFromBtn(e.currentTarget))}
+                    onClick={(e) => {
+                      if (isMenuOpen) {
+                        setOpenMenu(null);
+                        setOpenSubmenu(null);
+                      } else {
+                        openFromBtn(e.currentTarget);
+                      }
+                    }}
                     onMouseEnter={(e) => {
                       if (openMenu && !isMenuOpen) openFromBtn(e.currentTarget);
                     }}
-                    className={`px-2 py-0.5 rounded text-xs font-medium transition-colors whitespace-nowrap ${
+                    className={`px-2.5 md:px-2 py-2 md:py-0.5 rounded text-xs font-medium transition-colors whitespace-nowrap flex items-center gap-1 ${
                       isMenuOpen
                         ? 'bg-sky-500/20 text-sky-400'
-                        : 'text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]'
+                        : isMenuHighlighted
+                          ? 'text-sky-300 hover:bg-sky-500/15'
+                          : 'text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]'
                     }`}
                   >
-                    {menuName}
+                    {menuDef.label}
+                    {isMenuHighlighted && !isMenuOpen && (
+                      <span className="w-1 h-1 rounded-full bg-sky-400 shrink-0" />
+                    )}
                   </button>
                   {isMenuOpen && openMenu && (
                     <div
-                      className="fixed z-50 w-64 py-1 rounded-lg bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] shadow-2xl max-h-[75vh] overflow-y-auto vm-menu-pop"
+                      className="fixed z-50 w-64 py-1 rounded-lg bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] shadow-2xl max-h-[76vh] overflow-y-auto vm-menu-pop"
                       style={{ top: openMenu.top, left: openMenu.left }}
                     >
-                      {items.map((item) => (
-                        <React.Fragment key={item.label}>
-                          <button
-                            type="button"
-                            disabled={item.disabled}
-                            onClick={() => {
-                              setOpenMenu(null);
-                              item.action();
-                            }}
-                            className="w-full px-3 py-1.5 text-left text-xs flex items-center justify-between text-[var(--vm-text-primary)] hover:bg-sky-500/15 disabled:opacity-35"
-                          >
-                            <span className="flex items-center gap-2 truncate">
-                              <span className="w-3.5 flex items-center justify-center shrink-0">
-                                {item.checked && <Check className="w-3 h-3 text-sky-400" />}
-                              </span>
-                              <span className="truncate">{item.label}</span>
-                            </span>
-                            {item.shortcut && (
-                              <span className="text-[10px] font-mono-tabular text-[var(--vm-text-muted)] ml-3 shrink-0">
-                                {item.shortcut}
-                              </span>
-                            )}
-                          </button>
-                          {item.divider && <div className="my-1 border-t border-[var(--vm-border-subtle)]" />}
-                        </React.Fragment>
-                      ))}
+                      {menuDef.items.map((item) => renderMenuItemButton(item, false))}
                     </div>
                   )}
                 </div>
               );
             })}
+            {openMenu && openSubmenu && (
+              <div
+                className="fixed z-[60] w-60 py-1 rounded-lg bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] shadow-2xl max-h-[72vh] overflow-y-auto vm-menu-pop"
+                style={{ top: openSubmenu.top, left: openSubmenu.left }}
+              >
+                {openSubmenu.items.map((sub) => renderMenuItemButton(sub, true))}
+              </div>
+            )}
           </div>
+
+          {/* Dynamic Editing Mode Switcher (Vector / Type / Trace / Layout / Export) */}
+          {onChangeEditingMode && (
+            <select
+              aria-label="Editing Mode"
+              value={activeEditingMode}
+              onChange={(e) => onChangeEditingMode(e.target.value as EditingMode)}
+              title={`Editing Mode: ${activeModeMeta.description}`}
+              className={`hidden sm:block ml-1 px-1.5 py-0.5 rounded text-[10px] font-semibold border focus:outline-none cursor-pointer ${activeModeMeta.accentClass}`}
+            >
+              {EDITING_MODES.map((m) => (
+                <option key={m.id} value={m.id} className="bg-[var(--vm-bg-panel)] text-[var(--vm-text-primary)]">
+                  Mode: {m.shortLabel}
+                </option>
+              ))}
+            </select>
+          )}
         </div>
 
         {/* Right Controls: Undo/Redo, Save, Workspace Mode/Preset, Command Search, Theme, Window Controls */}
@@ -863,7 +921,7 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
         >
           <div className="overflow-hidden">
             <div
-              className={`h-9 px-2 bg-[var(--vm-bg-panel)] border-b border-[var(--vm-border)] flex items-center justify-between gap-1.5 overflow-x-auto text-xs vm-spring-ribbon-inner ${
+              className={`h-10 px-2 bg-[var(--vm-bg-panel)] border-b border-[var(--vm-border)] flex items-center justify-between gap-1.5 overflow-x-auto text-xs vm-spring-ribbon-inner ${
                 ribbonCollapsed ? '-translate-y-2 opacity-0' : 'translate-y-0 opacity-100'
               }`}
             >

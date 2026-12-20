@@ -1072,8 +1072,13 @@ test('Studio Wiring Regression Checks: Style Presets, Shortcuts Modal, Panel Foc
   assert.ok(toolsText.includes('vm-dock-panel'), 'Tools dock must animate collapse/expand width transition via vm-dock-panel');
 
   const menuText = fs.readFileSync(path.resolve(process.cwd(), 'src/components/TitleMenuBar.tsx'), 'utf8');
+  const menuRegText = fs.readFileSync(path.resolve(process.cwd(), 'src/engine/menuRegistry.ts'), 'utf8');
   assert.ok(menuText.includes('obj:flip-h') && menuText.includes('pathfinder:unite'), 'Menu bar must include transform and pathfinder editing controls');
-  assert.ok(menuText.includes('dock:toggle-panels') && menuText.includes('dock:toggle-tools'), 'Window menu must expose dock collapse/expand actions');
+  assert.ok(
+    (menuText.includes('dock:toggle-panels') || menuRegText.includes('dock:toggle-panels')) &&
+      (menuText.includes('dock:toggle-tools') || menuRegText.includes('dock:toggle-tools')),
+    'Window menu must expose dock collapse/expand actions'
+  );
   assert.ok(menuText.includes('grid-rows-[0fr]') && menuText.includes('grid-rows-[1fr]'), 'Menu bar contextual ribbon must animate collapse/expand');
   assert.ok(menuText.includes('aria-label="Quick Stroke Weight"') && menuText.includes('0.5pt') && menuText.includes('16pt'), 'Menu bar must include quick stroke weight preset dropdown');
 
@@ -2332,8 +2337,8 @@ test('Pillar 3 & 4: Live Paint Regions/Flood/Expand, Trim & Minus-Back, Path Pre
   const canvasText = fs.readFileSync(path.resolve(process.cwd(), 'src/canvas/VectorCanvas.tsx'), 'utf8');
   assert.ok(canvasText.includes("viewMode === 'outline'") && canvasText.includes("viewMode === 'overprint'"));
   assert.ok(canvasText.includes('Isolation Mode Breadcrumb Bar') && canvasText.includes('chain.unshift(cur)'));
-  const menuText = fs.readFileSync(path.resolve(process.cwd(), 'src/components/TitleMenuBar.tsx'), 'utf8');
-  assert.ok(menuText.includes('Ctrl+Y') && menuText.includes('Outline Mode'));
+  const menuRegText = fs.readFileSync(path.resolve(process.cwd(), 'src/engine/menuRegistry.ts'), 'utf8');
+  assert.ok(menuRegText.includes('Ctrl+Y') && menuRegText.includes('Outline'));
 });
 
 test('Pillar 5, 6 & 7: Global Swatches, Recolor Artwork, ICC/Ink Plates, Editorial Text, Puppet Warp, Actions & EPS Round-Trip', () => {
@@ -2822,6 +2827,28 @@ test('React Effect Update-Loop Guards (RightDockPanels, App Tab Sync, Canvas Res
   assert.ok(
     !/\b(useState|useEffect|useMemo|useCallback|useRef)\s*\(/.test(afterReturn),
     'PresetTemplateModal must not call any React hooks after if (!isOpen) return null;'
+  );
+
+  const sidebarText = fs.readFileSync(path.resolve(root, 'src/components/ToolsSidebar.tsx'), 'utf8');
+  assert.ok(
+    sidebarText.includes('gridContainerRef') &&
+      sidebarText.includes('requestAnimationFrame') &&
+      sidebarText.includes('setVerticalDensity') &&
+      sidebarText.includes('absolute top-0 inset-x-0') &&
+      sidebarText.includes('absolute bottom-0 inset-x-0'),
+    'ToolsSidebar must measure the outer container via rAF with hysteresis and non-reflowing scroll overlays'
+  );
+
+  const studioText = fs.readFileSync(path.resolve(root, 'src/components/TemplateStudioModal.tsx'), 'utf8');
+  assert.ok(
+    studioText.includes('autoMappedCsvKeyRef') && studioText.includes('Object.keys(suggested).length > 0'),
+    'TemplateStudioModal CSV auto-mapping effect must guard against empty-object loops'
+  );
+
+  const textEditorText = fs.readFileSync(path.resolve(root, 'src/components/InlineTextEditor.tsx'), 'utf8');
+  assert.ok(
+    textEditorText.includes('prev.left === clampedLeft && prev.top === top ? prev'),
+    'InlineTextEditor toolbarPos update must bail out when position is unchanged'
   );
 });
 
@@ -3363,6 +3390,1335 @@ test('Interactive Shape Builder regions & component editing controls (Line, Shap
   assert.ok(coreText.includes('<ComponentEditControls'));
   const menuText = fs.readFileSync(path.resolve(root, 'src/components/TitleMenuBar.tsx'), 'utf8');
   assert.ok(menuText.includes('prop:lineLen:') && menuText.includes('prop:polySides:') && menuText.includes('prop:starInner:') && menuText.includes('Divide All'));
+});
+
+test('Schema-Driven 9-Menu Illustrator Menu Bar & Editing Mode State Logic', async () => {
+  const mr = await import('../src/engine/menuRegistry');
+  assert.equal(mr.MENU_REGISTRY.length, 9, 'Must define all 9 Illustrator top menus');
+  assert.deepEqual(
+    mr.MENU_REGISTRY.map((m) => m.id),
+    ['File', 'Edit', 'Object', 'Type', 'Select', 'Effect', 'View', 'Window', 'Help']
+  );
+
+  const flat = mr.flattenMenuRegistry();
+  const outlinesCmd = flat.find((c) => c.id === 'type:create-outlines');
+  assert.ok(outlinesCmd, 'Create Outlines command must exist in registry');
+  const pathOutlineCmd = flat.find((c) => c.id === 'obj:outline-stroke');
+  assert.ok(pathOutlineCmd, 'Outline Stroke command must exist in registry');
+
+  const doc = createNewDocument({ name: 'MenuTest', width: 800, height: 600 });
+  const layerId = doc.layers[0].id;
+  const textObj = createVectorObject('text', layerId, { text: 'Hello', x: 10, y: 10, width: 100, height: 40 });
+  const rectObj = createVectorObject('rect', layerId, { x: 20, y: 20, width: 80, height: 80 });
+  doc.objects[textObj.id] = textObj;
+  doc.objects[rectObj.id] = rectObj;
+
+  const baseCtx = {
+    activeMode: 'vector' as const,
+    doc,
+    selectedObjects: [],
+    canUndo: false,
+    canRedo: false,
+    hasLastSelection: false,
+    openPanels: ['properties' as const],
+    view: {
+      zoom: 1,
+      panX: 0,
+      panY: 0,
+      showRulers: true,
+      showGuides: true,
+      showSmartGuides: true,
+      showGrid: false,
+      snapToGrid: false,
+      snapToPoint: true,
+      snapToObject: true,
+      showEdges: true,
+      presentationMode: false,
+      viewMode: 'preview' as const,
+      gpuPreview: true,
+      snapToPixel: false,
+    },
+    toolsCollapsed: false,
+    panelsCollapsed: false,
+    ribbonCollapsed: false,
+    panelDockSide: 'right' as const,
+    panelFloating: false,
+    openTabsCount: 1,
+    recentProjects: [],
+    customWorkspaces: [],
+  };
+
+  // No selection: Create Outlines disabled
+  assert.equal(mr.evaluateMenuItem(outlinesCmd.schema, baseCtx).disabled, true);
+  // Text selected in 'text' mode: Create Outlines enabled & highlighted
+  const textState = mr.evaluateMenuItem(outlinesCmd.schema, {
+    ...baseCtx,
+    activeMode: 'text',
+    selectedObjects: [textObj],
+  });
+  assert.equal(textState.disabled, false);
+  assert.equal(textState.highlighted, true);
+  // Rect selected in 'export_prep' mode: Outline Stroke mode-dimmed/disabled
+  const expState = mr.evaluateMenuItem(pathOutlineCmd.schema, {
+    ...baseCtx,
+    activeMode: 'export_prep',
+    selectedObjects: [rectObj],
+  });
+  assert.equal(expState.disabled, true);
+  assert.equal(expState.modeDimmed, true);
+
+  // Verify TitleMenuBar + StudioModals wiring
+  const root = process.cwd();
+  const titleBarText = fs.readFileSync(path.resolve(root, 'src/components/TitleMenuBar.tsx'), 'utf8');
+  assert.ok(titleBarText.includes('MENU_REGISTRY') && titleBarText.includes('openSubmenu') && titleBarText.includes('activeEditingMode'));
+  const modalsText = fs.readFileSync(path.resolve(root, 'src/components/StudioModals.tsx'), 'utf8');
+  assert.ok(modalsText.includes('find-replace') && modalsText.includes('color-settings') && modalsText.includes('raster-effects') && modalsText.includes('editing-modes') && modalsText.includes('diagnostics'));
+});
+
+test('Phase 3: Dockable Panels Schema, Swatches/Layers Upgrades & .vm/.vmpack/.vmase Package Engine', async () => {
+  const vm = await import('../src/engine/vmPackage');
+  const dl = await import('../src/engine/dockLayoutSchema');
+
+  // 1. Dock Layout Schema presets for all 5 editing modes
+  for (const mode of ['vector', 'text', 'pixel_trace', 'layout', 'export_prep'] as const) {
+    const layout = dl.createDefaultDockLayout(mode);
+    assert.equal(layout.activeMode, mode);
+    assert.ok(layout.docks.right.length >= 2);
+    assert.ok(Array.isArray(layout.floatingPanels));
+    assert.equal(layout.workspaceId, dl.DEFAULT_MODE_PANEL_LAYOUTS[mode].workspaceId);
+  }
+
+  // 2. .vm / .vmpack round-trip + integrity hash
+  const doc = createNewDocument({ name: 'VM Package Test', width: 800, height: 600, starterContent: false });
+  const lyr = doc.layers[0].id;
+  doc.swatches.push({ id: 'sw_brand_primary', name: 'Brand Blue', color: '#0284C7', isGlobal: true });
+  const rect = createVectorObject('rect', lyr, {
+    name: 'Hero Card',
+    x: 40,
+    y: 40,
+    width: 240,
+    height: 160,
+    fill: createDefaultFill({ color: '#0284C7', globalSwatchId: 'sw_brand_primary' }),
+  });
+  doc.objects[rect.id] = rect;
+  doc.layers[0].objectIds.push(rect.id);
+
+  const vmJson = vm.serializeToVmString(doc, 'vmpack');
+  const parsed = vm.parseVmPackage(vmJson);
+  assert.equal(parsed.manifest.format, 'vmpack');
+  assert.equal(parsed.manifest.schemaVersion, vm.VM_SCHEMA_VERSION);
+  assert.equal(parsed.warnings.length, 0);
+  assert.equal(parsed.doc.objects[rect.id].name, 'Hero Card');
+
+  // 3. Tampered manifest hash emits warning without crashing
+  const tamperedObj = JSON.parse(vmJson);
+  tamperedObj.manifest.contentHash = 'vmh1-000000000000000000000000';
+  const tamperedRes = vm.parseVmPackage(JSON.stringify(tamperedObj));
+  assert.ok(tamperedRes.warnings.some((w) => w.toLowerCase().includes('hash mismatch')));
+
+  // 4. Crash-safe fallback on unknown node type & broken swatchRef (without nativeSnapshot)
+  const portablePayload = JSON.parse(vmJson);
+  delete portablePayload.document.nativeSnapshot;
+  portablePayload.document.layers[0].children.push({
+    id: 'future_node_1',
+    type: 'hologram_mesh_v9',
+    name: 'Future Node',
+    visible: true,
+  });
+  portablePayload.document.layers[0].children[0].appearance.fill = {
+    type: 'swatchRef',
+    refId: 'missing_swatch_id',
+  };
+  const fallbackRes = vm.parseVmPackage(JSON.stringify(portablePayload));
+  assert.equal(fallbackRes.unsupportedNodes.length, 1);
+  assert.equal(fallbackRes.unsupportedNodes[0].unsupported, true);
+  assert.equal(fallbackRes.unsupportedNodes[0].id, 'future_node_1');
+  assert.ok(fallbackRes.unsupportedNodes[0].rawPayload);
+  assert.equal(fallbackRes.doc.objects[rect.id].fill.color, vm.FALLBACK_SWATCH_HEX);
+  assert.ok(fallbackRes.warnings.some((w) => w.includes('missing_swatch_id')));
+
+  // 5. .vmase swatch palette export/import round-trip
+  const vmaseStr = vm.serializeVmase(doc.swatches, 'Brand Palette');
+  const importedPalette = vm.parseVmaseOrPaletteJson(vmaseStr);
+  assert.ok(importedPalette.some((p) => p.name === 'Brand Blue' && p.color === '#0284C7' && p.isGlobal));
+
+  // 6. Verify UI wiring in CoreDesignPanels, RightDockPanels, menuRegistry, and App
+  const root = process.cwd();
+  const coreText = fs.readFileSync(path.resolve(root, 'src/panels/CoreDesignPanels.tsx'), 'utf8');
+  assert.ok(coreText.includes('handleAddSublayer') && coreText.includes('onMakeClippingMask') && coreText.includes('serializeVmase') && coreText.includes('parseVmaseOrPaletteJson'));
+  const dockText = fs.readFileSync(path.resolve(root, 'src/panels/RightDockPanels.tsx'), 'utf8');
+  assert.ok(dockText.includes('DEFAULT_MODE_PANEL_LAYOUTS') && dockText.includes('saveDockLayoutState') && dockText.includes('max-[900px]:fixed'));
+  const menuText = fs.readFileSync(path.resolve(root, 'src/engine/menuRegistry.ts'), 'utf8');
+  assert.ok(menuText.includes('file:save-vm') && menuText.includes('file:export-vmpack'));
+  const appText = fs.readFileSync(path.resolve(root, 'src/App.tsx'), 'utf8');
+  assert.ok(appText.includes('parseVmPackage') && appText.includes('serializeToVmString') && appText.includes('.vmp,.vm,.vmpack'));
+});
+
+test('Phase 4: Control Bar & Context-Aware Ribbon Schema, Slot Matrix, Mixed Values & Overflow Priority', async () => {
+  const cb = await import('../src/engine/controlBarSchema');
+
+  // 1. Config dimensions & auto-show behavior
+  assert.equal(cb.CONTROL_BAR_CONFIG.controlBar.heightPx, 40);
+  assert.equal(cb.CONTROL_BAR_CONFIG.contextRibbon.heightPx, 34);
+  assert.equal(cb.CONTROL_BAR_CONFIG.contextRibbon.autoShowOnModeChange, true);
+  assert.ok(cb.PROTECTED_PRIMARY_SLOTS.has('fill.picker') && cb.PROTECTED_PRIMARY_SLOTS.has('stroke.width'));
+  assert.equal(cb.OVERFLOW_PRIORITY[0], 'transform');
+
+  // 2. All 7 Slot Matrix combinations
+  const doc = createNewDocument({ name: 'Ribbon Matrix', width: 800, height: 600, starterContent: false });
+  const lyr = doc.layers[0].id;
+  const r1 = createVectorObject('rect', lyr, { fill: createDefaultFill({ color: '#0EA5E9' }), stroke: createDefaultStroke({ width: 2 }) });
+  const r2 = createVectorObject('rect', lyr, { fill: createDefaultFill({ color: '#F43F5E' }), stroke: createDefaultStroke({ width: 6 }) });
+  const txt = createVectorObject('text', lyr, { text: 'Hello', fontSize: 32, fontFamily: 'Outfit' });
+  const img = createVectorObject('image', lyr, { src: 'data:image/png;base64,AA==' });
+
+  assert.equal(cb.classifySelection([], 'vector'), 'empty');
+  assert.equal(cb.classifySelection([r1], 'vector'), 'vector');
+  assert.equal(cb.classifySelection([r1, r2], 'vector'), 'multi');
+  assert.equal(cb.classifySelection([txt], 'text'), 'text');
+  assert.equal(cb.classifySelection([img], 'pixel_trace'), 'raster');
+  assert.equal(cb.classifySelection([], 'layout'), 'artboard');
+
+  assert.ok(cb.resolveControlBarRule('vector', 'vector').slots.left.includes('fill.picker'));
+  assert.ok(cb.resolveControlBarRule('vector', 'multi').slots.left.includes('align.quick6'));
+  assert.ok(cb.resolveControlBarRule('text', 'text').slots.left.includes('type.fontFamily'));
+  assert.ok(cb.resolveControlBarRule('pixel_trace', 'raster').slots.left.includes('trace.preset'));
+  assert.ok(cb.resolveControlBarRule('layout', 'artboard').slots.left.includes('layout.addArtboard'));
+  assert.ok(cb.resolveControlBarRule('export_prep', 'empty').slots.left.includes('export.format'));
+  assert.ok(cb.resolveControlBarRule('vector', 'empty').slots.left.includes('file.docSetup'));
+
+  // 3. Mixed-Value Handling
+  assert.equal(cb.getMixedColor([r1, r2], (o) => o.fill.color).mixed, true);
+  assert.equal(cb.getMixedColor([r1, r1], (o) => o.fill.color).value, '#0EA5E9');
+  assert.equal(cb.getMixedNumber([r1, r2], (o) => o.stroke.width).mixed, true);
+  assert.equal(cb.getMixedNumber([], (o) => o.stroke.width).empty, true);
+  assert.equal(cb.getMixedString([txt], (o) => o.fontFamily ?? '').value, 'Outfit');
+
+  // 4. Wiring checks
+  const root = process.cwd();
+  const ribbonText = fs.readFileSync(path.resolve(root, 'src/components/ContextRibbon.tsx'), 'utf8');
+  assert.ok(
+    ribbonText.includes('onMutateDocSilent') &&
+      ribbonText.includes('commitScrub') &&
+      ribbonText.includes('Mixed') &&
+      ribbonText.includes('sm:hidden')
+  );
+  const titleText = fs.readFileSync(path.resolve(root, 'src/components/TitleMenuBar.tsx'), 'utf8');
+  assert.ok(titleText.includes('h-10 px-2 bg-[var(--vm-bg-panel)]'));
+  const appText = fs.readFileSync(path.resolve(root, 'src/App.tsx'), 'utf8');
+  assert.ok(
+    appText.includes('<ContextRibbon') &&
+      appText.includes('traceImageObjectToVectors') &&
+      appText.includes("case 'pf:unite'")
+  );
+});
+
+test('Phase 5: Tool Rail, 9 Grouped Flyouts (350ms), Screen Mode & Pen/Shape/Selection Rules', async () => {
+  const ts = await import('../src/engine/toolStateSchema');
+
+  // 1. Canonical 9 flyout groups & 350ms long-press
+  assert.equal(ts.LONG_PRESS_FLYOUT_MS, 350);
+  const groupIds = ts.ILLUSTRATOR_FLYOUT_GROUPS.map((g) => g.id);
+  for (const expected of [
+    'grp_select',
+    'grp_pen',
+    'grp_type',
+    'grp_shape',
+    'grp_brush',
+    'grp_transform',
+    'grp_path_mod',
+    'grp_eyedrop',
+    'grp_view',
+  ]) {
+    assert.ok(groupIds.includes(expected), `Missing flyout group ${expected}`);
+  }
+  assert.equal(ts.resolveToolGroupId('direct-select'), 'grp_select');
+  assert.equal(ts.resolveToolGroupId('convert-anchor'), 'grp_pen');
+  assert.equal(ts.resolveToolGroupId('ellipse'), 'grp_shape');
+
+  // 2. Tool State Schema & Screen Mode cycle
+  const init = ts.createInitialToolState('pen');
+  assert.equal(init.toolState.activeGroup, 'grp_pen');
+  assert.equal(init.toolState.pen.snapAngleDeg, 45);
+  assert.equal(init.toolState.shape.liveCorners, true);
+  assert.equal(init.toolState.selection.marqueeMode, 'smart-direction');
+  assert.equal(ts.nextScreenMode('normal'), 'fullscreen-menus');
+  assert.equal(ts.nextScreenMode('fullscreen-menus'), 'fullscreen');
+  assert.equal(ts.nextScreenMode('fullscreen'), 'normal');
+
+  // 3. Pen Tool 45° angle snap & 180° mirrored cubic Bezier handle
+  const snapped = ts.snapPenAngle({ x: 0, y: 0 }, { x: 100, y: 12 }, 45);
+  assert.ok(Math.abs(snapped.y) < 0.01 && snapped.x > 99);
+  const snapped45 = ts.snapPenAngle({ x: 0, y: 0 }, { x: 95, y: 105 }, 45);
+  assert.ok(Math.abs(snapped45.x - snapped45.y) < 0.01);
+  const mirror = ts.computeMirrorHandle({ x: 10, y: 20 }, { x: 40, y: 30 });
+  assert.deepEqual(mirror.outHandle, { x: 30, y: 10 });
+  assert.deepEqual(mirror.inHandle, { x: -30, y: -10 });
+
+  // 4. Shape Tool Shift (1:1), Alt (from center), Shift+Alt (centered square)
+  const sq = ts.computeConstrainedShapeBounds({ x: 10, y: 10 }, { x: 110, y: 60 }, { shift: true });
+  assert.equal(sq.width, 100);
+  assert.equal(sq.height, 100);
+  const centered = ts.computeConstrainedShapeBounds({ x: 100, y: 100 }, { x: 140, y: 120 }, { alt: true });
+  assert.deepEqual(centered, { x: 60, y: 80, width: 80, height: 40 });
+  const centeredSq = ts.computeConstrainedShapeBounds({ x: 100, y: 100 }, { x: 140, y: 120 }, { shift: true, alt: true });
+  assert.deepEqual(centeredSq, { x: 60, y: 60, width: 80, height: 80 });
+
+  // 5. Smart-direction Marquee (left-to-right encloses, right-to-left intersects)
+  const marquee = { x: 50, y: 50, width: 100, height: 100 };
+  const inside = { x: 60, y: 60, width: 20, height: 20 };
+  const crossing = { x: 130, y: 60, width: 40, height: 20 };
+  assert.equal(ts.doesObjectMatchMarquee(inside, marquee, 'smart-direction', false), true);
+  assert.equal(ts.doesObjectMatchMarquee(crossing, marquee, 'smart-direction', false), false);
+  assert.equal(ts.doesObjectMatchMarquee(crossing, marquee, 'smart-direction', true), true);
+
+  // 6. Draft-Commit History Boundary Guard (1 commit per draft)
+  const guard = ts.createDraftHistoryGuard();
+  let commits = 0;
+  guard.beginDraft('Draw Path');
+  assert.equal(guard.commitOnce(() => { commits += 1; }), true);
+  assert.equal(guard.commitOnce(() => { commits += 1; }), false);
+  assert.equal(commits, 1);
+
+  // 7. Wiring assertions
+  const root = process.cwd();
+  const railText = fs.readFileSync(path.resolve(root, 'src/components/ToolsSidebar.tsx'), 'utf8');
+  assert.ok(railText.includes('LONG_PRESS_FLYOUT_MS') && railText.includes('data-screen-mode') && railText.includes('data-tool-group'));
+  const canvasText = fs.readFileSync(path.resolve(root, 'src/canvas/VectorCanvas.tsx'), 'utf8');
+  assert.ok(canvasText.includes('doesObjectMatchMarquee'));
+  const appText = fs.readFileSync(path.resolve(root, 'src/App.tsx'), 'utf8');
+  assert.ok(appText.includes('cycleScreenMode') && appText.includes('onCycleScreenMode={cycleScreenMode}'));
+});
+
+test('Phase 6: Spatial Hit-Testing Engine, Cubic Bezier Math & Command-Based Undo/Redo Engine', async () => {
+  const bz = await import('../src/engine/bezierMath');
+  const sh = await import('../src/engine/spatialHitTest');
+  const ce = await import('../src/engine/commandEngine');
+
+  // 1. Cubic Bezier Math: evalCubic, splitCubic continuity, flattenCubic, tight cubicBounds, closestPointOnCubic
+  const seg = {
+    p0: { x: 0, y: 0 },
+    p1: { x: 0, y: 120 },
+    p2: { x: 100, y: 120 },
+    p3: { x: 100, y: 0 },
+  };
+  const mid = bz.evalCubic(seg, 0.5);
+  assert.ok(Math.abs(mid.x - 50) < 0.01 && Math.abs(mid.y - 90) < 0.01);
+
+  const [left, right] = bz.splitCubic(seg, 0.35);
+  const splitPt = bz.evalCubic(seg, 0.35);
+  assert.ok(Math.abs(left.p3.x - splitPt.x) < 1e-6 && Math.abs(right.p0.y - splitPt.y) < 1e-6);
+  const leftCheck = bz.evalCubic(left, 1);
+  assert.ok(Math.abs(leftCheck.x - splitPt.x) < 1e-6);
+
+  const flat = bz.flattenCubic(seg, 0.5);
+  assert.ok(flat.length >= 8 && flat[0].x === 0 && flat[flat.length - 1].x === 100);
+
+  const tight = bz.cubicBounds(seg);
+  // Tight derivative maxY must be 90, NOT the control polygon's 120!
+  assert.ok(Math.abs(tight.maxY - 90) < 0.1, `Expected tight maxY=90, got ${tight.maxY}`);
+  assert.equal(tight.minX, 0);
+  assert.equal(tight.maxX, 100);
+
+  const closest = bz.closestPointOnCubic(seg, { x: 50, y: 95 });
+  assert.ok(Math.abs(closest.t - 0.5) < 0.01 && Math.abs(closest.dist - 5) < 0.1);
+
+  // 2. Spatial Hit-Testing Grid Index + DPI/Zoom-aware 4-tier priority
+  assert.equal(sh.getWorldHitTolerance(2, { isTouch: false }), 3); // 6px / 2
+  assert.equal(sh.getWorldHitTolerance(2, { isTouch: true }), 7);  // 14px / 2
+
+  const doc = createNewDocument({ name: 'HitTest Doc', width: 1000, height: 1000, starterContent: false });
+  const lyr = doc.layers[0].id;
+  const pathObj = createVectorObject('path', lyr, {
+    x: 100,
+    y: 100,
+    width: 100,
+    height: 100,
+    fill: createDefaultFill({ color: '#0EA5E9' }),
+    stroke: createDefaultStroke({ color: '#0F172A', width: 6 }),
+    pathData: {
+      closed: true,
+      points: [
+        { id: 'pt_0', x: 0, y: 0, pointType: 'smooth', outHandle: { dx: 0, dy: 40 } },
+        { id: 'pt_1', x: 100, y: 0, pointType: 'corner' },
+        { id: 'pt_2', x: 100, y: 100, pointType: 'corner' },
+        { id: 'pt_3', x: 0, y: 100, pointType: 'corner' },
+      ],
+    },
+  });
+  doc.objects[pathObj.id] = pathObj;
+  doc.layers[0].objectIds.push(pathObj.id);
+
+  const grid = sh.buildSpatialGridFromDocument(doc, 128);
+  // Tier 1: handle hit beats anchor/stroke/fill
+  const handleHit = sh.hitTestDocument(doc, grid, { x: 100, y: 140 }, {
+    zoom: 1,
+    directSelect: true,
+    selectedIds: [pathObj.id],
+  });
+  assert.equal(handleHit?.part, 'handle');
+  // Tier 1: anchor hit
+  const anchorHit = sh.hitTestDocument(doc, grid, { x: 200, y: 100 }, {
+    zoom: 1,
+    directSelect: true,
+    selectedIds: [pathObj.id],
+  });
+  assert.equal(anchorHit?.part, 'anchor');
+  // Tier 2: stroke hit on straight bottom edge (y = 200)
+  const strokeHit = sh.hitTestDocument(doc, grid, { x: 150, y: 201 }, { zoom: 1 });
+  assert.equal(strokeHit?.part, 'stroke');
+  // Tier 3: fill hit
+  const fillHit = sh.hitTestDocument(doc, grid, { x: 160, y: 160 }, { zoom: 1 });
+  assert.equal(fillHit?.part, 'fill');
+  // Tier 4: marquee contain vs intersect
+  const crossingBox = { minX: 150, minY: 150, maxX: 250, maxY: 250 };
+  assert.deepEqual(sh.queryMarqueeCandidates(grid, doc, crossingBox, 'contain'), []);
+  assert.deepEqual(sh.queryMarqueeCandidates(grid, doc, crossingBox, 'intersect'), [pathObj.id]);
+
+  // 3. Command-Based Undo/Redo Engine: snapshot zero drift, coalescing, batch atomicity, branch truncation, post-commit hook
+  const events: string[] = [];
+  const engine = new ce.CommandHistoryEngine({
+    maxEntries: 12,
+    coalesceWindowMs: 300,
+    onPostCommit: (ev) => events.push(`${ev.action}:${ev.command.label}`),
+  });
+
+  // Zero floating-point drift on Rotate -> Undo -> Redo
+  const rotCmd = ce.createSnapshotTransformCommand(doc, { [pathObj.id]: { rotation: 33.3333 } }, 'Rotate');
+  let curDoc = engine.execute(rotCmd, doc);
+  assert.equal(curDoc.objects[pathObj.id].rotation, 33.3333);
+  curDoc = engine.undo(curDoc).doc;
+  assert.equal(curDoc.objects[pathObj.id].rotation, 0);
+  curDoc = engine.redo(curDoc).doc;
+  assert.equal(curDoc.objects[pathObj.id].rotation, 33.3333);
+
+  // Coalescing within 300ms for same coalesceKey
+  const now = Date.now();
+  const c1 = { ...ce.createSnapshotTransformCommand(curDoc, { [pathObj.id]: { opacity: 0.8 } }, 'Opacity 80%', `opacity:${pathObj.id}`), timestamp: now };
+  const c2 = { ...ce.createSnapshotTransformCommand(curDoc, { [pathObj.id]: { opacity: 0.5 } }, 'Opacity 50%', `opacity:${pathObj.id}`), timestamp: now + 100 };
+  curDoc = engine.execute(c1, curDoc);
+  curDoc = engine.execute(c2, curDoc);
+  assert.equal(engine.getPastCount(), 2); // Rotate + 1 coalesced Opacity!
+  curDoc = engine.undo(curDoc).doc;
+  assert.equal(curDoc.objects[pathObj.id].opacity, 1);
+
+  // Branch truncation: executing new command clears redo stack
+  assert.equal(engine.canRedo(), true);
+  const batch = ce.createBatchCommand('batch.move', 'Batch Nudge', [
+    ce.createSnapshotTransformCommand(curDoc, { [pathObj.id]: { x: 120 } }, 'Move X'),
+    ce.createSnapshotTransformCommand(curDoc, { [pathObj.id]: { y: 140 } }, 'Move Y'),
+  ]);
+  curDoc = engine.execute(batch, curDoc);
+  assert.equal(engine.canRedo(), false);
+  assert.equal(curDoc.objects[pathObj.id].x, 120);
+  assert.equal(curDoc.objects[pathObj.id].y, 140);
+  curDoc = engine.undo(curDoc).doc;
+  assert.equal(curDoc.objects[pathObj.id].x, 100);
+  assert.equal(curDoc.objects[pathObj.id].y, 100);
+
+  // Selection reconciliation removes missing IDs
+  assert.deepEqual(ce.reconcileSelection([pathObj.id, 'deleted_id'], curDoc), [pathObj.id]);
+  assert.ok(events.length >= 6);
+  assert.equal(engine.isDirty(), true);
+  engine.markSaved();
+  assert.equal(engine.isDirty(), false);
+});
+
+test('Phase 7: .vmpack TypeScript Spec, JSON Schema Draft 2020-12 Validator & Round-Trip Fixtures', async () => {
+  const vp = await import('../src/engine/vmpackValidator');
+
+  // 1. Validate committed JSON Schema file parses as Draft 2020-12
+  const schemaPath = path.resolve(process.cwd(), 'schemas/vmpack.document.schema.json');
+  const schemaJson = JSON.parse(fs.readFileSync(schemaPath, 'utf8'));
+  assert.equal(schemaJson.$schema, 'https://json-schema.org/draft/2020-12/schema');
+  assert.equal(schemaJson.additionalProperties, false);
+  assert.ok(schemaJson.$defs.transform2D && schemaJson.$defs.pathCommand);
+
+  // 2. Round-trip fixture: valid vector path + text + raster image
+  const doc = createNewDocument({ name: 'Fixture Bundle', width: 1080, height: 1080, starterContent: false });
+  const lyr = doc.layers[0].id;
+  doc.swatches.push({ id: 'sw_v7', name: 'Sky Primary', color: '#0EA5E9', isGlobal: true });
+  const pathObj = createVectorObject('path', lyr, {
+    name: 'Curved Badge',
+    x: 40,
+    y: 40,
+    width: 120,
+    height: 80,
+    fill: createDefaultFill({ color: '#0EA5E9', globalSwatchId: 'sw_v7' }),
+    stroke: createDefaultStroke({ color: '#0F172A', width: 3 }),
+    pathData: {
+      closed: true,
+      points: [
+        { id: 'p0', x: 0, y: 0, pointType: 'smooth', outHandle: { dx: 40, dy: -20 } },
+        { id: 'p1', x: 120, y: 0, pointType: 'smooth', inHandle: { dx: -40, dy: -20 } },
+        { id: 'p2', x: 120, y: 80, pointType: 'corner' },
+      ],
+    },
+  });
+  const textObj = createVectorObject('text', lyr, {
+    name: 'Headline',
+    x: 60,
+    y: 200,
+    text: 'Vector Master ভেক্টর',
+    fontFamily: 'Hind Siliguri',
+    fontSize: 36,
+    fill: createDefaultFill({ color: '#111827' }),
+  });
+  const imgObj = createVectorObject('image', lyr, {
+    name: 'Photo Asset',
+    x: 200,
+    y: 200,
+    width: 300,
+    height: 200,
+    src: 'data:image/png;base64,iVBORw0KGgo=',
+  });
+  doc.objects[pathObj.id] = pathObj;
+  doc.objects[textObj.id] = textObj;
+  doc.objects[imgObj.id] = imgObj;
+  doc.layers[0].objectIds.push(pathObj.id, textObj.id, imgObj.id);
+
+  const bundle = vp.vectorDocToVmPackBundle(doc);
+  assert.equal(bundle.manifest.packageFormat, 'vmpack');
+  assert.equal(bundle.manifest.assets.length, 1);
+
+  const schemaRes = vp.validateVmPackDocument(bundle.document);
+  assert.equal(schemaRes.valid, true, JSON.stringify(schemaRes.errors));
+
+  const restored = vp.vmPackBundleToVectorDoc(bundle);
+  assert.equal(restored.warnings.length, 0);
+  assert.equal(restored.readOnlyFallback, false);
+  assert.equal(restored.doc.objects[pathObj.id].name, 'Curved Badge');
+  assert.equal(restored.doc.objects[textObj.id].text, 'Vector Master ভেক্টর');
+  assert.equal(restored.doc.objects[imgObj.id].type, 'image');
+
+  // 3. Geometry Guards reject invalid dpi, zero sx, non-finite path command, extra top-level prop
+  const badDoc = structuredClone(bundle.document) as unknown as Record<string, unknown>;
+  badDoc.unexpectedProp = true;
+  (badDoc.document as Record<string, unknown>).dpi = 9999;
+  const badLayers = badDoc.layers as Array<{ children: Array<{ transform: { sx: number }; geometry?: { commands: Array<Record<string, unknown>> } }> }>;
+  badLayers[0].children[0].transform.sx = 0;
+  badLayers[0].children[0].geometry?.commands.push({ op: 'L', x: Number.NaN, y: 10 });
+  const badRes = vp.validateVmPackDocument(badDoc);
+  assert.equal(badRes.valid, false);
+  assert.ok(badRes.errors.length >= 4);
+
+  // 4. Corrupted refs + forward-compat unknown effect + semver read-only fallback
+  const futureManifest = structuredClone(bundle.manifest);
+  futureManifest.app.minSupportedVersion = '9.0.0';
+  const brokenDoc = structuredClone(bundle.document);
+  const pNode = brokenDoc.layers[0].children[0];
+  if (pNode.type === 'path') {
+    pNode.appearance.fill = { type: 'swatchRef', refId: 'nonexistent_sw' };
+    pNode.appearance.effects.push({
+      id: 'ef_future',
+      type: 'rayTraceGlow99' as unknown as 'unknown',
+      enabled: true,
+      params: { bounces: 8 },
+    });
+  }
+  const rNode = brokenDoc.layers[0].children[2];
+  if (rNode.type === 'raster') rNode.assetRefId = 'missing_asset_99';
+
+  const check = vp.checkReferentialIntegrity(brokenDoc, bundle.swatches, futureManifest);
+  assert.equal(check.readOnlyFallback, true);
+  assert.ok(check.warnings.some((w) => w.includes('nonexistent_sw')));
+  assert.ok(check.warnings.some((w) => w.includes('missing_asset_99')));
+  assert.ok(check.warnings.some((w) => w.includes('rayTraceGlow99')));
+  const checkedPath = check.doc.layers[0].children[0];
+  if (checkedPath.type === 'path') {
+    assert.equal(checkedPath.appearance.effects[0].unsupported, true);
+    assert.ok(checkedPath.appearance.effects[0].rawPayload);
+  }
+
+  // 5. Legacy 0.x migration -> 1.0.0
+  const legacyDoc = structuredClone(bundle.document);
+  legacyDoc.schemaVersion = '0.9.0';
+  const mig = vp.migrateVmPackDocument(legacyDoc);
+  assert.equal(mig.migrated, true);
+  assert.equal(mig.doc.schemaVersion, '1.0.0');
+});
+
+test('Phase 8: Unified Export Pipeline (SceneCompiler, SVG/PNG/WebP/PDF, Bleed/Clip, 36MP Guard & Batch ZIP)', async () => {
+  const { BUILT_IN_EXPORT_PRESETS } = await import('../src/export/exportPipeline.types');
+  const { compileSceneForExport, computeArtboardBoxes, computeSelectionWorldBounds } = await import('../src/export/sceneCompiler');
+  const {
+    checkRasterMemoryGuard,
+    formatExportFileName,
+    rasterizeCompiledScene,
+    runExportBatchQueue,
+    writeCompiledScenesToPdfBytes,
+    writeCompiledSceneToSvg,
+  } = await import('../src/export/exportWriters');
+
+  // 1. Built-in presets cover all required formats & Print Ready bleed/clip rules
+  assert.ok(BUILT_IN_EXPORT_PRESETS.some((p) => p.format === 'png' && p.scale === 1));
+  assert.ok(BUILT_IN_EXPORT_PRESETS.some((p) => p.format === 'png' && p.scale === 2));
+  assert.ok(BUILT_IN_EXPORT_PRESETS.some((p) => p.format === 'png' && p.scale === 3));
+  assert.ok(BUILT_IN_EXPORT_PRESETS.some((p) => p.format === 'webp' && p.quality === 0.85));
+  assert.ok(BUILT_IN_EXPORT_PRESETS.some((p) => p.format === 'svg' && p.outlineText));
+  const printPreset = BUILT_IN_EXPORT_PRESETS.find((p) => p.id === 'print-ready-pdf')!;
+  assert.equal(printPreset.dpi, 300);
+  assert.equal(printPreset.includeBleed, true);
+  assert.equal(printPreset.clipToArtboard, false);
+
+  // 2. Sample VmPackDocument with duplicate artboard names, bleed, shared gradient swatch, text, raster, hidden node & dropShadow
+  const ab1 = { id: 'ab_1', name: 'Card', x: 100, y: 50, width: 400, height: 250, bleed: { top: 10, right: 10, bottom: 10, left: 10 } };
+  const ab2 = { id: 'ab_2', name: 'Card', x: 600, y: 50, width: 400, height: 250, bleed: { top: 0, right: 0, bottom: 0, left: 0 } };
+  const boxes = computeArtboardBoxes(ab1);
+  assert.deepEqual(boxes.trimBox, { x: 100, y: 50, width: 400, height: 250 });
+  assert.deepEqual(boxes.bleedBox, { x: 90, y: 40, width: 420, height: 270 });
+
+  const sampleDoc = {
+    schemaVersion: '1.0.0' as const,
+    document: { id: 'doc_p8', title: 'Brand Card', units: 'pt' as const, colorSpace: 'sRGB' as const, dpi: 300, artboards: [ab1, ab2] },
+    layers: [
+      {
+        id: 'lyr_1',
+        name: 'Main',
+        visible: true,
+        locked: false,
+        opacity: 1,
+        blendMode: 'normal' as const,
+        children: [
+          {
+            id: 'p_1',
+            type: 'path' as const,
+            name: 'Rect A',
+            visible: true,
+            locked: false,
+            opacity: 1,
+            blendMode: 'normal' as const,
+            transform: { tx: 100, ty: 50, sx: 1, sy: 1, rotationDeg: 0 },
+            geometry: {
+              closed: true,
+              commands: [
+                { op: 'M' as const, x: 20, y: 20 },
+                { op: 'L' as const, x: 120, y: 20 },
+                { op: 'L' as const, x: 120, y: 80 },
+                { op: 'L' as const, x: 20, y: 80 },
+                { op: 'Z' as const },
+              ],
+            },
+            appearance: {
+              fill: { type: 'swatchRef' as const, refId: 'sw_grad' },
+              stroke: { color: { type: 'color' as const, color: { space: 'hex' as const, hex: '#0F172A', alpha: 1 } }, width: 4, cap: 'butt' as const, join: 'miter' as const },
+              effects: [{ id: 'fx_1', type: 'dropShadow' as const, enabled: true, params: { dx: 2, dy: 4, blur: 6 } }],
+            },
+          },
+          {
+            id: 'p_2',
+            type: 'path' as const,
+            name: 'Rect B (same gradient)',
+            visible: true,
+            locked: false,
+            opacity: 1,
+            blendMode: 'normal' as const,
+            transform: { tx: 100, ty: 50, sx: 1, sy: 1, rotationDeg: 0 },
+            geometry: { closed: true, commands: [{ op: 'M' as const, x: 0, y: 0 }, { op: 'L' as const, x: 10, y: 0 }, { op: 'L' as const, x: 10, y: 10 }, { op: 'Z' as const }] },
+            appearance: { fill: { type: 'swatchRef' as const, refId: 'sw_grad' }, effects: [] },
+          },
+          {
+            id: 'p_hidden',
+            type: 'path' as const,
+            name: 'Hidden',
+            visible: false,
+            locked: false,
+            opacity: 1,
+            blendMode: 'normal' as const,
+            transform: { tx: 0, ty: 0, sx: 1, sy: 1, rotationDeg: 0 },
+            geometry: { closed: true, commands: [{ op: 'M' as const, x: 0, y: 0 }, { op: 'L' as const, x: 5, y: 5 }, { op: 'Z' as const }] },
+            appearance: { fill: { type: 'none' as const }, effects: [] },
+          },
+          {
+            id: 't_1',
+            type: 'text' as const,
+            name: 'Title',
+            visible: true,
+            locked: false,
+            opacity: 1,
+            blendMode: 'normal' as const,
+            transform: { tx: 130, ty: 120, sx: 1, sy: 1, rotationDeg: 0 },
+            text: { content: 'Vector Master', fontFamily: 'Inter', fontStyle: 'normal', fontSize: 24, align: 'left' as const },
+            appearance: { fill: { type: 'color' as const, color: { space: 'hex' as const, hex: '#111827', alpha: 1 } }, effects: [] },
+          },
+          {
+            id: 'r_1',
+            type: 'raster' as const,
+            name: 'Logo',
+            visible: true,
+            locked: false,
+            opacity: 1,
+            blendMode: 'normal' as const,
+            transform: { tx: 200, ty: 100, sx: 1, sy: 1, rotationDeg: 0 },
+            assetRefId: 'img_logo',
+            naturalWidth: 64,
+            naturalHeight: 64,
+            appearance: { effects: [] },
+          },
+        ],
+      },
+    ],
+  };
+  const swatches = {
+    schemaVersion: '1.0.0' as const,
+    groups: [
+      {
+        id: 'sg_1',
+        name: 'Brand',
+        items: [
+          {
+            id: 'sw_grad',
+            type: 'linearGradient' as const,
+            name: 'Ocean',
+            angleDeg: 90,
+            stops: [
+              { offset: 0, color: { space: 'hex' as const, hex: '#0EA5E9', alpha: 1 } },
+              { offset: 1, color: { space: 'hex' as const, hex: '#6366F1', alpha: 1 } },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+  const assets = {
+    img_logo: { id: 'img_logo', path: 'assets/logo.png', mimeType: 'image/png', dataUrl: 'data:image/png;base64,AA==' },
+  };
+
+  // 3. Selection tight world AABB includes stroke half-width (4 / 2 = 2)
+  const selBox = computeSelectionWorldBounds(sampleDoc, ['p_1']);
+  assert.deepEqual(selBox, { x: 118, y: 68, width: 104, height: 64 });
+
+  // 4. SceneCompiler deduplicates gradient, shifts origin, skips hidden, outlines text
+  const compiledOutlined = compileSceneForExport(sampleDoc, swatches, {
+    scope: 'activeArtboard',
+    artboard: ab1,
+    includeBleed: true,
+    clipToArtboard: true,
+    outlineText: true,
+    assets,
+  });
+  assert.equal(compiledOutlined.gradients.length, 1);
+  assert.deepEqual(compiledOutlined.originShift, { tx: -90, ty: -40 });
+  assert.equal(compiledOutlined.nodes.some((n) => n.id === 'p_hidden'), false);
+  assert.equal(compiledOutlined.nodes.find((n) => n.id === 't_1')?.kind, 'path');
+
+  const svgOutlined = writeCompiledSceneToSvg(compiledOutlined, { embedAssets: true });
+  assert.ok(svgOutlined.includes('viewBox="0 0 420 270"'));
+  assert.ok(svgOutlined.includes('<clipPath id="clip_ab_1">'));
+  assert.ok(svgOutlined.includes('data-outlined-text="true"'));
+  assert.ok(svgOutlined.includes('data:image/png;base64,AA=='));
+  assert.equal((svgOutlined.match(/<linearGradient /g) || []).length, 1);
+
+  const compiledLiveText = compileSceneForExport(sampleDoc, swatches, {
+    scope: 'activeArtboard',
+    artboard: ab1,
+    includeBleed: false,
+    clipToArtboard: false,
+    outlineText: false,
+    assets,
+  });
+  const svgExternal = writeCompiledSceneToSvg(compiledLiveText, { embedAssets: false, minify: true });
+  assert.ok(svgExternal.includes('<text '));
+  assert.ok(svgExternal.includes('href="assets/logo.png"'));
+  assert.ok(!svgExternal.includes('\n'));
+
+  // 5. Android 36MP memory guard + clamped rasterize
+  const guard = checkRasterMemoryGuard(4000, 4000, 3);
+  assert.equal(guard.exceedsGuard, true);
+  assert.ok(guard.recommendedMaxScale < 3);
+  assert.ok(guard.tileGrid && guard.tileGrid.cols >= 1);
+  const rasClamped = await rasterizeCompiledScene(
+    compiledLiveText,
+    { id: 'big', label: 'Big', format: 'png', scale: 20, includeBleed: false, clipToArtboard: true, transparentBg: true, outlineText: false },
+    {
+      clampToMemoryGuard: true,
+      customEncoder: async (_s, _p, w, h) => new Uint8Array([w & 0xff, h & 0xff]),
+    }
+  );
+  assert.ok(rasClamped.warnings.length >= 1);
+  assert.ok(rasClamped.width * rasClamped.height <= 36_000_000);
+
+  // 6. PDF multi-page writer: MediaBox, TrimBox, 0.25pt Crop Marks & hybrid raster fallback
+  const pdfOut = writeCompiledScenesToPdfBytes([compiledOutlined], { dpi: 300, includeCropMarks: true });
+  const pdfText = new TextDecoder().decode(pdfOut.bytes);
+  assert.ok(pdfText.startsWith('%PDF-1.4'));
+  assert.ok(pdfText.includes('/MediaBox [0 0 420 270]'));
+  assert.ok(pdfText.includes('/TrimBox [10 10 410 260]'));
+  assert.ok(pdfText.includes('0.25 w'));
+  assert.ok(pdfText.includes('%%EOF'));
+  assert.ok(pdfOut.warnings.some((w) => w.includes('300 DPI')));
+
+  // 7. Duplicate filename protection
+  const used = new Set<string>();
+  const f1 = formatExportFileName('{docName}_{artboardName}{suffix}.{ext}', { docName: 'My Doc', artboardName: 'Card', ext: 'png' }, used);
+  const f2 = formatExportFileName('{docName}_{artboardName}{suffix}.{ext}', { docName: 'My Doc', artboardName: 'Card', ext: 'png' }, used);
+  assert.equal(f1, 'My_Doc_Card.png');
+  assert.equal(f2, 'My_Doc_Card-2.png');
+
+  // 8. Non-blocking batch queue + progress + ZIP bundle + AbortSignal cancellation
+  const progressEvents: number[] = [];
+  const batch = await runExportBatchQueue(
+    sampleDoc,
+    swatches,
+    {
+      docId: sampleDoc.document.id,
+      scope: 'allArtboards',
+      presets: [BUILT_IN_EXPORT_PRESETS.find((p) => p.id === 'clean-vector-svg')!, printPreset],
+      fileNameTemplate: '{docName}_{artboardName}{suffix}.{ext}',
+    },
+    {
+      assets,
+      bundleAsZip: true,
+      onProgress: (p) => progressEvents.push(p.percent),
+    }
+  );
+  assert.equal(batch.canceled, false);
+  assert.equal(batch.artifacts.length, 3); // 2 SVGs + 1 multi-page PDF
+  assert.equal(batch.artifacts[0].fileName, 'Brand_Card_Card.svg');
+  assert.equal(batch.artifacts[1].fileName, 'Brand_Card_Card-2.svg');
+  assert.equal(batch.artifacts[2].format, 'pdf');
+  assert.ok(batch.zipBytes && batch.zipBytes.length > 0);
+  assert.equal(progressEvents[progressEvents.length - 1], 100);
+
+  const ac = new AbortController();
+  ac.abort();
+  const aborted = await runExportBatchQueue(
+    sampleDoc,
+    swatches,
+    {
+      docId: sampleDoc.document.id,
+      scope: 'allArtboards',
+      presets: [printPreset],
+      fileNameTemplate: '{docName}.{ext}',
+    },
+    { signal: ac.signal }
+  );
+  assert.equal(aborted.canceled, true);
+});
+
+test('Phase 9: Windows Keymap Router, Remapping & Android Touch/Stylus Gesture Engine', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const {
+    DEFAULT_KEYMAP_CONFIG,
+    applyKeymapOverrides,
+    detectKeymapConflicts,
+    routeKeyShortcut,
+  } = await import('../src/engine/keymapEngine');
+  const {
+    ZOOM_MAX,
+    ZOOM_MIN,
+    TouchStylusGestureEngine,
+    resetCanvasRotation,
+  } = await import('../src/engine/gestureEngine');
+
+  // 1. JSON schema file is valid and matches priority & touch defaults
+  const jsonRaw = fs.readFileSync(path.resolve('schemas/keymap.default.json'), 'utf8');
+  const parsed = JSON.parse(jsonRaw);
+  assert.equal(parsed.keymapVersion, '1.0.0');
+  assert.deepEqual(parsed.contextPriority, ['textInput', 'modal', 'activeMode', 'global']);
+  assert.equal(parsed.touch.stylusPalmRejection, true);
+  assert.equal(parsed.touch.longPressMs, 350);
+  assert.equal(parsed.touch.undoDebounceMs, 250);
+
+  // 2. No accidental binding conflicts inside default Windows keymap
+  assert.equal(detectKeymapConflicts(DEFAULT_KEYMAP_CONFIG).length, 0);
+
+  // 3. Input focus guard blocks single-letter tools & allows native clipboard
+  assert.equal(routeKeyShortcut({ code: 'KeyV', key: 'v' }, { activeMode: 'vector', isTextInputFocused: true }), null);
+  assert.equal(routeKeyShortcut({ code: 'KeyP', key: 'p' }, { activeMode: 'vector', isTextInputFocused: true }), null);
+  assert.equal(routeKeyShortcut({ code: 'KeyC', key: 'c', ctrlKey: true }, { activeMode: 'text', isTextEditingOnCanvas: true }), null);
+  const exitText = routeKeyShortcut({ code: 'Escape', key: 'Escape' }, { activeMode: 'text', isTextEditingOnCanvas: true });
+  assert.equal(exitText?.actionId, 'text.exitEditing');
+  assert.equal(exitText?.targetMode, 'vector');
+
+  // 4. Ctrl+Y conflict safety: Redo in text mode, Outline preview in vector mode
+  const ctrlYText = routeKeyShortcut({ code: 'KeyY', key: 'y', ctrlKey: true }, { activeMode: 'text' });
+  const ctrlYVector = routeKeyShortcut({ code: 'KeyY', key: 'y', ctrlKey: true }, { activeMode: 'vector' });
+  assert.equal(ctrlYText?.actionId, 'edit.redo');
+  assert.equal(ctrlYVector?.actionId, 'view.outline');
+
+  // 5. Key Windows Illustrator actions & mode transitions
+  assert.equal(routeKeyShortcut({ code: 'KeyE', key: 'e', ctrlKey: true, altKey: true }, { activeMode: 'vector' })?.actionId, 'file.exportScreens');
+  assert.equal(routeKeyShortcut({ code: 'KeyO', key: 'o', ctrlKey: true, shiftKey: true }, { activeMode: 'text' })?.actionId, 'type.createOutlines');
+  assert.equal(routeKeyShortcut({ code: 'KeyX', key: 'X', shiftKey: true }, { activeMode: 'vector' })?.actionId, 'colors.swapFillStroke');
+  assert.equal(routeKeyShortcut({ code: 'KeyT', key: 't' }, { activeMode: 'vector' })?.targetMode, 'text');
+  assert.equal(routeKeyShortcut({ code: 'Digit0', key: '0', ctrlKey: true }, { activeMode: 'vector' })?.actionId, 'view.fitArtboard');
+  assert.equal(routeKeyShortcut({ code: 'BracketRight', key: ']', ctrlKey: true, shiftKey: true }, { activeMode: 'vector' })?.actionId, 'object.arrangeFront');
+
+  // 6. Modal guard blocks background tools but allows Escape
+  assert.equal(routeKeyShortcut({ code: 'KeyM', key: 'm' }, { activeMode: 'vector', isModalOpen: true }), null);
+  assert.equal(routeKeyShortcut({ code: 'Escape', key: 'Escape' }, { activeMode: 'vector', isModalOpen: true })?.actionId, 'ui.closeModal');
+
+  // 7. User remap JSON override + conflict detection
+  const remapped = applyKeymapOverrides(DEFAULT_KEYMAP_CONFIG, { 'tool.pen': ['KeyQ'] });
+  assert.equal(routeKeyShortcut({ code: 'KeyQ', key: 'q' }, { activeMode: 'vector' }, remapped)?.actionId, 'tool.pen');
+  const conflicting = applyKeymapOverrides(DEFAULT_KEYMAP_CONFIG, { 'tool.pen': ['KeyV'] });
+  assert.ok(detectKeymapConflicts(conflicting).length >= 1);
+
+  // 8. Android Stylus Palm Rejection & Barrel Button
+  const gest = new TouchStylusGestureEngine({ twoFingerRotate: true });
+  const baseView = { zoom: 1, panX: 0, panY: 0, rotationDeg: 0 };
+  const penBarrel = gest.onPointerDown({ pointerId: 10, pointerType: 'pen', x: 50, y: 50, timestampMs: 100, button: 2 }, baseView);
+  assert.equal(penBarrel.type, 'barrel-action');
+  const palmTouch = gest.onPointerDown({ pointerId: 11, pointerType: 'touch', x: 200, y: 200, timestampMs: 110 }, baseView);
+  assert.equal(palmTouch.type, 'rejected-palm');
+  gest.onPointerUp({ pointerId: 10, pointerType: 'pen', x: 50, y: 50, timestampMs: 120 });
+  gest.onPointerUp({ pointerId: 11, pointerType: 'touch', x: 200, y: 200, timestampMs: 125 });
+
+  // 9. 2-finger pinch zoom clamp (3% - 6400%) & rotation reset
+  gest.onPointerDown({ pointerId: 1, pointerType: 'touch', x: 100, y: 100, timestampMs: 500 }, baseView);
+  gest.onPointerDown({ pointerId: 2, pointerType: 'touch', x: 200, y: 100, timestampMs: 505 }, baseView);
+  const zoomedHigh = gest.onPointerMove({ pointerId: 2, pointerType: 'touch', x: 9000, y: 100, timestampMs: 520 }, baseView);
+  assert.equal(zoomedHigh.type, 'pinch-zoom-pan');
+  if (zoomedHigh.type === 'pinch-zoom-pan') assert.equal(zoomedHigh.zoom, ZOOM_MAX);
+  const zoomedLow = gest.onPointerMove({ pointerId: 2, pointerType: 'touch', x: 101, y: 100, timestampMs: 530 }, baseView);
+  if (zoomedLow.type === 'pinch-zoom-pan') assert.equal(zoomedLow.zoom, ZOOM_MIN);
+  assert.equal(resetCanvasRotation({ zoom: 2, panX: 10, panY: 5, rotationDeg: 35 }).rotationDeg, 0);
+
+  // Cancel 2-finger pan/zoom while drawing stroke
+  const canceled = gest.onPointerMove({ pointerId: 2, pointerType: 'touch', x: 250, y: 120, timestampMs: 540, isDrawingStroke: true }, baseView);
+  assert.equal(canceled.type, 'none');
+  gest.reset();
+
+  // 10. 2-finger tap Undo (250ms debounce) & 3-finger tap Redo
+  gest.onPointerDown({ pointerId: 1, pointerType: 'touch', x: 100, y: 100, timestampMs: 1000 }, baseView);
+  gest.onPointerDown({ pointerId: 2, pointerType: 'touch', x: 140, y: 100, timestampMs: 1005 }, baseView);
+  gest.onPointerUp({ pointerId: 1, pointerType: 'touch', x: 100, y: 100, timestampMs: 1080 });
+  const undo1 = gest.onPointerUp({ pointerId: 2, pointerType: 'touch', x: 140, y: 100, timestampMs: 1085 });
+  assert.equal(undo1.type, 'undo');
+  // Immediate second tap within 250ms is debounced
+  gest.onPointerDown({ pointerId: 1, pointerType: 'touch', x: 100, y: 100, timestampMs: 1150 }, baseView);
+  gest.onPointerDown({ pointerId: 2, pointerType: 'touch', x: 140, y: 100, timestampMs: 1155 }, baseView);
+  gest.onPointerUp({ pointerId: 1, pointerType: 'touch', x: 100, y: 100, timestampMs: 1200 });
+  const undoDebounced = gest.onPointerUp({ pointerId: 2, pointerType: 'touch', x: 140, y: 100, timestampMs: 1205 });
+  assert.equal(undoDebounced.type, 'none');
+
+  // 3-finger tap Redo
+  gest.onPointerDown({ pointerId: 1, pointerType: 'touch', x: 100, y: 100, timestampMs: 2000 }, baseView);
+  gest.onPointerDown({ pointerId: 2, pointerType: 'touch', x: 140, y: 100, timestampMs: 2002 }, baseView);
+  gest.onPointerDown({ pointerId: 3, pointerType: 'touch', x: 180, y: 100, timestampMs: 2004 }, baseView);
+  gest.onPointerUp({ pointerId: 1, pointerType: 'touch', x: 100, y: 100, timestampMs: 2060 });
+  gest.onPointerUp({ pointerId: 2, pointerType: 'touch', x: 140, y: 100, timestampMs: 2062 });
+  const redo1 = gest.onPointerUp({ pointerId: 3, pointerType: 'touch', x: 180, y: 100, timestampMs: 2065 });
+  assert.equal(redo1.type, 'redo');
+
+  // 11. Long-press 350ms on toolRail vs canvas & pointer diagnostic log
+  gest.onPointerDown({ pointerId: 5, pointerType: 'touch', x: 20, y: 200, timestampMs: 3000, region: 'toolRail' }, baseView);
+  assert.equal(gest.evaluateLongPress(5, 3400).type, 'long-press-flyout');
+  gest.reset();
+  gest.onPointerDown({ pointerId: 6, pointerType: 'touch', x: 250, y: 250, timestampMs: 4000, region: 'canvas' }, baseView);
+  const lpCanvas = gest.evaluateLongPress(6, 4400);
+  assert.equal(lpCanvas.type, 'long-press-context-menu');
+  assert.ok(gest.getPointerDiagnostics().length > 0);
+});
+
+test('Phase 10: Preferences Migration, Workspace Safe Hydration & Crash Recovery Auto-Save', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const { PREFERENCE_CATEGORIES, createDefaultStudioPreferences, migrateStudioPreferences } =
+    await import('../src/engine/preferencesSchema');
+  const {
+    BUILT_IN_WORKSPACE_PRESETS,
+    hydrateWorkspacePreset,
+    resetBuiltInWorkspace,
+    saveUserWorkspacePreset,
+  } = await import('../src/engine/workspacePresetEngine');
+  const { CrashRecoveryEngine, InMemoryRecoveryStorage } =
+    await import('../src/engine/crashRecoveryEngine');
+
+  // 1. All 7 Preferences categories present & Android defaults use 14px touch hit-radius
+  assert.equal(PREFERENCE_CATEGORIES.length, 7);
+  const androidPrefs = createDefaultStudioPreferences('android');
+  assert.equal(androidPrefs.selection.tolerancePx, 14);
+  assert.equal(androidPrefs.general.compactTouchHud, true);
+
+  // 2. Legacy 0.x preferences migration keeps valid choices and fills missing defaults
+  const migPrefs = migrateStudioPreferences({
+    preferencesVersion: '0.8.0',
+    units: { rulerUnits: 'mm', gridSpacing: 10 },
+    selection: { marqueeMode: 'contain' },
+    performance: { maxUndoSteps: 9999 }, // clamped safely
+  });
+  assert.equal(migPrefs.migrated, true);
+  assert.equal(migPrefs.preferences.preferencesVersion, '1.0.0');
+  assert.equal(migPrefs.preferences.units.rulerUnits, 'mm');
+  assert.equal(migPrefs.preferences.selection.marqueeMode, 'contain');
+  assert.equal(migPrefs.preferences.performance.maxUndoSteps, 500);
+  assert.ok(migPrefs.warnings.length >= 1);
+
+  // 3. Workspace JSON matches schema & Safe Panel Hydration filters unknown tabs
+  const rawWs = fs.readFileSync(path.resolve('schemas/workspace-essentials-classic.json'), 'utf8');
+  const wsJson = JSON.parse(rawWs);
+  assert.equal(wsJson.id, 'ws_essentials_classic');
+  assert.equal(wsJson.builtIn, true);
+  const legacyWs = structuredClone(wsJson);
+  legacyWs.presetVersion = '0.9.0';
+  legacyWs.docks.right[0].activeTab = 'removed_legacy_panel';
+  legacyWs.docks.right[0].tabs = ['removed_legacy_panel', 'properties', 'ghost_panel'];
+  legacyWs.floatingPanels = [{ panelId: 'unknown_float', x: 10, y: 10, widthPx: 200, heightPx: 200 }];
+  const hydrated = hydrateWorkspacePreset(legacyWs);
+  assert.equal(hydrated.migrated, true);
+  assert.equal(hydrated.preset.docks.right[0].activeTab, 'properties');
+  assert.deepEqual(hydrated.preset.docks.right[0].tabs, ['properties']);
+  assert.equal(hydrated.preset.floatingPanels.length, 0);
+  assert.ok(hydrated.droppedTabs.includes('removed_legacy_panel'));
+  assert.ok(hydrated.droppedTabs.includes('ghost_panel'));
+  assert.ok(hydrated.droppedTabs.includes('unknown_float'));
+
+  // Built-in presets cannot be overwritten; reset returns clean clone
+  assert.throws(() => saveUserWorkspacePreset(BUILT_IN_WORKSPACE_PRESETS[0]));
+  assert.equal(resetBuiltInWorkspace('ws_essentials_classic').id, 'ws_essentials_classic');
+
+  // 4. Crash Recovery Engine: atomic snapshot, debounced journal, upgrade warning & corrupt tail safety
+  const storage = new InMemoryRecoveryStorage();
+  const recovery = new CrashRecoveryEngine(storage, {
+    debounceMs: 2000,
+    intervalSec: 60,
+    maxAgeDays: 7,
+  });
+  const t0 = 1_700_000_000_000;
+  const snap1 = JSON.stringify({ docId: 'doc_r1', version: 1, shapes: ['rect'] });
+  recovery.startSession(
+    { sessionId: 'sess_1', docId: 'doc_r1', title: 'Poster', appVersion: '0.9.5', schemaVersion: '1.0.0', nowMs: t0 },
+    snap1
+  );
+  assert.ok(storage.read('sessions/sess_1/state.lock'));
+  assert.equal(storage.read('sessions/sess_1/base-snapshot.vm.tmp'), null); // renamed atomically
+
+  recovery.recordCommittedCommand('sess_1', 'cmd_1', 'Move Rect', { dx: 10 }, t0 + 1000);
+  // Before debounce window (500ms after cmd) -> nothing written
+  assert.deepEqual(recovery.flushIfDue('sess_1', () => snap1, t0 + 1500), {
+    wroteJournal: false,
+    wroteSnapshot: false,
+  });
+  // After debounce window (2100ms after cmd) -> journal flushed
+  assert.deepEqual(recovery.flushIfDue('sess_1', () => snap1, t0 + 3100), {
+    wroteJournal: true,
+    wroteSnapshot: false,
+  });
+  // After 60s interval -> fresh atomic snapshot
+  const snap2 = JSON.stringify({ docId: 'doc_r1', version: 2, shapes: ['rect', 'circle'] });
+  assert.deepEqual(recovery.flushIfDue('sess_1', () => snap2, t0 + 61_000), {
+    wroteJournal: false,
+    wroteSnapshot: true,
+  });
+
+  // Simulate hard crash with truncated trailing NDJSON line
+  const curJournal = storage.read('sessions/sess_1/journal.ndjson') ?? '';
+  storage.write('sessions/sess_1/journal.ndjson', `${curJournal}{"seq":2,"commandId":"broken`);
+
+  // Startup detection preserves session non-destructively across version bump (0.9.5 -> 1.0.0)
+  const pending = recovery.detectPendingRecoveries('1.0.0');
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].hasValidSnapshot, true);
+  assert.equal(pending[0].journalCount, 1);
+  assert.ok(pending[0].warnings.some((w) => w.includes('0.9.5')));
+  assert.deepEqual(pending[0].actions, ['restore', 'openOriginal', 'discard']);
+
+  const restored = recovery.restoreSession('sess_1');
+  assert.equal(restored.snapshotJson, snap2);
+  assert.equal(restored.journal.length, 1);
+
+  // Clean exit removes lock and creates .bak backup
+  const exitRes = recovery.cleanExit('sess_1', true);
+  assert.equal(storage.read('sessions/sess_1/state.lock'), null);
+  assert.ok(exitRes.backupKey && storage.read(exitRes.backupKey) === snap2);
+
+  // Storage hygiene removes unlocked sessions older than 7 days
+  const hygiene = recovery.runStorageHygiene(t0 + 9 * 86_400_000);
+  assert.deepEqual(hygiene.removedSessionIds, ['sess_1']);
+});
+
+test('Phase 11: Crash Recovery Session Manager State Machine, AtomicSaver & Storage Adapters', async () => {
+  const { getDefaultRecoveryRoot } = await import('../src/recovery/recovery.types');
+  const { AtomicSaver } = await import('../src/recovery/atomicSaver');
+  const { InMemoryRecoveryStorageAdapter } = await import('../src/recovery/storageAdapters');
+  const { CrashRecoverySessionManager, parseJournalSafe } =
+    await import('../src/recovery/recoverySessionManager');
+
+  // 1. Platform-specific private roots
+  assert.equal(getDefaultRecoveryRoot('windows'), 'appData/VectorMaster/recovery/sessions');
+  assert.equal(getDefaultRecoveryRoot('android'), 'filesDir/recovery/sessions');
+
+  // 2. AtomicSaver writes .tmp -> sha256 -> atomic rename, and cleans .tmp on failure
+  const root = getDefaultRecoveryRoot('android');
+  const adapter = new InMemoryRecoveryStorageAdapter(root);
+  const saver = new AtomicSaver(adapter);
+  const written = await saver.writeAtomicText(`${root}/test.vm`, '{"ok":true}');
+  assert.equal(written.sha256.length >= 8, true);
+  assert.equal(await adapter.readText(`${root}/test.vm`), '{"ok":true}');
+  assert.equal(Array.from(adapter.files.keys()).some((k) => k.endsWith('.tmp')), false);
+
+  const failingAdapter = new InMemoryRecoveryStorageAdapter(root);
+  failingAdapter.computeSha256 = async () => '';
+  const failingSaver = new AtomicSaver(failingAdapter);
+  await assert.rejects(() => failingSaver.writeAtomicText(`${root}/bad.vm`, 'x'));
+  assert.equal(failingAdapter.files.size, 0); // .tmp cleaned up on checksum failure
+
+  // 3. Full state-machine transitions + non-reentrant snapshot guard (mid-snapshot command preserved!)
+  const states: string[] = [];
+  let snapCount = 0;
+  let shouldFailSnap = false;
+  let releaseSnap!: () => void;
+  let snapGate: Promise<void> | null = null;
+
+  const mgr = new CrashRecoverySessionManager(
+    adapter,
+    {
+      sessionsRootDir: root,
+      debounceMs: 60_000,
+      snapshotIntervalMs: 3_600_000,
+      maxJournalLinesBeforeSnapshot: 2,
+      keepBackupOnCleanClose: true,
+    },
+    'android',
+    async () => {
+      snapCount += 1;
+      if (snapGate) await snapGate;
+      if (shouldFailSnap) throw new Error('disk full');
+      return { snapshotJson: `{"snap":${snapCount}}`, docId: 'doc_11', title: 'Flyer' };
+    },
+    (ctx) => states.push(ctx.state)
+  );
+
+  await mgr.dispatch({
+    type: 'SESSION_OPEN',
+    docId: 'doc_11',
+    title: 'Flyer',
+    appVersion: '1.0.0',
+    schemaVersion: '1.0.0',
+  });
+  assert.equal(mgr.ctx.state, 'active');
+  const sid = mgr.ctx.sessionId!;
+
+  await mgr.dispatch({
+    type: 'COMMAND_COMMITTED',
+    commandId: 'c1',
+    commandType: 'addRect',
+    summary: { id: 'r1' },
+    timestamp: Date.now(),
+  });
+  assert.equal(mgr.ctx.state, 'dirty_debounced');
+
+  // Gate snapshot so we can test mid-snapshot COMMAND_COMMITTED (no parallel snapshot!)
+  snapGate = new Promise<void>((res) => { releaseSnap = res; });
+  const snapPromise = mgr.dispatch({ type: 'DEBOUNCE_ELAPSED' });
+  await Promise.resolve();
+  assert.equal(mgr.ctx.state, 'snapshotting');
+
+  // Command committed during snapshot MUST append to journal without triggering a 2nd parallel snapshot
+  await mgr.dispatch({
+    type: 'COMMAND_COMMITTED',
+    commandId: 'c_mid',
+    commandType: 'moveRect',
+    summary: { dx: 12 },
+    timestamp: Date.now(),
+  });
+  assert.equal(snapCount, 1);
+
+  releaseSnap();
+  snapGate = null;
+  await snapPromise;
+
+  // Mid-snapshot command was preserved after journal reset!
+  assert.equal(mgr.ctx.state, 'dirty_debounced');
+  assert.equal(mgr.ctx.journalSeq, 1);
+  const keptJournal = await adapter.readText(`${root}/${sid}/journal.ndjson`);
+  assert.ok(keptJournal?.includes('c_mid'));
+
+  // Inject truncated corrupt tail line and verify replay-safe parser skips only the tail
+  await adapter.appendLine(`${root}/${sid}/journal.ndjson`, '{"seq":2,"commandId":"broken');
+  const safeParsed = parseJournalSafe(await adapter.readText(`${root}/${sid}/journal.ndjson`));
+  assert.equal(safeParsed.entries.length, 1);
+  assert.equal(safeParsed.droppedCorruptLines, 1);
+
+  // Error & RETRY_SAVE transitions
+  shouldFailSnap = true;
+  await mgr.dispatch({ type: 'INTERVAL_TICK' });
+  assert.equal(mgr.ctx.state, 'error');
+  assert.equal(mgr.ctx.lastError, 'disk full');
+  shouldFailSnap = false;
+  await mgr.dispatch({ type: 'RETRY_SAVE' });
+  assert.equal(mgr.ctx.state, 'active');
+
+  // Simulate crash (leave state.lock intact) and detect on a fresh manager instance
+  mgr.dispose();
+  const rebootMgr = new CrashRecoverySessionManager(
+    adapter,
+    {
+      sessionsRootDir: root,
+      debounceMs: 2000,
+      snapshotIntervalMs: 60_000,
+      maxJournalLinesBeforeSnapshot: 250,
+      keepBackupOnCleanClose: false,
+    },
+    'android',
+    async () => ({ snapshotJson: '{}', docId: 'doc_11', title: 'Flyer' })
+  );
+  const found = await rebootMgr.detectUnclosedSessions();
+  assert.equal(rebootMgr.ctx.state, 'crashed_pending_recovery');
+  assert.equal(found.length, 1);
+  assert.equal(found[0].sessionId, sid);
+
+  await rebootMgr.dispatch({ type: 'RECOVERY_START', sessionId: sid });
+  assert.equal(rebootMgr.ctx.state, 'recovering');
+  await rebootMgr.dispatch({ type: 'RECOVERY_SUCCEEDED' });
+  assert.equal(rebootMgr.ctx.state, 'active');
+  await rebootMgr.dispatch({ type: 'CLEAN_CLOSE' });
+  assert.equal(rebootMgr.ctx.state, 'clean_closed');
+  assert.equal(await adapter.exists(`${root}/${sid}/state.lock`), false);
+  assert.ok(states.includes('snapshotting'));
+  rebootMgr.dispose();
+});
+
+test('Phase 12: .vmpack Validation & Deterministic Migration Helpers (CI Gate)', async () => {
+  const { compareSemver, migrateVmPack, validateVmPack } =
+    await import('../src/engine/vmpack.migration');
+  type VmPackManifest = import('../src/engine/vmpack.types').VmPackManifest;
+  type SwatchesFile = import('../src/engine/vmpack.types').SwatchesFile;
+  type VmPackDocument = import('../src/engine/vmpack.types').VmPackDocument;
+
+  const makeFixtures = () => {
+    const manifest: VmPackManifest = {
+      packageFormat: 'vmpack',
+      schemaVersion: '1.0.0',
+      createdAt: '2026-12-19T00:00:00.000Z',
+      updatedAt: '2026-12-19T00:00:00.000Z',
+      app: { name: 'Vector Master', version: '0.1.0', minSupportedVersion: '0.1.0' },
+      entries: { document: 'document.json', swatches: 'swatches.json' },
+      assets: [{ id: 'img_1', path: 'assets/img_1.png', mimeType: 'image/png', sha256: 'abc', byteSize: 120 }],
+    };
+    const swatches: SwatchesFile = {
+      schemaVersion: '1.0.0',
+      groups: [
+        {
+          id: 'g1',
+          name: 'Default',
+          items: [{ id: 'sw_blue', type: 'solid', name: 'Blue', color: { space: 'hex', hex: '#1A73E8', alpha: 1 } }],
+        },
+      ],
+    };
+    const document: VmPackDocument = {
+      schemaVersion: '1.0.0',
+      document: {
+        id: 'doc_1',
+        title: 'Logo',
+        units: 'px',
+        colorSpace: 'sRGB',
+        dpi: 72,
+        artboards: [{ id: 'ab_1', name: 'Artboard 1', x: 0, y: 0, width: 1080, height: 1080, bleed: { top: 0, right: 0, bottom: 0, left: 0 } }],
+      },
+      layers: [
+        {
+          id: 'lyr_1',
+          name: 'Layer 1',
+          colorTag: '#1A73E8',
+          visible: true,
+          locked: false,
+          opacity: 1,
+          blendMode: 'normal',
+          children: [
+            {
+              id: 'path_1',
+              type: 'path',
+              name: 'Rect',
+              visible: true,
+              locked: false,
+              opacity: 1,
+              blendMode: 'normal',
+              transform: { tx: 0, ty: 0, sx: 1, sy: 1, rotationDeg: 0 },
+              geometry: { closed: true, commands: [{ op: 'M', x: 0, y: 0 }, { op: 'Z' }] },
+              appearance: { fill: { type: 'swatchRef', refId: 'sw_blue' }, effects: [] },
+            },
+          ],
+        },
+      ],
+    };
+    return { manifest, swatches, document };
+  };
+
+  // 1. Passes validation for a well-formed document
+  {
+    const { manifest, swatches, document } = makeFixtures();
+    const res = validateVmPack(manifest, document, swatches);
+    assert.equal(res.valid, true);
+    assert.equal(res.errors.length, 0);
+  }
+
+  // 2. Flags missing raster asset as error and broken swatchRef as warning
+  {
+    const { manifest, swatches, document } = makeFixtures();
+    const pathNode = document.layers[0].children[0];
+    if (pathNode.type === 'path') {
+      pathNode.appearance.fill = { type: 'swatchRef', refId: 'sw_missing' };
+    }
+    document.layers[0].children.push({
+      id: 'rast_missing',
+      type: 'raster',
+      name: 'Photo',
+      visible: true,
+      locked: false,
+      opacity: 1,
+      blendMode: 'normal',
+      transform: { tx: 0, ty: 0, sx: 1, sy: 1, rotationDeg: 0 },
+      assetRefId: 'img_does_not_exist',
+      naturalWidth: 100,
+      naturalHeight: 100,
+      appearance: { effects: [] },
+    });
+    const res = validateVmPack(manifest, document, swatches);
+    assert.equal(res.valid, false);
+    assert.ok(res.errors.some((e) => e.path.includes('assetRefId')));
+    assert.ok(res.warnings.some((w) => w.path.includes('refId')));
+  }
+
+  // 3. Rejects zero scale transform matrices
+  {
+    const { manifest, swatches, document } = makeFixtures();
+    document.layers[0].children[0].transform.sx = 0;
+    const res = validateVmPack(manifest, document, swatches);
+    assert.equal(res.valid, false);
+  }
+
+  // 4. Migrates older schema and repairs broken swatchRef, zero scale & unknown effect
+  {
+    const { manifest, swatches, document } = makeFixtures();
+    manifest.schemaVersion = '0.9.0';
+    document.schemaVersion = '0.9.0';
+    document.layers[0].children[0].transform.sx = 0;
+    const pathNode = document.layers[0].children[0];
+    if (pathNode.type === 'path') {
+      pathNode.appearance.fill = { type: 'swatchRef', refId: 'sw_missing' };
+      pathNode.appearance.effects = [{ id: 'fx_u', type: 'unknown', enabled: true, params: { x: 1 } }];
+    }
+    const migrated = migrateVmPack(manifest, document, swatches, '1.0.0');
+    assert.equal(migrated.migrated, true);
+    assert.equal(migrated.document.schemaVersion, '1.0.0');
+    assert.equal(migrated.document.layers[0].children[0].transform.sx, 1);
+    const repairedPath = migrated.document.layers[0].children[0];
+    if (repairedPath.type === 'path') {
+      assert.equal(repairedPath.appearance.effects[0].enabled, false);
+      assert.equal(repairedPath.appearance.effects[0].unsupported, true);
+      assert.equal(repairedPath.appearance.fill.type, 'color');
+    }
+    assert.equal(validateVmPack(migrated.manifest, migrated.document, migrated.swatches).valid, true);
+  }
+
+  // 5. Forward-compat warning when opening newer schema version (2.0.0 -> 1.0.0)
+  {
+    const { manifest, swatches, document } = makeFixtures();
+    manifest.schemaVersion = '2.0.0';
+    document.schemaVersion = '2.0.0';
+    const fwd = migrateVmPack(manifest, document, swatches, '1.0.0');
+    assert.equal(fwd.migrated, false);
+    assert.ok(fwd.warnings.some((w) => w.includes('forward-compat')));
+  }
+
+  // 6. Compares semver accurately
+  assert.ok(compareSemver('0.9.0', '1.0.0') < 0);
+  assert.ok(compareSemver('1.2.0', '1.0.0') > 0);
+  assert.equal(compareSemver('1.0.0', '1.0.0'), 0);
 });
 
 async function runAll() {

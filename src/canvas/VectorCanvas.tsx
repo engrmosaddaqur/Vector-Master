@@ -9,6 +9,7 @@ import {
   measureTextFrameOverflow,
 } from '../engine/typeToolHelpers';
 import { getToolCursor, isArrowAdjustableShapeTool } from '../tools/universalToolSystem';
+import { doesObjectMatchMarquee } from '../engine/toolStateSchema';
 import { objectToWorldPolygon, PathfinderResult, pointInPolygon, runPathfinderOperation } from '../engine/booleanOps';
 import {
   applyShapeBuilderAction,
@@ -4500,18 +4501,24 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       const maxX = Math.max(drag.startWorld.x, drag.currWorld.x);
       const maxY = Math.max(drag.startWorld.y, drag.currWorld.y);
       if (maxX - minX > 4 || maxY - minY > 4) {
+        const dragRightToLeft = drag.currWorld.x < drag.startWorld.x;
+        const marqueeRect = { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
         const hits = spatialIndex
-          .queryRect({ x: minX, y: minY, width: maxX - minX, height: maxY - minY })
+          .queryRect(marqueeRect)
           .map((entry) => doc.objects[entry.id])
           .filter((o): o is VectorObject => {
             if (!o || !o.visible || o.locked) return false;
             const pOff = getParentWorldOffset(o);
-            const wx = pOff.x + o.x;
-            const wy = pOff.y + o.y;
-            return wx + o.width >= minX && wx <= maxX && wy + o.height >= minY && wy <= maxY;
+            const objRect = { x: pOff.x + o.x, y: pOff.y + o.y, width: o.width, height: o.height };
+            return doesObjectMatchMarquee(objRect, marqueeRect, 'smart-direction', dragRightToLeft);
           })
           .map((o) => o.id);
-        setSelectedIds(hits);
+        if (e.shiftKey) {
+          const merged = new Set([...selectedIds, ...hits]);
+          setSelectedIds(Array.from(merged));
+        } else {
+          setSelectedIds(hits);
+        }
       }
     } else if (drag.kind === 'lasso' && drag.points.length >= 3) {
       const hits = findObjectsInsideLasso(doc, drag.points, isolatedGroup);
