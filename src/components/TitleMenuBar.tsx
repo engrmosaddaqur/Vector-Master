@@ -720,7 +720,7 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
           <button
             type="button"
             onClick={() => onAction('file:save')}
-            title="Save Locally (Ctrl+S)"
+            title="Save to PC / Device (Ctrl+S)"
             className="px-2 py-0.5 rounded text-[11px] font-medium bg-[var(--vm-bg-elevated)] hover:bg-sky-500/20 border border-[var(--vm-border)] flex items-center gap-1 whitespace-nowrap"
           >
             <Save className="w-3 h-3 text-sky-400" />
@@ -886,6 +886,7 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
             <button
               type="button"
               title="Minimize Window"
+              aria-label="Minimize Window"
               onClick={() => onAction('window:minimize')}
               className="p-1 rounded text-[var(--vm-text-secondary)] hover:bg-[var(--vm-bg-elevated)]"
             >
@@ -894,6 +895,7 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
             <button
               type="button"
               title="Maximize / Restore"
+              aria-label="Maximize or Restore Window"
               onClick={() => onAction('window:maximize')}
               className="p-1 rounded text-[var(--vm-text-secondary)] hover:bg-[var(--vm-bg-elevated)]"
             >
@@ -901,8 +903,9 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
             </button>
             <button
               type="button"
-              title="Close Document"
-              onClick={() => onAction('file:close')}
+              title="Close Application"
+              aria-label="Close Application"
+              onClick={() => onAction('file:exit')}
               className="p-1 rounded text-[var(--vm-text-secondary)] hover:bg-rose-500/20 hover:text-rose-400"
             >
               <X className="w-3 h-3" />

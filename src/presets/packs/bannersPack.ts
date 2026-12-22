@@ -1,5 +1,4 @@
 import { createDefaultFill, createDefaultStroke } from '../../engine/documentFactory';
-import { VectorObject } from '../../engine/types';
 import {
   buildDocFromObjects,
   createPathObjFromD,
@@ -9,7 +8,6 @@ import {
   vCircle,
   vQrMotif,
   vRect,
-  vRule,
   vText,
 } from '../templateHelpers';
 

@@ -24,6 +24,7 @@ import {
   Download,
 } from 'lucide-react';
 import { parseVmaseOrPaletteJson, serializeVmase } from '../engine/vmPackage';
+import { saveLocalFileWithDialog } from '../storage/localFileSaver';
 import { createMeshGridNodes, subdivideMeshGrid } from '../engine/advancedToolsEngine';
 import { VECTOR_BRUSH_PRESETS } from '../engine/brushEngine';
 import { PathfinderOp } from '../engine/booleanOps';
@@ -1953,14 +1954,22 @@ export const SwatchesPanel: React.FC<SharedPanelProps> = ({
 
   const handleExportVmase = () => {
     const content = serializeVmase(doc.swatches, `${doc.name} Swatches`);
-    const blob = new Blob([content], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${doc.name}-palette.vmase`;
-    a.click();
-    URL.revokeObjectURL(url);
-    onStatus?.(`Exported ${doc.name}-palette.vmase`);
+    const filename = `${doc.name}-palette.vmase`;
+    void saveLocalFileWithDialog({
+      suggestedName: filename,
+      mimeType: 'application/json',
+      extension: 'vmase',
+      description: 'VECTOR MASTER Swatch Palette (*.vmase)',
+      title: 'Save Swatch Palette',
+      content,
+      forceDialog: true,
+      preserveLastPath: false,
+      allowDirectDownloadFallback: true,
+    }).then((res) => {
+      if (res.canceled) onStatus?.('Save cancelled');
+      else if (res.ok) onStatus?.(`Saved ${res.location || filename}`);
+      else if (res.error) onStatus?.(res.error);
+    });
   };
 
   const editingSwatch = editingGlobalId ? doc.swatches.find((s) => s.id === editingGlobalId) : undefined;

@@ -59,6 +59,34 @@ export type ToolId =
   | 'type-on-path'
   | 'live-paint'
   | 'touch-type'
+  | 'vertical-area-type'
+  | 'vertical-type-on-path'
+  | 'rectangular-grid'
+  | 'polar-grid'
+  | 'flare'
+  | 'shaper'
+  | 'path-eraser'
+  | 'join'
+  | 'reshape'
+  | 'twirl'
+  | 'pucker'
+  | 'bloat'
+  | 'scallop'
+  | 'crystallize'
+  | 'wrinkle'
+  | 'live-paint-select'
+  | 'perspective-select'
+  | 'symbol-shifter'
+  | 'symbol-scruncher'
+  | 'symbol-sizer'
+  | 'symbol-spinner'
+  | 'symbol-stainer'
+  | 'symbol-screener'
+  | 'symbol-styler'
+  | 'slice'
+  | 'slice-select'
+  | 'rotate-view'
+  | 'print-tiling'
   | 'puppet-warp'
   | 'liquify'
   | 'dimension';
@@ -84,7 +112,31 @@ export type PanelId =
   | 'ai-assistant'
   | 'graphic-styles'
   | 'actions'
-  | 'links';
+  | 'links'
+  | '3d-materials'
+  | 'attributes'
+  | 'brushes'
+  | 'color-guide'
+  | 'comments'
+  | 'css-properties'
+  | 'flattener-preview'
+  | 'image-trace'
+  | 'info'
+  | 'libraries'
+  | 'magic-wand'
+  | 'navigator'
+  | 'pattern-options'
+  | 'separations-preview'
+  | 'svg-interactivity'
+  | 'symbols'
+  | 'transparency'
+  | 'character-styles'
+  | 'paragraph-styles'
+  | 'opentype'
+  | 'glyphs'
+  | 'tabs'
+  | 'variables'
+  | 'version-history';
 
 export interface Point2D {
   x: number;
@@ -567,7 +619,32 @@ export interface VectorObject {
   textInset?: number;
   textVerticalAlign?: 'top' | 'middle' | 'bottom';
   fontVariationAxes?: { wght?: number; wdth?: number; slnt?: number; opsz?: number };
-  openTypeFeatures?: { smallCaps?: boolean; oldstyleNums?: boolean; ligatures?: boolean; stylisticSet?: number };
+  openTypeFeatures?: {
+    smallCaps?: boolean;
+    oldstyleNums?: boolean;
+    tabularNums?: boolean;
+    ligatures?: boolean;
+    contextualAlternates?: boolean;
+    swash?: boolean;
+    fractions?: boolean;
+    ordinals?: boolean;
+    titling?: boolean;
+    stylisticSet?: number;
+  };
+  tabStops?: Array<{
+    id: string;
+    positionPx: number;
+    align: 'left' | 'center' | 'right' | 'decimal';
+  }>;
+  charStyleId?: string;
+  paraStyleId?: string;
+  svgEvents?: Array<{
+    id: string;
+    event: 'onclick' | 'onmouseover' | 'onmouseout' | 'onmousedown' | 'onmouseup' | 'onfocus' | 'onblur' | 'onload';
+    handler: string;
+  }>;
+  fillRule?: 'nonzero' | 'evenodd';
+  showCenterPoint?: boolean;
 
   // Image / Linked Asset
   src?: string;
@@ -653,6 +730,15 @@ export interface SwatchItem {
   isGlobal?: boolean;
 }
 
+export interface ExportSlice {
+  id: string;
+  name: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export interface VectorDocument {
   version: string;
   id: string;
@@ -680,7 +766,110 @@ export interface VectorDocument {
   gridSubdivisions: number;
   symbols?: Record<string, SymbolDef>;
   exportAssets?: AssetExportItem[];
+  slices?: ExportSlice[];
   scripts?: ScriptMacroDef[];
+  comments?: ReviewCommentItem[];
+  variables?: DocumentVariable[];
+  dataSets?: VariableDataSet[];
+  activeDataSetIndex?: number;
+  customBrushes?: CustomBrushItem[];
+  charStyles?: CharacterStylePreset[];
+  paraStyles?: ParagraphStylePreset[];
+  historyLimit?: number;
+}
+
+export interface ReviewCommentReply {
+  id: string;
+  author: string;
+  text: string;
+  createdAt: string;
+}
+
+export interface ReviewCommentItem {
+  id: string;
+  author: string;
+  text: string;
+  resolved: boolean;
+  targetObjectId?: string;
+  artboardId?: string;
+  createdAt: string;
+  replies: ReviewCommentReply[];
+}
+
+export interface DocumentVariable {
+  id: string;
+  name: string;
+  kind: 'text' | 'visibility' | 'color';
+  objectId: string;
+}
+
+export interface VariableDataSet {
+  id: string;
+  name: string;
+  values: Record<string, string>;
+}
+
+export interface CustomBrushItem {
+  id: string;
+  name: string;
+  type: BrushCategory;
+  size: number;
+  angle: number;
+  roundness: number;
+  spacing: number;
+  scatter: number;
+}
+
+export interface CharacterStylePreset {
+  id: string;
+  name: string;
+  fontFamily: string;
+  fontSize: number;
+  fontWeight: number | string;
+  fontStyle?: 'normal' | 'italic';
+  letterSpacing: number;
+  lineHeight: number;
+  color: string;
+  textDecoration?: 'none' | 'underline';
+}
+
+export interface ParagraphStylePreset {
+  id: string;
+  name: string;
+  textAlign: 'left' | 'center' | 'right' | 'justify';
+  paragraphSpacing: number;
+  lineHeight: number;
+  listStyle?: 'none' | 'bullet' | 'numbered';
+  textInset?: number;
+}
+
+export interface FlattenerPreviewSettings {
+  enabled: boolean;
+  highlight: 'none' | 'transparent' | 'raster-affected' | 'overprint' | 'all-affected';
+}
+
+export interface SeparationsPreviewSettings {
+  enabled: boolean;
+  overprintPreview: boolean;
+  plates: {
+    cyan: boolean;
+    magenta: boolean;
+    yellow: boolean;
+    black: boolean;
+  };
+  hiddenSpotNames?: string[];
+}
+
+export interface MagicWandSettings {
+  matchFillColor: boolean;
+  fillTolerance: number;
+  matchStrokeColor: boolean;
+  strokeTolerance: number;
+  matchStrokeWeight: boolean;
+  strokeWeightTolerance: number;
+  matchOpacity: boolean;
+  opacityTolerance: number;
+  matchBlendMode: boolean;
 }
 
 export type SnapPointType =
@@ -743,6 +932,13 @@ export interface ViewSettings {
   livePaintGapSize?: 'small' | 'medium' | 'large';
   gpuPreview?: boolean;
   snapToPixel?: boolean;
+  viewRotation?: number;
+  showPrintTiling?: boolean;
+  printTileOrigin?: Point2D;
+  showSlices?: boolean;
+  flattenerPreview?: FlattenerPreviewSettings;
+  separationsPreview?: SeparationsPreviewSettings;
+  magicWandOptions?: MagicWandSettings;
 }
 
 export type EditingMode = 'vector' | 'text' | 'pixel_trace' | 'layout' | 'export_prep';

@@ -1,5 +1,4 @@
 import { createDefaultFill, createDefaultStroke, createVectorObject } from '../../engine/documentFactory';
-import { VectorObject } from '../../engine/types';
 import {
   buildDocFromObjects,
   buildMultiArtboardDoc,

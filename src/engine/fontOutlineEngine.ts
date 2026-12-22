@@ -148,8 +148,10 @@ export async function loadFontBuffer(fontFamily?: string, weight?: number | stri
     if (!res.ok) throw new Error(`Font asset ${urlPath} unavailable`);
     buffer = await res.arrayBuffer();
   } else {
-    const fs = await import('node:fs/promises');
-    const path = await import('node:path');
+    const fsMod = 'node:fs/promises';
+    const pathMod = 'node:path';
+    const fs = (await import(/* @vite-ignore */ fsMod)) as typeof import('node:fs/promises');
+    const path = (await import(/* @vite-ignore */ pathMod)) as typeof import('node:path');
     const diskPath = path.resolve(process.cwd(), 'public', urlPath.replace(/^\//, ''));
     const nodeBuf = await fs.readFile(diskPath);
     buffer = nodeBuf.buffer.slice(nodeBuf.byteOffset, nodeBuf.byteOffset + nodeBuf.byteLength);

@@ -43,7 +43,46 @@ import {
   loadDockLayoutState,
   saveDockLayoutState,
 } from '../engine/dockLayoutSchema';
-import { AnchorPoint, Artboard, EditingMode, GradientDef, HistoryEntry, PanelId, ToolId, VectorDocument, VectorObject, WarpPresetId } from '../engine/types';
+import {
+  AnchorPoint,
+  Artboard,
+  EditingMode,
+  GradientDef,
+  HistoryEntry,
+  PanelId,
+  ToolId,
+  VectorDocument,
+  VectorObject,
+  ViewSettings,
+  WarpPresetId,
+} from '../engine/types';
+import {
+  AttributesPanel,
+  BrushesPanel,
+  CharacterStylesPanel,
+  ColorGuidePanel,
+  CommentsPanel,
+  CssPropertiesPanel,
+  EnhancedDocumentInfoPanel,
+  FlattenerPreviewPanel,
+  GlyphsPanel,
+  ImageTracePanel,
+  InfoPanel,
+  LibrariesPanel,
+  MagicWandPanel,
+  NavigatorPanel,
+  OpenTypePanel,
+  ParagraphStylesPanel,
+  PatternOptionsPanel,
+  SeparationsPreviewPanel,
+  SvgInteractivityPanel,
+  SymbolsPanel,
+  TabsPanel,
+  ThreeDMaterialsPanel,
+  TransparencyPanel,
+  VariablesPanel,
+  VersionHistoryPanel,
+} from './IllustratorPanels';
 import {
   AlignPanel,
   ColorPanel,
@@ -60,7 +99,6 @@ import {
   ArtboardsPanel,
   AssetLibraryPanel,
   CharacterParagraphPanel,
-  DocumentInfoPanel,
   ExportPanel,
   GraphicStylesPanel,
   HistoryPanel,
@@ -189,6 +227,9 @@ interface RightDockPanelsProps {
   onSelectShapeBuilder?: () => void;
   activeEditingMode?: EditingMode;
   onMakeClippingMask?: () => void;
+  view?: ViewSettings;
+  setView?: React.Dispatch<React.SetStateAction<ViewSettings>>;
+  onZoomFit?: () => void;
 }
 
 const PANEL_META: Record<PanelId, { label: string; icon: React.ReactNode }> = {
@@ -213,12 +254,36 @@ const PANEL_META: Record<PanelId, { label: string; icon: React.ReactNode }> = {
   export: { label: 'Export', icon: <Download className="w-3.5 h-3.5" /> },
   'doc-info': { label: 'Doc Info', icon: <FileText className="w-3.5 h-3.5" /> },
   'ai-assistant': { label: 'AI Studio', icon: <Sparkles className="w-3.5 h-3.5" /> },
+  '3d-materials': { label: '3D & Materials', icon: <Sparkles className="w-3.5 h-3.5" /> },
+  attributes: { label: 'Attributes', icon: <Sliders className="w-3.5 h-3.5" /> },
+  brushes: { label: 'Brushes', icon: <Brush className="w-3.5 h-3.5" /> },
+  'color-guide': { label: 'Color Guide', icon: <Palette className="w-3.5 h-3.5" /> },
+  comments: { label: 'Comments', icon: <FileText className="w-3.5 h-3.5" /> },
+  'css-properties': { label: 'CSS Properties', icon: <FileText className="w-3.5 h-3.5" /> },
+  'flattener-preview': { label: 'Flattener', icon: <Layers className="w-3.5 h-3.5" /> },
+  'image-trace': { label: 'Image Trace', icon: <Combine className="w-3.5 h-3.5" /> },
+  info: { label: 'Info', icon: <FileText className="w-3.5 h-3.5" /> },
+  libraries: { label: 'Libraries', icon: <LayoutGrid className="w-3.5 h-3.5" /> },
+  'magic-wand': { label: 'Magic Wand', icon: <Sparkles className="w-3.5 h-3.5" /> },
+  navigator: { label: 'Navigator', icon: <Move className="w-3.5 h-3.5" /> },
+  'pattern-options': { label: 'Pattern Options', icon: <LayoutGrid className="w-3.5 h-3.5" /> },
+  'separations-preview': { label: 'Separations', icon: <Palette className="w-3.5 h-3.5" /> },
+  'svg-interactivity': { label: 'SVG Events', icon: <FileText className="w-3.5 h-3.5" /> },
+  symbols: { label: 'Symbols', icon: <Sparkles className="w-3.5 h-3.5" /> },
+  transparency: { label: 'Transparency', icon: <Layers className="w-3.5 h-3.5" /> },
+  'character-styles': { label: 'Char Styles', icon: <Type className="w-3.5 h-3.5" /> },
+  'paragraph-styles': { label: 'Para Styles', icon: <Type className="w-3.5 h-3.5" /> },
+  opentype: { label: 'OpenType', icon: <Type className="w-3.5 h-3.5" /> },
+  glyphs: { label: 'Glyphs', icon: <Type className="w-3.5 h-3.5" /> },
+  tabs: { label: 'Tabs', icon: <Type className="w-3.5 h-3.5" /> },
+  variables: { label: 'Variables', icon: <Sliders className="w-3.5 h-3.5" /> },
+  'version-history': { label: 'Versions', icon: <History className="w-3.5 h-3.5" /> },
 };
 
-const STACK_TOP_TABS: PanelId[] = ['layers', 'artboards'];
-const STACK_MID_TABS: PanelId[] = ['swatches', 'appearance', 'graphic-styles', 'stroke', 'pathfinder', 'align', 'gradient', 'transform'];
-const STACK_BOT_TABS: PanelId[] = ['color', 'properties', 'character', 'export'];
-const STACK_FOOTER_TABS: PanelId[] = ['doc-info', 'assets', 'actions', 'links', 'history', 'ai-assistant'];
+const STACK_TOP_TABS: PanelId[] = ['layers', 'artboards', 'navigator', 'info'];
+const STACK_MID_TABS: PanelId[] = ['swatches', 'appearance', 'graphic-styles', 'stroke', 'pathfinder', 'align', 'gradient', 'transform', 'transparency', 'brushes', 'symbols', '3d-materials', 'color-guide', 'pattern-options', 'magic-wand', 'attributes', 'image-trace'];
+const STACK_BOT_TABS: PanelId[] = ['color', 'properties', 'character', 'export', 'character-styles', 'paragraph-styles', 'opentype', 'glyphs', 'tabs', 'libraries'];
+const STACK_FOOTER_TABS: PanelId[] = ['doc-info', 'assets', 'actions', 'links', 'history', 'version-history', 'comments', 'css-properties', 'flattener-preview', 'separations-preview', 'svg-interactivity', 'variables', 'ai-assistant'];
 const ALL_RAIL_PANELS: PanelId[] = [
   'layers',
   'properties',
@@ -549,7 +614,61 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
           />
         );
       case 'doc-info':
-        return <DocumentInfoPanel doc={props.doc} activeArtboard={props.activeArtboard} />;
+        return (
+          <EnhancedDocumentInfoPanel
+            doc={props.doc}
+            activeArtboard={props.activeArtboard}
+            selectedObjects={props.selectedObjects}
+          />
+        );
+      case '3d-materials':
+        return <ThreeDMaterialsPanel {...props} />;
+      case 'attributes':
+        return <AttributesPanel {...props} />;
+      case 'brushes':
+        return <BrushesPanel {...props} />;
+      case 'color-guide':
+        return <ColorGuidePanel {...props} />;
+      case 'comments':
+        return <CommentsPanel {...props} />;
+      case 'css-properties':
+        return <CssPropertiesPanel {...props} />;
+      case 'flattener-preview':
+        return <FlattenerPreviewPanel {...props} />;
+      case 'image-trace':
+        return <ImageTracePanel {...props} />;
+      case 'info':
+        return <InfoPanel {...props} />;
+      case 'libraries':
+        return <LibrariesPanel {...props} />;
+      case 'magic-wand':
+        return <MagicWandPanel {...props} />;
+      case 'navigator':
+        return <NavigatorPanel {...props} />;
+      case 'pattern-options':
+        return <PatternOptionsPanel {...props} />;
+      case 'separations-preview':
+        return <SeparationsPreviewPanel {...props} />;
+      case 'svg-interactivity':
+        return <SvgInteractivityPanel {...props} />;
+      case 'symbols':
+        return <SymbolsPanel {...props} />;
+      case 'transparency':
+        return <TransparencyPanel {...props} />;
+      case 'character-styles':
+        return <CharacterStylesPanel {...props} />;
+      case 'paragraph-styles':
+        return <ParagraphStylesPanel {...props} />;
+      case 'opentype':
+        return <OpenTypePanel {...props} />;
+      case 'glyphs':
+        return <GlyphsPanel {...props} />;
+      case 'tabs':
+        return <TabsPanel {...props} />;
+      case 'variables':
+        return <VariablesPanel {...props} />;
+      case 'version-history':
+        return <VersionHistoryPanel {...props} />;
       case 'ai-assistant':
         return (
           <AiAssistantPanel
@@ -563,9 +682,10 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
     }
   };
 
-  const activePid = props.openPanels.includes(props.activeRightPanel)
+  const rawActivePid = props.openPanels.includes(props.activeRightPanel)
     ? props.activeRightPanel
     : props.openPanels[0] ?? 'properties';
+  const activePid: PanelId = rawActivePid in PANEL_META ? rawActivePid : 'properties';
 
   const CollapseExpandIcon = dockSide === 'right'
     ? (collapsed ? PanelRightOpen : PanelRightClose)

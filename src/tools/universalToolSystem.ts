@@ -53,11 +53,17 @@ export function getToolCursor(
   if (activeTool === 'text' || activeTool === 'area-type' || activeTool === 'type-on-path') {
     return 'text';
   }
-  if (activeTool === 'select' || activeTool === 'direct-select' || activeTool === 'group-select') {
+  if (activeTool === 'select' || activeTool === 'direct-select' || activeTool === 'group-select' || activeTool === 'live-paint-select' || activeTool === 'perspective-select' || activeTool === 'slice-select') {
     return 'default';
   }
-  if (activeTool === 'eraser' || activeTool === 'liquify' || activeTool === 'smooth' || activeTool === 'width') {
+  if (activeTool === 'eraser' || activeTool === 'path-eraser' || activeTool === 'liquify' || activeTool === 'twirl' || activeTool === 'pucker' || activeTool === 'bloat' || activeTool === 'scallop' || activeTool === 'crystallize' || activeTool === 'wrinkle' || activeTool === 'smooth' || activeTool === 'width' || activeTool === 'reshape') {
     return 'cell';
+  }
+  if (activeTool === 'rotate-view') {
+    return opts.isPanning ? 'grabbing' : 'grab';
+  }
+  if (activeTool === 'print-tiling') {
+    return 'move';
   }
   if (activeTool === 'eyedropper' || activeTool === 'live-paint' || activeTool === 'magic-wand') {
     return 'pointer';
@@ -97,6 +103,125 @@ export function getToolDoubleClickAction(tool: ToolId): ToolDoubleClickAction | 
       return { kind: 'artboard-setup' };
     case 'qr-code':
       return { kind: 'qr-modal' };
+    case 'magic-wand':
+      return { kind: 'tool-info', label: 'Adjust color tolerance in Top Bar' };
+    case 'lasso':
+      return { kind: 'tool-info', label: 'Drag freehand loop around objects' };
+    case 'pen':
+      return { kind: 'tool-info', label: 'Click corners · Drag Bezier handles' };
+    case 'curvature':
+      return { kind: 'tool-info', label: 'Click smooth curves · Dbl-click corner' };
+    case 'add-anchor':
+      return { kind: 'tool-info', label: 'Click path segment to insert anchor' };
+    case 'delete-anchor':
+      return { kind: 'tool-info', label: 'Click anchor point to remove it' };
+    case 'convert-anchor':
+      return { kind: 'tool-info', label: 'Drag anchor for handles · Click corner' };
+    case 'pencil':
+    case 'paintbrush':
+    case 'blob-brush':
+      return { kind: 'tool-info', label: 'Adjust stroke & smoothing in Top Bar' };
+    case 'eraser':
+      return { kind: 'tool-info', label: 'Adjust eraser size in Top Bar' };
+    case 'scissors':
+    case 'knife':
+      return { kind: 'tool-info', label: 'Slice across paths · Esc for Select' };
+    case 'shape-builder':
+      return { kind: 'tool-info', label: 'Drag to merge · Alt+Click to subtract' };
+    case 'live-paint':
+      return { kind: 'tool-info', label: 'Click closed region to apply fill' };
+    case 'smooth':
+      return { kind: 'tool-info', label: 'Brush along path to simplify nodes' };
+    case 'width':
+      return { kind: 'tool-info', label: 'Drag path stroke edge to vary width' };
+    case 'liquify':
+      return { kind: 'tool-info', label: 'Drag to warp path geometry' };
+    case 'corner-radius':
+      return { kind: 'tool-info', label: 'Drag corner widget to round corners' };
+    case 'eyedropper':
+      return { kind: 'tool-info', label: 'Click artwork to sample fill & stroke' };
+    case 'gradient':
+      return { kind: 'tool-info', label: 'Drag across shape to edit gradient' };
+    case 'mesh':
+      return { kind: 'tool-info', label: 'Click shape to add color mesh points' };
+    case 'blend':
+      return { kind: 'tool-info', label: 'Click two shapes to morph between them' };
+    case 'repeat-grid':
+      return { kind: 'tool-info', label: 'Select object & drag to repeat grid' };
+    case 'vector-grid':
+      return { kind: 'tool-info', label: 'Drag grid · ↑/↓ adjust rows & columns' };
+    case 'graph':
+      return { kind: 'tool-info', label: 'Drag area to create editable chart' };
+    case 'text':
+    case 'area-type':
+    case 'vertical-text':
+    case 'type-on-path':
+      return { kind: 'tool-info', label: 'Click or drag canvas to place text' };
+    case 'measure':
+    case 'dimension':
+      return { kind: 'tool-info', label: 'Drag between two points to measure' };
+    case 'symbol':
+      return { kind: 'tool-info', label: 'Choose symbol preset in Top Bar' };
+    case 'touch-type':
+      return { kind: 'tool-info', label: 'Click character to move, scale or rotate' };
+    case 'callout':
+      return { kind: 'tool-info', label: 'Drag canvas to place labeled callout' };
+    case 'preset-shape':
+      return { kind: 'tool-info', label: 'Pick a vector preset shape in Top Bar' };
+    case 'puppet-warp':
+      return { kind: 'tool-info', label: 'Click shape to add & drag warp pins' };
+    case 'perspective-grid':
+      return { kind: 'tool-info', label: 'Choose 1/2/3-point grid in Top Bar' };
+    case 'vertical-area-type':
+    case 'vertical-type-on-path':
+      return { kind: 'tool-info', label: 'Click or drag canvas for vertical text' };
+    case 'rectangular-grid':
+      return { kind: 'tool-info', label: 'Drag grid · ↑/↓ rows · ←/→ columns' };
+    case 'polar-grid':
+      return { kind: 'tool-info', label: 'Drag grid · ↑/↓ rings · ←/→ spokes' };
+    case 'flare':
+      return { kind: 'tool-info', label: 'Drag outward to place lens flare & rays' };
+    case 'shaper':
+      return { kind: 'tool-info', label: 'Sketch rough line, box, circle or polygon' };
+    case 'path-eraser':
+      return { kind: 'tool-info', label: 'Brush over selected path to erase nodes' };
+    case 'join':
+      return { kind: 'tool-info', label: 'Drag across two open path ends to join' };
+    case 'reshape':
+      return { kind: 'tool-info', label: 'Drag path edge to bend its curvature' };
+    case 'twirl':
+    case 'pucker':
+    case 'bloat':
+    case 'scallop':
+    case 'crystallize':
+    case 'wrinkle':
+      return { kind: 'tool-info', label: 'Drag or hold on shape outline · [ / ] size' };
+    case 'live-paint-select':
+      return { kind: 'tool-info', label: 'Click painted face or edge to select' };
+    case 'perspective-select':
+      return { kind: 'tool-info', label: 'Drag object on active perspective plane' };
+    case 'symbol-shifter':
+      return { kind: 'tool-info', label: 'Drag to shift symbols inside brush' };
+    case 'symbol-scruncher':
+      return { kind: 'tool-info', label: 'Hold to gather symbols · Alt spreads out' };
+    case 'symbol-sizer':
+      return { kind: 'tool-info', label: 'Hold to enlarge symbols · Alt shrinks' };
+    case 'symbol-spinner':
+      return { kind: 'tool-info', label: 'Drag to spin symbols inside brush' };
+    case 'symbol-stainer':
+      return { kind: 'tool-info', label: 'Brush to tint symbols toward active fill' };
+    case 'symbol-screener':
+      return { kind: 'tool-info', label: 'Brush to fade opacity · Alt restores' };
+    case 'symbol-styler':
+      return { kind: 'tool-info', label: 'Brush to apply active fill & stroke style' };
+    case 'slice':
+      return { kind: 'tool-info', label: 'Drag rectangular export slice on artboard' };
+    case 'slice-select':
+      return { kind: 'tool-info', label: 'Click slice to drag · Delete to remove' };
+    case 'rotate-view':
+      return { kind: 'tool-info', label: 'Drag to rotate view · Shift snaps 15°' };
+    case 'print-tiling':
+      return { kind: 'tool-info', label: 'Drag canvas to shift print tile origin' };
     default:
       return null;
   }
@@ -124,7 +249,15 @@ export function getToolDoubleClickLabel(tool: ToolId): string | null {
 }
 
 export function isArrowAdjustableShapeTool(tool: ToolId): boolean {
-  return tool === 'polygon' || tool === 'star' || tool === 'rounded-rect' || tool === 'vector-grid';
+  return (
+    tool === 'polygon' ||
+    tool === 'star' ||
+    tool === 'rounded-rect' ||
+    tool === 'vector-grid' ||
+    tool === 'rectangular-grid' ||
+    tool === 'polar-grid' ||
+    tool === 'spiral'
+  );
 }
 
 export function getToolModifierHint(tool: ToolId): string | null {

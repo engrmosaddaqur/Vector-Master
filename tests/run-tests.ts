@@ -1936,8 +1936,8 @@ test('Tools Sidebar Hover Tooltips & CSS Transitions + Automatic Canvas Alignmen
 });
 
 test('All Tools, Group Flyout System, Contextual Controls & Canvas Tool Handlers', () => {
-  // 1. All 58 tools in TOOL_GROUPS / ALL_TOOLS exist cleanly & toolIcons gives distinct icons
-  assert.equal(ALL_TOOLS.length, 58, 'Expected 58 studio tools across TOOL_GROUPS');
+  // 1. All 86 tools in TOOL_GROUPS / ALL_TOOLS exist cleanly & toolIcons gives distinct icons
+  assert.equal(ALL_TOOLS.length, 86, 'Expected 86 studio tools across TOOL_GROUPS');
   const iconText = fs.readFileSync(path.resolve(process.cwd(), 'src/components/toolIcons.tsx'), 'utf8');
   for (const tool of ALL_TOOLS) {
     const keyMatch = iconText.includes(`'${tool.id}':`) || iconText.includes(`${tool.id}:`);
@@ -4719,6 +4719,2072 @@ test('Phase 12: .vmpack Validation & Deterministic Migration Helpers (CI Gate)',
   assert.ok(compareSemver('0.9.0', '1.0.0') < 0);
   assert.ok(compareSemver('1.2.0', '1.0.0') > 0);
   assert.equal(compareSemver('1.0.0', '1.0.0'), 0);
+});
+
+test('Phase 13: Standalone svgExporter (ClipPath, Bleed Box, <defs> Dedup & Linear/Radial Gradients)', async () => {
+  const { exportArtboardToSvg } = await import('../src/export/svgExporter');
+  type VmPackDocument = import('../src/engine/vmpack.types').VmPackDocument;
+  type SwatchesFile = import('../src/engine/vmpack.types').SwatchesFile;
+
+  const swatches: SwatchesFile = {
+    schemaVersion: '1.0.0',
+    groups: [
+      {
+        id: 'grp_sw',
+        name: 'Brand',
+        items: [
+          {
+            id: 'sw_lin',
+            type: 'linearGradient',
+            name: 'Sky',
+            angleDeg: 0,
+            stops: [
+              { offset: 0, color: { space: 'hex', hex: '#0EA5E9', alpha: 1 } },
+              { offset: 1, color: { space: 'rgba' as 'srgb', rgba: [0.39, 0.4, 0.95, 0.5], alpha: 1 } },
+            ],
+          },
+          {
+            id: 'sw_rad',
+            type: 'radialGradient',
+            name: 'Glow',
+            stops: [
+              { offset: 0, color: { space: 'cmyk', cmyk: [0, 100, 100, 0], alpha: 0.8 } },
+              { offset: 1, color: { space: 'hex', hex: '#FFFFFF', alpha: 0 } },
+            ],
+          },
+          {
+            id: 'sw_solid',
+            type: 'solid',
+            name: 'Ink',
+            color: { space: 'cmyk', cmyk: [100, 0, 0, 0], alpha: 1 },
+          },
+        ],
+      },
+    ],
+  };
+
+  const doc: VmPackDocument = {
+    schemaVersion: '1.0.0',
+    document: {
+      id: 'doc_svg13',
+      title: 'SVG Export Test',
+      units: 'px',
+      colorSpace: 'sRGB',
+      dpi: 72,
+      artboards: [
+        {
+          id: 'ab_1',
+          name: 'Main',
+          x: 100,
+          y: 50,
+          width: 400,
+          height: 250,
+          bleed: { top: 10, right: 10, bottom: 10, left: 10 },
+        },
+      ],
+    },
+    layers: [
+      {
+        id: 'lyr_vis',
+        name: 'Artwork',
+        visible: true,
+        locked: false,
+        opacity: 1,
+        blendMode: 'normal',
+        children: [
+          {
+            id: 'path_a',
+            type: 'path',
+            name: 'Box A',
+            visible: true,
+            locked: false,
+            opacity: 0.9,
+            blendMode: 'multiply',
+            transform: { tx: 10.126, ty: 20, sx: 1, sy: 1, rotationDeg: 15 },
+            geometry: {
+              closed: true,
+              fillRule: 'evenodd',
+              commands: [
+                { op: 'M', x: 12.3456, y: 0 },
+                { op: 'L', x: 100, y: 0 },
+                { op: 'C', x1: 110, y1: 10, x2: 110, y2: 40, x: 100, y: 50 },
+                { op: 'Z' },
+              ],
+            },
+            appearance: {
+              fill: { type: 'swatchRef', refId: 'sw_lin' },
+              stroke: {
+                color: { type: 'swatchRef', refId: 'sw_solid' },
+                width: 2.5,
+                cap: 'round',
+                join: 'bevel',
+                miterLimit: 4,
+                dashArray: [6, 3],
+                dashOffset: 1,
+              },
+              effects: [],
+            },
+          },
+          {
+            id: 'path_b',
+            type: 'path',
+            name: 'Box B',
+            visible: true,
+            locked: false,
+            opacity: 1,
+            blendMode: 'normal',
+            transform: { tx: 0, ty: 0, sx: 1, sy: 1, rotationDeg: 0 },
+            geometry: {
+              closed: true,
+              commands: [{ op: 'M', x: 0, y: 0 }, { op: 'L', x: 40, y: 40 }, { op: 'Z' }],
+            },
+            appearance: {
+              fill: { type: 'swatchRef', refId: 'sw_lin' }, // duplicate ref -> must dedup
+              effects: [],
+            },
+          },
+          {
+            id: 'path_c',
+            type: 'path',
+            name: 'Orb',
+            visible: true,
+            locked: false,
+            opacity: 1,
+            blendMode: 'normal',
+            transform: { tx: 0, ty: 0, sx: 1, sy: 1, rotationDeg: 0 },
+            geometry: {
+              closed: true,
+              commands: [{ op: 'M', x: 50, y: 50 }, { op: 'L', x: 80, y: 80 }, { op: 'Z' }],
+            },
+            appearance: {
+              fill: { type: 'swatchRef', refId: 'sw_rad' },
+              effects: [],
+            },
+          },
+          {
+            id: 'txt_1',
+            type: 'text',
+            name: 'Label',
+            visible: true,
+            locked: false,
+            opacity: 1,
+            blendMode: 'normal',
+            transform: { tx: 20, ty: 40, sx: 1, sy: 1, rotationDeg: 0 },
+            text: {
+              content: 'A & B <C>',
+              fontFamily: 'Inter',
+              fontStyle: 'normal',
+              fontSize: 16,
+              letterSpacing: 1.5,
+              align: 'center',
+            },
+            appearance: {
+              fill: { type: 'color', color: { space: 'hex', hex: '#111827', alpha: 0.5 } },
+              effects: [],
+            },
+          },
+          {
+            id: 'grp_1',
+            type: 'group',
+            name: 'Group',
+            visible: true,
+            locked: false,
+            opacity: 0.8,
+            blendMode: 'normal',
+            transform: { tx: 5, ty: 5, sx: 1, sy: 1, rotationDeg: 0 },
+            children: [],
+          },
+        ],
+      },
+      {
+        id: 'lyr_hid',
+        name: 'Guides',
+        visible: false,
+        locked: false,
+        opacity: 1,
+        blendMode: 'normal',
+        children: [],
+      },
+    ],
+  };
+
+  // 1. Bleed + Clip + Dedup + Precision + Minify + Background
+  const svgBleed = exportArtboardToSvg(doc, swatches, {
+    artboardId: 'ab_1',
+    includeBleed: true,
+    clipToArtboard: true,
+    precision: 2,
+    minify: true,
+    backgroundColor: '#FFFFFF',
+  });
+  assert.ok(svgBleed.startsWith('<?xml version="1.0" encoding="UTF-8"?>'));
+  assert.ok(svgBleed.includes('viewBox="0 0 420 270"'));
+  assert.ok(svgBleed.includes('translate(-90 -40)'));
+  assert.ok(svgBleed.includes('<clipPath id="vm_clip_ab_1">'));
+  assert.ok(svgBleed.includes('clip-path="url(#vm_clip_ab_1)"'));
+  assert.equal((svgBleed.match(/<linearGradient /g) || []).length, 1);
+  assert.equal((svgBleed.match(/<radialGradient /g) || []).length, 1);
+  assert.ok(svgBleed.includes('M12.35 0')); // rounded to 2 decimals
+  assert.ok(svgBleed.includes('stroke-dasharray="6 3"'));
+  assert.ok(svgBleed.includes('stroke="rgb(0,255,255)"')); // CMYK cyan -> rgb
+  assert.ok(svgBleed.includes('A &amp; B &lt;C&gt;')); // XML escaped
+  assert.ok(svgBleed.includes('fill="#FFFFFF"'));
+  assert.ok(!svgBleed.includes('layer_lyr_hid')); // hidden excluded by default
+
+  // 2. Trim box without clip + include hidden layers
+  const svgTrim = exportArtboardToSvg(doc, swatches, {
+    includeBleed: false,
+    clipToArtboard: false,
+    includeHiddenLayers: true,
+  });
+  assert.ok(svgTrim.includes('viewBox="0 0 400 250"'));
+  assert.ok(svgTrim.includes('translate(-100 -50)'));
+  assert.ok(!svgTrim.includes('<clipPath '));
+  assert.ok(svgTrim.includes('id="layer_lyr_hid" data-name="Guides" display="none"'));
+
+  // 3. Invalid artboardId throws clear error
+  assert.throws(() =>
+    exportArtboardToSvg(doc, swatches, {
+      artboardId: 'missing_ab',
+      includeBleed: false,
+      clipToArtboard: false,
+    })
+  );
+});
+
+test('Phase 14: SVG Exporter Base64 Raster Asset Embedding & Warnings (CI Gate)', async () => {
+  const { exportArtboardToSvg } = await import('../src/export/svgExporter');
+  type VmPackDocument = import('../src/engine/vmpack.types').VmPackDocument;
+  type SwatchesFile = import('../src/engine/vmpack.types').SwatchesFile;
+  type VmPackManifest = import('../src/engine/vmpack.types').VmPackManifest;
+
+  const makeSvgFixtures = () => {
+    const manifest: VmPackManifest = {
+      packageFormat: 'vmpack',
+      schemaVersion: '1.0.0',
+      createdAt: '2026-12-19T00:00:00.000Z',
+      updatedAt: '2026-12-19T00:00:00.000Z',
+      app: { name: 'Vector Master', version: '0.1.0', minSupportedVersion: '0.1.0' },
+      entries: { document: 'document.json', swatches: 'swatches.json' },
+      assets: [
+        { id: 'img_dot', path: 'assets/dot.png', mimeType: 'image/png', sha256: 'hash1', byteSize: 68 },
+      ],
+    };
+    const swatches: SwatchesFile = {
+      schemaVersion: '1.0.0',
+      groups: [
+        {
+          id: 'g_main',
+          name: 'Brand',
+          items: [
+            {
+              id: 'grad_sunset',
+              type: 'linearGradient',
+              name: 'Sunset',
+              angleDeg: 90,
+              stops: [
+                { offset: 0, color: { space: 'hex', hex: '#FF6B35', alpha: 1 } },
+                { offset: 1, color: { space: 'hex', hex: '#FFD166', alpha: 0.8 } },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    const doc: VmPackDocument = {
+      schemaVersion: '1.0.0',
+      document: {
+        id: 'doc_svg',
+        title: 'Poster',
+        units: 'px',
+        colorSpace: 'sRGB',
+        dpi: 72,
+        artboards: [
+          {
+            id: 'ab_main',
+            name: 'Artboard 1',
+            x: 100,
+            y: 200,
+            width: 400,
+            height: 300,
+            bleed: { top: 10, right: 20, bottom: 30, left: 40 },
+          },
+        ],
+      },
+      layers: [
+        {
+          id: 'lyr_1',
+          name: 'Artwork',
+          visible: true,
+          locked: false,
+          opacity: 1,
+          blendMode: 'normal',
+          children: [
+            {
+              id: 'path_grad',
+              type: 'path',
+              name: 'Gradient Box',
+              visible: true,
+              locked: false,
+              opacity: 1,
+              blendMode: 'normal',
+              transform: { tx: 100, ty: 200, sx: 1, sy: 1, rotationDeg: 0 },
+              geometry: {
+                closed: true,
+                commands: [
+                  { op: 'M', x: 0, y: 0 },
+                  { op: 'L', x: 200, y: 0 },
+                  { op: 'L', x: 200, y: 100 },
+                  { op: 'Z' },
+                ],
+              },
+              appearance: {
+                fill: { type: 'swatchRef', refId: 'grad_sunset' },
+                effects: [],
+              },
+            },
+            {
+              id: 'raster_1',
+              type: 'raster',
+              name: 'Embedded Logo',
+              visible: true,
+              locked: false,
+              opacity: 0.9,
+              blendMode: 'normal',
+              transform: { tx: 120, ty: 220, sx: 1, sy: 1, rotationDeg: 0 },
+              assetRefId: 'img_dot',
+              naturalWidth: 64,
+              naturalHeight: 64,
+              appearance: { effects: [] },
+            },
+          ],
+        },
+      ],
+    };
+    return { manifest, swatches, doc };
+  };
+
+  // 1. Asymmetric bleed dimensions, clipPath, deduplicated gradient & shift
+  {
+    const { swatches, doc } = makeSvgFixtures();
+    const svg = exportArtboardToSvg(doc, swatches, {
+      artboardId: 'ab_main',
+      includeBleed: true,
+      clipToArtboard: true,
+    });
+    assert.ok(svg.includes('viewBox="0 0 460 340"'));
+    assert.ok(svg.includes('<clipPath id="vm_clip_ab_main">'));
+    assert.ok(svg.includes('clip-path="url(#vm_clip_ab_main)"'));
+    assert.ok(svg.includes('<linearGradient id="vm_grad_grad_sunset"'));
+    assert.ok(svg.includes('fill="url(#vm_grad_grad_sunset)"'));
+    assert.ok(svg.includes('translate(-60 -190)'));
+  }
+
+  // 2. Embeds base64 raster asset as data URI (and strips redundant data: prefix)
+  {
+    const { manifest, swatches, doc } = makeSvgFixtures();
+    const fakeBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    const svg = exportArtboardToSvg(doc, swatches, {
+      artboardId: 'ab_main',
+      includeBleed: false,
+      clipToArtboard: false,
+      manifest,
+      resolveRasterAsset: (id) =>
+        id === 'img_dot'
+          ? { mimeType: 'image/png', base64: `data:image/png;base64,${fakeBase64}` }
+          : undefined,
+    });
+    assert.ok(svg.includes('<image id="raster_1"'));
+    assert.ok(svg.includes(`href="data:image/png;base64,${fakeBase64}"`));
+    assert.ok(svg.includes('width="64" height="64"'));
+    assert.ok(svg.includes('opacity="0.9"'));
+  }
+
+  // 3. External asset link mode when embedRasterAsBase64 is false (Android memory guard)
+  {
+    const { manifest, swatches, doc } = makeSvgFixtures();
+    const svg = exportArtboardToSvg(doc, swatches, {
+      artboardId: 'ab_main',
+      includeBleed: false,
+      clipToArtboard: false,
+      manifest,
+      embedRasterAsBase64: false,
+    });
+    assert.ok(svg.includes('<image id="raster_1"'));
+    assert.ok(svg.includes('href="assets/dot.png"'));
+  }
+
+  // 4. Emits warning and omits <image> when raster payload is missing
+  {
+    const { manifest, swatches, doc } = makeSvgFixtures();
+    const warnings: string[] = [];
+    const svg = exportArtboardToSvg(doc, swatches, {
+      artboardId: 'ab_main',
+      includeBleed: false,
+      clipToArtboard: false,
+      manifest,
+      resolveRasterAsset: () => undefined,
+      onWarning: (w) => warnings.push(w),
+    });
+    assert.equal(warnings.length, 1);
+    assert.ok(warnings[0].includes('img_dot'));
+    assert.ok(!svg.includes('<image '));
+  }
+
+  // 5. Throws when artboardId does not exist
+  {
+    const { swatches, doc } = makeSvgFixtures();
+    assert.throws(
+      () =>
+        exportArtboardToSvg(doc, swatches, {
+          artboardId: 'non_existent',
+          includeBleed: false,
+          clipToArtboard: false,
+        }),
+      /No matching artboard found/
+    );
+  }
+});
+
+test('Phase 15: OffscreenCanvas PNG & WebP Raster Exporter, Presets & Memory Guard', async () => {
+  const {
+    RASTER_SCALE_PRESETS,
+    computeClampedRasterDimensions,
+    exportArtboardToRaster,
+  } = await import('../src/export/rasterExporter');
+  type VmPackDocument = import('../src/engine/vmpack.types').VmPackDocument;
+  type SwatchesFile = import('../src/engine/vmpack.types').SwatchesFile;
+
+  // 1. Scale presets 1x..4x
+  assert.equal(RASTER_SCALE_PRESETS['1x'].scale, 1);
+  assert.equal(RASTER_SCALE_PRESETS['2x'].scale, 2);
+  assert.equal(RASTER_SCALE_PRESETS['3x'].scale, 3);
+  assert.equal(RASTER_SCALE_PRESETS['4x'].scale, 4);
+
+  // 2. Memory guard clamping math (36MP & Android 16MP)
+  const ok = computeClampedRasterDimensions(1000, 1000, 2, 36_000_000);
+  assert.equal(ok.clamped, false);
+  assert.equal(ok.width, 2000);
+  assert.equal(ok.height, 2000);
+
+  const clamped = computeClampedRasterDimensions(4000, 4000, 4, 16_000_000);
+  assert.equal(clamped.clamped, true);
+  assert.ok(clamped.width * clamped.height <= 16_000_000);
+  assert.ok(clamped.warning?.includes('16000000'));
+
+  // 3. Mock OffscreenCanvas to test full rendering pipeline in headless Node CI
+  const calls: Array<{ op: string; args: unknown[] }> = [];
+  let lastBlobOpts: { type?: string; quality?: number } | undefined;
+  const origOffscreen = (globalThis as { OffscreenCanvas?: unknown }).OffscreenCanvas;
+
+  class MockOffscreenCanvas {
+    public width: number;
+    public height: number;
+    constructor(w: number, h: number) {
+      this.width = w;
+      this.height = h;
+      calls.push({ op: 'canvas', args: [w, h] });
+    }
+    getContext() {
+      const gradStub = { addColorStop: (...a: unknown[]) => calls.push({ op: 'stop', args: a }) };
+      return {
+        globalAlpha: 1,
+        globalCompositeOperation: 'source-over',
+        fillStyle: '',
+        strokeStyle: '',
+        lineWidth: 1,
+        lineCap: 'butt',
+        lineJoin: 'miter',
+        miterLimit: 10,
+        lineDashOffset: 0,
+        font: '',
+        textAlign: 'left',
+        save: () => calls.push({ op: 'save', args: [] }),
+        restore: () => calls.push({ op: 'restore', args: [] }),
+        scale: (x: number, y: number) => calls.push({ op: 'scale', args: [x, y] }),
+        translate: (x: number, y: number) => calls.push({ op: 'translate', args: [x, y] }),
+        rotate: (r: number) => calls.push({ op: 'rotate', args: [r] }),
+        beginPath: () => calls.push({ op: 'beginPath', args: [] }),
+        rect: (...a: number[]) => calls.push({ op: 'rect', args: a }),
+        clip: () => calls.push({ op: 'clip', args: [] }),
+        fillRect: (...a: number[]) => calls.push({ op: 'fillRect', args: a }),
+        moveTo: (...a: number[]) => calls.push({ op: 'moveTo', args: a }),
+        lineTo: (...a: number[]) => calls.push({ op: 'lineTo', args: a }),
+        bezierCurveTo: (...a: number[]) => calls.push({ op: 'bezierCurveTo', args: a }),
+        closePath: () => calls.push({ op: 'closePath', args: [] }),
+        fill: (...a: unknown[]) => calls.push({ op: 'fill', args: a }),
+        stroke: () => calls.push({ op: 'stroke', args: [] }),
+        setLineDash: (...a: unknown[]) => calls.push({ op: 'setLineDash', args: a }),
+        fillText: (...a: unknown[]) => calls.push({ op: 'fillText', args: a }),
+        drawImage: (...a: unknown[]) => calls.push({ op: 'drawImage', args: a }),
+        createLinearGradient: () => {
+          calls.push({ op: 'linearGrad', args: [] });
+          return gradStub;
+        },
+        createRadialGradient: () => {
+          calls.push({ op: 'radialGrad', args: [] });
+          return gradStub;
+        },
+      };
+    }
+    async convertToBlob(opts: { type?: string; quality?: number }) {
+      lastBlobOpts = opts;
+      return new Blob(['mock'], { type: opts.type ?? 'image/png' });
+    }
+  }
+
+  (globalThis as { OffscreenCanvas?: unknown }).OffscreenCanvas = MockOffscreenCanvas;
+  try {
+    const swatches: SwatchesFile = {
+      schemaVersion: '1.0.0',
+      groups: [
+        {
+          id: 'sg',
+          name: 'G',
+          items: [
+            {
+              id: 'sw_lin',
+              type: 'linearGradient',
+              name: 'Lin',
+              angleDeg: 45,
+              stops: [
+                { offset: 0, color: { space: 'hex', hex: '#0EA5E9', alpha: 1 } },
+                { offset: 1, color: { space: 'hex', hex: '#6366F1', alpha: 0.8 } },
+              ],
+            },
+            {
+              id: 'sw_rad',
+              type: 'radialGradient',
+              name: 'Rad',
+              stops: [
+                { offset: 0, color: { space: 'cmyk', cmyk: [0, 100, 100, 0], alpha: 1 } },
+                { offset: 1, color: { space: 'hex', hex: '#FFFFFF', alpha: 0 } },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    const doc: VmPackDocument = {
+      schemaVersion: '1.0.0',
+      document: {
+        id: 'd15',
+        title: 'Raster',
+        units: 'px',
+        colorSpace: 'sRGB',
+        dpi: 72,
+        artboards: [
+          {
+            id: 'ab_1',
+            name: 'Main',
+            x: 50,
+            y: 40,
+            width: 300,
+            height: 200,
+            bleed: { top: 10, right: 10, bottom: 10, left: 10 },
+          },
+        ],
+      },
+      layers: [
+        {
+          id: 'l1',
+          name: 'L1',
+          visible: true,
+          locked: false,
+          opacity: 1,
+          blendMode: 'normal',
+          children: [
+            {
+              id: 'p1',
+              type: 'path',
+              name: 'LinBox',
+              visible: true,
+              locked: false,
+              opacity: 1,
+              blendMode: 'multiply',
+              transform: { tx: 10, ty: 10, sx: 1, sy: 1, rotationDeg: 5 },
+              geometry: {
+                closed: true,
+                fillRule: 'evenodd',
+                commands: [
+                  { op: 'M', x: 0, y: 0 },
+                  { op: 'L', x: 100, y: 0 },
+                  { op: 'C', x1: 110, y1: 10, x2: 110, y2: 30, x: 100, y: 40 },
+                  { op: 'Z' },
+                ],
+              },
+              appearance: {
+                fill: { type: 'swatchRef', refId: 'sw_lin' },
+                stroke: {
+                  color: { type: 'swatchRef', refId: 'sw_rad' },
+                  width: 2,
+                  cap: 'round',
+                  join: 'bevel',
+                  dashArray: [4, 2],
+                  dashOffset: 1,
+                },
+                effects: [],
+              },
+            },
+            {
+              id: 't1',
+              type: 'text',
+              name: 'Txt',
+              visible: true,
+              locked: false,
+              opacity: 1,
+              blendMode: 'normal',
+              transform: { tx: 20, ty: 30, sx: 1, sy: 1, rotationDeg: 0 },
+              text: { content: 'Hello', fontFamily: 'Inter', fontStyle: 'normal', fontSize: 18, align: 'center' },
+              appearance: { fill: { type: 'color', color: { space: 'hex', hex: '#111111', alpha: 1 } }, effects: [] },
+            },
+            {
+              id: 'r_ok',
+              type: 'raster',
+              name: 'Logo',
+              visible: true,
+              locked: false,
+              opacity: 1,
+              blendMode: 'normal',
+              transform: { tx: 0, ty: 0, sx: 1, sy: 1, rotationDeg: 0 },
+              assetRefId: 'img_ok',
+              naturalWidth: 32,
+              naturalHeight: 32,
+              appearance: { effects: [] },
+            },
+            {
+              id: 'r_miss',
+              type: 'raster',
+              name: 'Missing',
+              visible: true,
+              locked: false,
+              opacity: 1,
+              blendMode: 'normal',
+              transform: { tx: 0, ty: 0, sx: 1, sy: 1, rotationDeg: 0 },
+              assetRefId: 'img_missing',
+              naturalWidth: 32,
+              naturalHeight: 32,
+              appearance: { effects: [] },
+            },
+          ],
+        },
+      ],
+    };
+
+    const warnings: string[] = [];
+    const res = await exportArtboardToRaster(doc, swatches, {
+      ...RASTER_SCALE_PRESETS['2x'],
+      format: 'webp',
+      quality: 0.85,
+      includeBleed: true,
+      clipToArtboard: true,
+      transparentBg: false,
+      backgroundColor: '#FFFFFF',
+      resolveImageBitmap: async (id) =>
+        id === 'img_ok' ? ({} as ImageBitmap) : null,
+      onWarning: (w) => warnings.push(w),
+    });
+
+    // Bleed box: (300+20)x(200+20) = 320x220 at 2x = 640x440
+    assert.equal(res.width, 640);
+    assert.equal(res.height, 440);
+    assert.equal(res.scaleUsed, 2);
+    assert.equal(res.format, 'webp');
+    assert.deepEqual(lastBlobOpts, { type: 'image/webp', quality: 0.85 });
+    assert.equal(warnings.length, 1);
+    assert.ok(warnings[0].includes('img_missing'));
+    assert.ok(calls.some((c) => c.op === 'fillRect' && c.args[2] === 320 && c.args[3] === 220));
+    assert.ok(calls.some((c) => c.op === 'clip'));
+    assert.ok(calls.some((c) => c.op === 'translate' && c.args[0] === -40 && c.args[1] === -30));
+    assert.ok(calls.some((c) => c.op === 'linearGrad'));
+    assert.ok(calls.some((c) => c.op === 'radialGrad'));
+    assert.ok(calls.some((c) => c.op === 'fillText'));
+    assert.ok(calls.some((c) => c.op === 'drawImage'));
+
+    // Missing artboard throws clear error
+    await assert.rejects(
+      () =>
+        exportArtboardToRaster(doc, swatches, {
+          artboardId: 'nope',
+          format: 'png',
+          scale: 1,
+          includeBleed: false,
+          clipToArtboard: false,
+          transparentBg: true,
+        }),
+      /No matching artboard found/
+    );
+  } finally {
+    (globalThis as { OffscreenCanvas?: unknown }).OffscreenCanvas = origOffscreen;
+  }
+});
+
+test('Phase 17 & 18: Multi-Page PDF Compiler & PdfLibWriterAdapter (CI Gate)', async () => {
+  const {
+    toPoints,
+    compilePdfPageSpecs,
+    exportDocumentToPdf,
+  } = await import('../src/export/pdfExporter');
+  const { PdfLibWriterAdapter } = await import('../src/export/pdfLibWriter');
+  type VmPackDocument = import('../src/engine/vmpack.types').VmPackDocument;
+  type SwatchesFile = import('../src/engine/vmpack.types').SwatchesFile;
+  type PdfPageSpec = import('../src/export/pdfExporter').PdfPageSpec;
+  type PdfWriterAdapter = import('../src/export/pdfExporter').PdfWriterAdapter;
+
+  // 1. Unit conversion to PDF points (1pt = 1/72 in)
+  assert.equal(toPoints(72, 'pt'), 72);
+  assert.ok(Math.abs(toPoints(25.4, 'mm') - 72) < 1e-6);
+  assert.ok(Math.abs(toPoints(2.54, 'cm') - 72) < 1e-6);
+  assert.ok(Math.abs(toPoints(96, 'px', 96) - 72) < 1e-6);
+  assert.ok(Math.abs(toPoints(300, 'px', 300) - 72) < 1e-6);
+
+  const makePdfFixtures = (opts?: { withActiveEffect?: boolean; onlyUnsupportedEffect?: boolean }) => {
+    const swatches: SwatchesFile = {
+      schemaVersion: '1.0.0',
+      groups: [
+        {
+          id: 'g1',
+          name: 'Brand',
+          items: [
+            {
+              id: 'sw_primary',
+              type: 'solid',
+              name: 'Primary',
+              color: { space: 'hex', hex: '#0EA5E9', alpha: 1 },
+            },
+            {
+              id: 'sw_grad',
+              type: 'linearGradient',
+              name: 'Grad',
+              angleDeg: 0,
+              stops: [
+                { offset: 0, color: { space: 'cmyk', cmyk: [0, 80, 100, 0], alpha: 1 } },
+                { offset: 1, color: { space: 'srgb', rgba: [0.1, 0.2, 0.8, 1], alpha: 1 } },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+
+    const doc: VmPackDocument = {
+      schemaVersion: '1.0.0',
+      document: {
+        id: 'doc_pdf',
+        title: 'Print Deck',
+        units: 'mm',
+        colorSpace: 'CMYK',
+        dpi: 300,
+        artboards: [
+          {
+            id: 'ab1',
+            name: 'Page 1',
+            x: 10,
+            y: 20,
+            width: 100,
+            height: 50,
+            bleed: { top: 3, right: 3, bottom: 3, left: 3 },
+          },
+          {
+            id: 'ab2',
+            name: 'Page 2',
+            x: 150,
+            y: 20,
+            width: 80,
+            height: 60,
+            bleed: { top: 5, right: 5, bottom: 5, left: 5 },
+          },
+        ],
+      },
+      layers: [
+        {
+          id: 'layer_vis',
+          name: 'Artwork',
+          visible: true,
+          locked: false,
+          opacity: 1,
+          blendMode: 'normal',
+          children: [
+            {
+              id: 'p1',
+              name: 'Card',
+              type: 'path',
+              visible: true,
+              locked: false,
+              opacity: 0.9,
+              blendMode: 'normal',
+              transform: { tx: 5, ty: 5, sx: 1, sy: 1, rotationDeg: 0 },
+              geometry: {
+                closed: true,
+                commands: [
+                  { op: 'M', x: 0, y: 0 },
+                  { op: 'L', x: 40, y: 0 },
+                  { op: 'C', x1: 50, y1: 10, x2: 50, y2: 20, x: 40, y: 30 },
+                  { op: 'L', x: 0, y: 30 },
+                  { op: 'Z' },
+                ],
+              },
+              appearance: {
+                fill: { type: 'swatchRef', refId: 'sw_primary' },
+                stroke: {
+                  color: { type: 'swatchRef', refId: 'sw_grad' },
+                  width: 1.5,
+                  cap: 'round',
+                  join: 'round',
+                },
+                effects: opts?.withActiveEffect
+                  ? [
+                      {
+                        id: 'fx1',
+                        type: 'dropShadow',
+                        enabled: true,
+                        params: { blur: 4 },
+                      },
+                    ]
+                  : opts?.onlyUnsupportedEffect
+                    ? [
+                        {
+                          id: 'fx2',
+                          type: 'unknown',
+                          enabled: true,
+                          unsupported: true,
+                          params: {},
+                        },
+                        {
+                          id: 'fx3',
+                          type: 'gaussianBlur',
+                          enabled: false,
+                          params: { radius: 2 },
+                        },
+                      ]
+                    : [],
+              },
+            },
+            {
+              id: 'p_hidden',
+              name: 'Hidden',
+              type: 'path',
+              visible: false,
+              locked: false,
+              opacity: 1,
+              blendMode: 'normal',
+              transform: { tx: 0, ty: 0, sx: 1, sy: 1, rotationDeg: 0 },
+              geometry: {
+                closed: true,
+                commands: [
+                  { op: 'M', x: 0, y: 0 },
+                  { op: 'L', x: 10, y: 10 },
+                  { op: 'Z' },
+                ],
+              },
+              appearance: {
+                fill: { type: 'color', color: { space: 'hex', hex: '#000000', alpha: 1 } },
+                effects: [],
+              },
+            },
+          ],
+        },
+        {
+          id: 'layer_hidden',
+          name: 'Guides',
+          visible: false,
+          locked: false,
+          opacity: 1,
+          blendMode: 'normal',
+          children: [],
+        },
+      ],
+    };
+
+    return { swatches, doc };
+  };
+
+  // 2. Multi-artboard boxes, crop marks, contentShift, hidden layer filtering
+  {
+    const { doc } = makePdfFixtures({ onlyUnsupportedEffect: true });
+    const specs = compilePdfPageSpecs(doc, {
+      scope: 'allArtboards',
+      includeBleed: true,
+      cropMarks: true,
+      cropMarkLengthPt: 18,
+      cropMarkOffsetPt: 6,
+    });
+    assert.equal(specs.length, 2);
+
+    const p0 = specs[0];
+    const margin = 18 + 6 + 4; // 28pt
+    const bleed3 = toPoints(3, 'mm');
+    const w1 = toPoints(100, 'mm');
+    const h1 = toPoints(50, 'mm');
+
+    assert.ok(Math.abs(p0.trimBox.x - (margin + bleed3)) < 1e-6);
+    assert.ok(Math.abs(p0.trimBox.y - (margin + bleed3)) < 1e-6);
+    assert.ok(Math.abs(p0.trimBox.width - w1) < 1e-6);
+    assert.ok(Math.abs(p0.trimBox.height - h1) < 1e-6);
+    assert.ok(Math.abs(p0.bleedBox.width - (w1 + bleed3 * 2)) < 1e-6);
+    assert.ok(Math.abs(p0.mediaBox.width - (p0.bleedBox.width + margin * 2)) < 1e-6);
+    assert.equal(p0.cropMarks.length, 8);
+    assert.ok(Math.abs(p0.contentShift.tx - (p0.trimBox.x - toPoints(10, 'mm'))) < 1e-6);
+    assert.ok(Math.abs(p0.contentShift.ty - (p0.trimBox.y - toPoints(20, 'mm'))) < 1e-6);
+    assert.equal(p0.layers.length, 1);
+    assert.equal(p0.rasterizeEffects, false);
+  }
+
+  // 3. includeBleed: false, cropMarks: false, includeHiddenLayers: true, active effect flag
+  {
+    const { doc } = makePdfFixtures({ withActiveEffect: true });
+    const specs = compilePdfPageSpecs(doc, {
+      scope: 'activeArtboard',
+      activeArtboardId: 'ab2',
+      includeBleed: false,
+      cropMarks: false,
+      includeHiddenLayers: true,
+    });
+    assert.equal(specs.length, 1);
+    const p = specs[0];
+    assert.equal(p.artboardId, 'ab2');
+    assert.equal(p.cropMarks.length, 0);
+    assert.deepEqual(p.trimBox, p.bleedBox);
+    assert.deepEqual(p.trimBox, p.mediaBox);
+    assert.equal(p.layers.length, 2);
+    assert.equal(p.rasterizeEffects, true);
+  }
+
+  // 4. selectedArtboards filter & PdfWriterAdapter delegation
+  {
+    const { doc, swatches } = makePdfFixtures();
+    const addedIds: string[] = [];
+    let createdMeta: { title: string; colorSpaceHint: string } | null = null;
+    const mockWriter: PdfWriterAdapter = {
+      async createDocument(meta) {
+        createdMeta = meta;
+      },
+      async addPage(spec: PdfPageSpec) {
+        addedIds.push(spec.artboardId);
+      },
+      async finalize() {
+        return new Uint8Array([37, 80, 68, 70]);
+      },
+    };
+    const out = await exportDocumentToPdf(
+      doc,
+      swatches,
+      { scope: 'selectedArtboards', artboardIds: ['ab2'], includeBleed: true, cropMarks: false },
+      mockWriter
+    );
+    assert.deepEqual(createdMeta, { title: 'Print Deck', colorSpaceHint: 'CMYK' });
+    assert.deepEqual(addedIds, ['ab2']);
+    assert.equal(out.byteLength, 4);
+
+    assert.throws(
+      () =>
+        compilePdfPageSpecs(doc, {
+          scope: 'selectedArtboards',
+          artboardIds: ['missing_id'],
+          includeBleed: false,
+          cropMarks: false,
+        }),
+      /No artboards selected/
+    );
+  }
+
+  // 5. Real PdfLibWriterAdapter end-to-end (vector pass + TrimBox/BleedBox + raster fallback + finalize cleanup)
+  {
+    const { doc, swatches } = makePdfFixtures();
+    const writer = new PdfLibWriterAdapter({ producer: 'Vector Master Test' });
+    const bytes = await exportDocumentToPdf(
+      doc,
+      swatches,
+      { scope: 'allArtboards', includeBleed: true, cropMarks: true },
+      writer
+    );
+    // Valid PDF magic header "%PDF"
+    assert.deepEqual(Array.from(bytes.slice(0, 4)), [37, 80, 68, 70]);
+    // Reload serialized PDF (handles object-stream compression) and verify TrimBox/BleedBox/MediaBox
+    const { PDFDocument } = await import('pdf-lib');
+    const loadedPdf = await PDFDocument.load(bytes);
+    assert.equal(loadedPdf.getPageCount(), 2);
+    const p0 = loadedPdf.getPage(0);
+    const p0Trim = p0.getTrimBox();
+    const p0Bleed = p0.getBleedBox();
+    const p0Media = p0.getMediaBox();
+    const bleed3 = toPoints(3, 'mm');
+    assert.ok(Math.abs(p0Trim.width - toPoints(100, 'mm')) < 1e-2);
+    assert.ok(Math.abs(p0Trim.height - toPoints(50, 'mm')) < 1e-2);
+    assert.ok(Math.abs(p0Bleed.width - (toPoints(100, 'mm') + bleed3 * 2)) < 1e-2);
+    assert.ok(p0Media.width > p0Bleed.width);
+    // finalize() releases internal doc
+    await assert.rejects(() => writer.finalize(), /no initialized document/);
+
+    // Hybrid raster fallback hook invoked when rasterizeEffects === true
+    const fxFixture = makePdfFixtures({ withActiveEffect: true });
+    let fallbackCalled = 0;
+    const onePxPng = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64'
+    );
+    const rasterWriter = new PdfLibWriterAdapter({
+      async renderPageRasterFallback() {
+        fallbackCalled += 1;
+        return { pngBytes: new Uint8Array(onePxPng), width: 1, height: 1 };
+      },
+    });
+    const fxBytes = await exportDocumentToPdf(
+      fxFixture.doc,
+      fxFixture.swatches,
+      { scope: 'activeArtboard', activeArtboardId: 'ab1', includeBleed: true, cropMarks: true },
+      rasterWriter
+    );
+    assert.equal(fallbackCalled, 1);
+    assert.deepEqual(Array.from(fxBytes.slice(0, 4)), [37, 80, 68, 70]);
+  }
+});
+
+test('Phase 19: Journal Replay Utility & Recovery State Machine Integration (CI Gate)', async () => {
+  const { replayRecoverySession } = await import('../src/recovery/journalReplay');
+  const { CrashRecoverySessionManager } = await import('../src/recovery/recoverySessionManager');
+  const { InMemoryRecoveryStorageAdapter } = await import('../src/recovery/storageAdapters');
+  type RecoverySessionMeta = import('../src/recovery/recovery.types').RecoverySessionMeta;
+
+  interface TestDoc {
+    ops: string[];
+  }
+
+  const root = 'recovery/sessions';
+
+  // 1. maxJournalLinesBeforeSnapshot triggers automatic snapshot & resets journal
+  {
+    const storage = new InMemoryRecoveryStorageAdapter(root);
+    const docState: TestDoc = { ops: ['init'] };
+    const manager = new CrashRecoverySessionManager(
+      storage,
+      {
+        sessionsRootDir: root,
+        debounceMs: 60_000,
+        snapshotIntervalMs: 60_000,
+        maxJournalLinesBeforeSnapshot: 3,
+        keepBackupOnCleanClose: false,
+      },
+      'web',
+      async () => ({ snapshotJson: JSON.stringify(docState), docId: 'd1', title: 'Doc 1' })
+    );
+    try {
+      await manager.dispatch({
+        type: 'SESSION_OPEN',
+        docId: 'd1',
+        title: 'Doc 1',
+        appVersion: '1.0.0',
+        schemaVersion: '1.0.0',
+      });
+      const sid = manager.ctx.sessionId!;
+      for (let i = 1; i <= 3; i += 1) {
+        docState.ops.push(`cmd_${i}`);
+        await manager.dispatch({
+          type: 'COMMAND_COMMITTED',
+          commandId: `c_${i}`,
+          commandType: 'ADD_OP',
+          summary: { label: `cmd_${i}` },
+          timestamp: 1000 + i,
+        });
+      }
+      assert.equal(manager.ctx.state, 'active');
+      assert.equal(manager.ctx.journalSeq, 0);
+      assert.equal(await storage.exists(`${root}/${sid}/journal.ndjson`), false);
+      assert.ok(manager.ctx.meta?.snapshotSha256);
+
+      // Clean close removes state.lock & session directory
+      await manager.dispatch({ type: 'CLEAN_CLOSE' });
+      assert.equal(manager.ctx.state, 'clean_closed');
+      assert.equal(await storage.exists(`${root}/${sid}/state.lock`), false);
+    } finally {
+      manager.dispose();
+    }
+  }
+
+  // 2. Crash detection + replay with valid entry, truncated JSON tail & duplicate seq
+  {
+    const storage = new InMemoryRecoveryStorageAdapter(root);
+    const manager = new CrashRecoverySessionManager(
+      storage,
+      {
+        sessionsRootDir: root,
+        debounceMs: 60_000,
+        snapshotIntervalMs: 60_000,
+        maxJournalLinesBeforeSnapshot: 100,
+        keepBackupOnCleanClose: true,
+      },
+      'windows',
+      async () => ({
+        snapshotJson: JSON.stringify({ ops: ['base'] } satisfies TestDoc),
+        docId: 'd2',
+        title: 'Crashed Doc',
+      })
+    );
+    try {
+      const sid = 'ses_crash_test';
+      const dir = `${root}/${sid}`;
+      const snapJson = JSON.stringify({ ops: ['base'] } satisfies TestDoc);
+      storage.files.set(`${dir}/base-snapshot.vm`, snapJson);
+      const validSha = await storage.computeSha256(`${dir}/base-snapshot.vm`);
+      const meta: RecoverySessionMeta = {
+        sessionId: sid,
+        docId: 'd2',
+        title: 'Crashed Doc',
+        appVersion: '1.0.0',
+        schemaVersion: '1.0.0',
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        snapshotSha256: validSha,
+        journalLineCount: 3,
+        warnings: [],
+      };
+      storage.files.set(`${dir}/meta.json`, JSON.stringify(meta));
+      storage.files.set(`${dir}/state.lock`, JSON.stringify({ sessionId: sid, platform: 'windows' }));
+      storage.files.set(
+        `${dir}/journal.ndjson`,
+        [
+          JSON.stringify({
+            seq: 1,
+            commandId: 'c1',
+            commandType: 'ADD_OP',
+            timestamp: 10,
+            summary: { label: 'draw_rect' },
+          }),
+          JSON.stringify({
+            seq: 1,
+            commandId: 'c1_dup',
+            commandType: 'ADD_OP',
+            timestamp: 11,
+            summary: { label: 'dup_rect' },
+          }),
+          '{"seq":2,"commandId":"c2","comm', // truncated crash tail
+        ].join('\n')
+      );
+
+      const unclosed = await manager.detectUnclosedSessions();
+      assert.equal(unclosed.length, 1);
+      assert.equal(unclosed[0].sessionId, sid);
+      assert.equal(manager.ctx.state, 'crashed_pending_recovery');
+
+      const report = await replayRecoverySession<TestDoc>({
+        sessionDir: dir,
+        storage,
+        parseSnapshot: (raw) => JSON.parse(raw) as TestDoc,
+        applyEntry: (doc, entry) => ({
+          ops: [...doc.ops, String((entry.summary as { label?: string }).label ?? entry.commandType)],
+        }),
+      });
+      assert.equal(report.baseSnapshotFound, true);
+      assert.equal(report.snapshotSha256Matched, true);
+      assert.equal(report.totalLinesRead, 3);
+      assert.equal(report.replayedCount, 1);
+      assert.equal(report.outOfOrderEntries, 1);
+      assert.equal(report.corruptTailLines, 1);
+      assert.deepEqual(report.recoveredDoc?.ops, ['base', 'draw_rect']);
+
+      // SHA-256 mismatch warning when snapshot altered
+      storage.files.set(`${dir}/base-snapshot.vm`, JSON.stringify({ ops: ['tampered'] }));
+      const tamperedReport = await replayRecoverySession<TestDoc>({
+        sessionDir: dir,
+        storage,
+        parseSnapshot: (raw) => JSON.parse(raw) as TestDoc,
+        applyEntry: (doc, entry) => ({
+          ops: [...doc.ops, String((entry.summary as { label?: string }).label ?? '')],
+        }),
+      });
+      assert.equal(tamperedReport.snapshotSha256Matched, false);
+      assert.ok(tamperedReport.warnings.some((w) => w.includes('SHA-256 mismatch')));
+
+      // Missing snapshot returns null doc gracefully
+      const missingReport = await replayRecoverySession<TestDoc>({
+        sessionDir: `${root}/does_not_exist`,
+        storage,
+        parseSnapshot: (raw) => JSON.parse(raw) as TestDoc,
+        applyEntry: (doc) => doc,
+      });
+      assert.equal(missingReport.baseSnapshotFound, false);
+      assert.equal(missingReport.recoveredDoc, null);
+    } finally {
+      manager.dispose();
+    }
+  }
+
+  // 3. Corrupt meta.json still allows best-effort replay & atomicRename failure sets error state
+  {
+    const storage = new InMemoryRecoveryStorageAdapter(root);
+    const dir = `${root}/ses_bad_meta`;
+    storage.files.set(`${dir}/meta.json`, '{broken-json');
+    storage.files.set(`${dir}/base-snapshot.vm`, JSON.stringify({ ops: ['ok'] }));
+    const metaReport = await replayRecoverySession<TestDoc>({
+      sessionDir: dir,
+      storage,
+      parseSnapshot: (raw) => JSON.parse(raw) as TestDoc,
+      applyEntry: (doc) => doc,
+    });
+    assert.equal(metaReport.baseSnapshotFound, true);
+    assert.equal(metaReport.snapshotSha256Matched, null);
+    assert.ok(metaReport.warnings.some((w) => w.includes('meta.json')));
+
+    const failStorage = new InMemoryRecoveryStorageAdapter(root);
+    const manager = new CrashRecoverySessionManager(
+      failStorage,
+      {
+        sessionsRootDir: root,
+        debounceMs: 60_000,
+        snapshotIntervalMs: 60_000,
+        maxJournalLinesBeforeSnapshot: 10,
+        keepBackupOnCleanClose: true,
+      },
+      'android',
+      async () => ({ snapshotJson: '{"ops":[]}', docId: 'd3', title: 'Doc 3' })
+    );
+    try {
+      await manager.dispatch({
+        type: 'SESSION_OPEN',
+        docId: 'd3',
+        title: 'Doc 3',
+        appVersion: '1.0.0',
+        schemaVersion: '1.0.0',
+      });
+      const origRename = failStorage.atomicRename.bind(failStorage);
+      let failOnce = true;
+      failStorage.atomicRename = async (tmp, target) => {
+        if (failOnce) {
+          failOnce = false;
+          throw new Error('Disk full during rename');
+        }
+        return origRename(tmp, target);
+      };
+      await manager.dispatch({ type: 'DEBOUNCE_ELAPSED' });
+      assert.equal(manager.ctx.state, 'error');
+      assert.ok(manager.ctx.lastError?.includes('Disk full'));
+    } finally {
+      manager.dispose();
+    }
+  }
+});
+
+test('Phase 20: Live .vmpack ZIP Archive Bridge (Round-Trip, Deduplication & Migration)', async () => {
+  const { packVectorDocToVmPackZip, unpackVmPackZipToVectorDoc } = await import(
+    '../src/engine/vmpackZipBridge'
+  );
+  const { unzipSync } = await import('fflate');
+
+  const doc = createNewDocument({ name: 'ZIP RoundTrip', width: 600, height: 400, starterContent: true });
+  const layer = doc.layers[0];
+  const onePxDataUrl =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+
+  // Two image nodes sharing the same data URL should be deduplicated to one asset entry
+  const img1 = createVectorObject('image', layer.id, {
+    x: 10,
+    y: 10,
+    width: 64,
+    height: 64,
+    src: onePxDataUrl,
+  });
+  const img2 = createVectorObject('image', layer.id, {
+    x: 100,
+    y: 10,
+    width: 64,
+    height: 64,
+    src: onePxDataUrl,
+  });
+  doc.objects[img1.id] = img1;
+  doc.objects[img2.id] = img2;
+  layer.objectIds.push(img1.id, img2.id);
+
+  const packed = packVectorDocToVmPackZip(doc);
+  assert.equal(packed.zipBytes[0], 0x50); // 'P'
+  assert.equal(packed.zipBytes[1], 0x4b); // 'K'
+  assert.equal(packed.manifest.assets.length, 1);
+
+  const rawEntries = unzipSync(packed.zipBytes);
+  assert.ok(rawEntries['manifest.json']);
+  assert.ok(rawEntries['document.json']);
+  assert.ok(rawEntries['swatches.json']);
+  assert.ok(rawEntries[packed.manifest.assets[0].path]);
+
+  const unpacked = unpackVmPackZipToVectorDoc(packed.zipBytes);
+  assert.equal(unpacked.doc.name, 'ZIP RoundTrip');
+  assert.equal(unpacked.errors.length, 0);
+  assert.equal(unpacked.embeddedAssets['asset_1']?.mimeType, 'image/png');
+  assert.ok(unpacked.doc.objects[img1.id]?.src?.startsWith('data:image/png;base64,'));
+  assert.ok(unpacked.doc.objects[img2.id]?.src?.startsWith('data:image/png;base64,'));
+
+  // Missing required entry fails cleanly
+  assert.throws(() => unpackVmPackZipToVectorDoc(new Uint8Array([0x50, 0x4b, 0x05, 0x06, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])));
+});
+
+test('Phase 21: Upgraded PdfLibWriterAdapter (Clip, Text, Outlines, Raster & Multi-Stop Gradients)', async () => {
+  const { exportDocumentToPdf } = await import('../src/export/pdfExporter');
+  const { PdfLibWriterAdapter } = await import('../src/export/pdfLibWriter');
+  const { PDFDocument } = await import('pdf-lib');
+  type VmPackDocument = import('../src/engine/vmpack.types').VmPackDocument;
+  type SwatchesFile = import('../src/engine/vmpack.types').SwatchesFile;
+
+  const onePxPngB64 =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+
+  const swatches: SwatchesFile = {
+    schemaVersion: '1.0.0',
+    groups: [
+      {
+        id: 'g',
+        name: 'Gradients',
+        items: [
+          {
+            id: 'lin_grad',
+            type: 'linearGradient',
+            name: 'Sky',
+            angleDeg: 0,
+            stops: [
+              { offset: 0, color: { space: 'hex', hex: '#0EA5E9', alpha: 1 } },
+              { offset: 1, color: { space: 'hex', hex: '#6366F1', alpha: 1 } },
+            ],
+          },
+          {
+            id: 'rad_grad',
+            type: 'radialGradient',
+            name: 'Glow',
+            stops: [
+              { offset: 0, color: { space: 'hex', hex: '#FDE047', alpha: 1 } },
+              { offset: 1, color: { space: 'hex', hex: '#EF4444', alpha: 0.8 } },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+
+  const doc: VmPackDocument = {
+    schemaVersion: '1.0.0',
+    document: {
+      id: 'pdf_rich',
+      title: 'Rich Vector Print',
+      units: 'pt',
+      colorSpace: 'sRGB',
+      dpi: 72,
+      artboards: [
+        {
+          id: 'ab1',
+          name: 'Main',
+          x: 0,
+          y: 0,
+          width: 400,
+          height: 300,
+          bleed: { top: 9, right: 9, bottom: 9, left: 9 },
+        },
+      ],
+    },
+    layers: [
+      {
+        id: 'l1',
+        name: 'Content',
+        visible: true,
+        locked: false,
+        opacity: 1,
+        blendMode: 'normal',
+        children: [
+          {
+            id: 'p_lin',
+            name: 'Linear Box',
+            type: 'path',
+            visible: true,
+            locked: false,
+            opacity: 1,
+            blendMode: 'normal',
+            transform: { tx: 10, ty: 10, sx: 1, sy: 1, rotationDeg: 0 },
+            geometry: {
+              closed: true,
+              commands: [
+                { op: 'M', x: 0, y: 0 },
+                { op: 'L', x: 120, y: 0 },
+                { op: 'L', x: 120, y: 60 },
+                { op: 'L', x: 0, y: 60 },
+                { op: 'Z' },
+              ],
+            },
+            appearance: { fill: { type: 'swatchRef', refId: 'lin_grad' }, effects: [] },
+          },
+          {
+            id: 'p_rad',
+            name: 'Radial Badge',
+            type: 'path',
+            visible: true,
+            locked: false,
+            opacity: 1,
+            blendMode: 'normal',
+            transform: { tx: 160, ty: 10, sx: 1, sy: 1, rotationDeg: 0 },
+            geometry: {
+              closed: true,
+              commands: [
+                { op: 'M', x: 0, y: 0 },
+                { op: 'L', x: 80, y: 0 },
+                { op: 'L', x: 80, y: 80 },
+                { op: 'L', x: 0, y: 80 },
+                { op: 'Z' },
+              ],
+            },
+            appearance: { fill: { type: 'swatchRef', refId: 'rad_grad' }, effects: [] },
+          },
+          {
+            id: 't1',
+            name: 'Headline',
+            type: 'text',
+            visible: true,
+            locked: false,
+            opacity: 1,
+            blendMode: 'normal',
+            transform: { tx: 20, ty: 120, sx: 1, sy: 1, rotationDeg: 0 },
+            text: {
+              content: 'Vector Master Print\nLine 2 বাংলা fallback',
+              fontFamily: 'Helvetica',
+              fontStyle: 'bold',
+              fontSize: 18,
+              align: 'left',
+            },
+            appearance: { fill: { type: 'color', color: { space: 'hex', hex: '#111827', alpha: 1 } }, effects: [] },
+          },
+          {
+            id: 'r1',
+            name: 'Embedded Photo',
+            type: 'raster',
+            visible: true,
+            locked: false,
+            opacity: 0.9,
+            blendMode: 'normal',
+            transform: { tx: 260, ty: 100, sx: 1, sy: 1, rotationDeg: 0 },
+            assetRefId: 'img_1',
+            naturalWidth: 40,
+            naturalHeight: 40,
+            appearance: { effects: [] },
+          },
+        ],
+      },
+    ],
+  };
+
+  let outlineCalled = 0;
+  const writer = new PdfLibWriterAdapter({
+    clipToBleedBox: true,
+    resolveRasterAsset: (id) =>
+      id === 'img_1' ? { mimeType: 'image/png', base64: onePxPngB64 } : undefined,
+    outlineTextToSvgPaths: () => {
+      outlineCalled += 1;
+      return null; // fall through to StandardFonts rendering
+    },
+  });
+
+  const bytes = await exportDocumentToPdf(
+    doc,
+    swatches,
+    { scope: 'allArtboards', includeBleed: true, cropMarks: true },
+    writer
+  );
+  assert.equal(outlineCalled, 1);
+  const loaded = await PDFDocument.load(bytes);
+  assert.equal(loaded.getPageCount(), 1);
+  assert.ok(Math.abs(loaded.getPage(0).getBleedBox().width - 418) < 1e-2);
+});
+
+test('Phase 22: Native Electron & Android Recovery Adapters, Security Guards & Export Worker Fallback', async () => {
+  const {
+    ElectronRecoveryStorageAdapter,
+    AndroidRecoveryStorageAdapter,
+    createPlatformRecoveryStorageAdapter,
+  } = await import('../src/recovery/storageAdapters');
+  const { runExportJob } = await import('../src/export/exportWorkerClient');
+  const { vectorDocToVmPackBundle } = await import('../src/engine/vmpackValidator');
+
+  // 1. Electron adapter + path traversal rejection
+  const store = new Map<string, string>();
+  const electronAdapter = new ElectronRecoveryStorageAdapter({
+    ensureDir: async () => undefined,
+    writeTempFile: async (t, c) => {
+      const tmp = `${t}.tmp`;
+      store.set(tmp, c);
+      return tmp;
+    },
+    computeSha256: async (p) => `sha_${(store.get(p) ?? '').length}`,
+    atomicRename: async (tmp, t) => {
+      const v = store.get(tmp);
+      if (v === undefined) throw new Error('missing tmp');
+      store.set(t, v);
+      store.delete(tmp);
+    },
+    appendLine: async (p, line) => {
+      store.set(p, (store.get(p) ?? '') + line + '\n');
+    },
+    readText: async (p) => store.get(p) ?? null,
+    exists: async (p) => store.has(p),
+    removeFile: async (p) => {
+      store.delete(p);
+    },
+    removeDirRecursive: async (d) => {
+      for (const k of Array.from(store.keys())) {
+        if (k.startsWith(d)) store.delete(k);
+      }
+    },
+    listSessions: async () => ['ses_win_1'],
+  });
+
+  const tmp = await electronAdapter.writeTempFile('recovery/sessions/ses_win_1/meta.json', '{"ok":true}');
+  await electronAdapter.atomicRename(tmp, 'recovery/sessions/ses_win_1/meta.json');
+  assert.equal(await electronAdapter.readText('recovery/sessions/ses_win_1/meta.json'), '{"ok":true}');
+  assert.deepEqual(await electronAdapter.listSessions(), ['ses_win_1']);
+  await assert.rejects(() => electronAdapter.readText('recovery/sessions/../../secret.txt'), /traversal rejected/);
+
+  // 2. Android adapter contract + traversal guard
+  const aStore = new Map<string, string>();
+  const androidAdapter = new AndroidRecoveryStorageAdapter({
+    recoveryEnsureDir: () => true,
+    recoveryWriteTemp: (t, c) => {
+      const p = `${t}.tmp`;
+      aStore.set(p, c);
+      return p;
+    },
+    recoverySha256: (p) => `asha_${(aStore.get(p) ?? '').length}`,
+    recoveryAtomicRename: (tmp, t) => {
+      const v = aStore.get(tmp);
+      if (v === undefined) return false;
+      aStore.set(t, v);
+      aStore.delete(tmp);
+      return true;
+    },
+    recoveryAppendLine: (p, l) => {
+      aStore.set(p, (aStore.get(p) ?? '') + l + '\n');
+      return true;
+    },
+    recoveryReadText: (p) => aStore.get(p) ?? null,
+    recoveryExists: (p) => aStore.has(p),
+    recoveryRemoveFile: (p) => {
+      aStore.delete(p);
+      return true;
+    },
+    recoveryRemoveDir: (d) => {
+      for (const k of Array.from(aStore.keys())) if (k.startsWith(d)) aStore.delete(k);
+      return true;
+    },
+    recoveryListSessions: () => '["ses_and_1"]',
+  });
+  const atmp = await androidAdapter.writeTempFile('recovery/sessions/ses_and_1/base-snapshot.vm', '{}');
+  await androidAdapter.atomicRename(atmp, 'recovery/sessions/ses_and_1/base-snapshot.vm');
+  assert.equal(await androidAdapter.exists('recovery/sessions/ses_and_1/base-snapshot.vm'), true);
+  assert.deepEqual(await androidAdapter.listSessions(), ['ses_and_1']);
+  await assert.rejects(() => androidAdapter.exists('../outside'), /traversal rejected/);
+
+  // 3. Factory falls back cleanly in Node
+  const created = createPlatformRecoveryStorageAdapter('recovery/sessions');
+  assert.equal(created.platform, 'web');
+
+  // 4. exportWorkerClient gracefully executes SVG & PDF jobs in headless Node
+  const doc = createNewDocument({ name: 'Worker Fallback', width: 300, height: 200, starterContent: true });
+  const bundle = vectorDocToVmPackBundle(doc);
+  const svgRes = await runExportJob({
+    kind: 'svg',
+    doc: bundle.document,
+    swatches: bundle.swatches,
+    assets: {},
+    includeBleed: true,
+    clipToArtboard: true,
+  });
+  assert.equal(svgRes.ok, true);
+  if (svgRes.ok && svgRes.kind === 'svg') {
+    assert.ok(svgRes.svg.includes('<svg'));
+  }
+
+  const pdfRes = await runExportJob({
+    kind: 'pdf',
+    doc: bundle.document,
+    swatches: bundle.swatches,
+    assets: {},
+    options: { scope: 'allArtboards', includeBleed: true, cropMarks: true },
+  });
+  assert.equal(pdfRes.ok, true);
+  if (pdfRes.ok && pdfRes.kind === 'pdf') {
+    assert.deepEqual(Array.from(pdfRes.bytes.slice(0, 4)), [37, 80, 68, 70]);
+  }
+});
+
+test('Phase 23: Live App Wiring Verification (Dialogs, Native Bridges & File Associations)', () => {
+  const appSrc = fs.readFileSync(path.join(process.cwd(), 'src/App.tsx'), 'utf8');
+  const mobileSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/MobileWorkspace.tsx'), 'utf8');
+  const mainCjs = fs.readFileSync(path.join(process.cwd(), 'desktop/main.cjs'), 'utf8');
+  const preloadCjs = fs.readFileSync(path.join(process.cwd(), 'desktop/preload.cjs'), 'utf8');
+  const builderYml = fs.readFileSync(path.join(process.cwd(), 'electron-builder.yml'), 'utf8');
+  const androidScript = fs.readFileSync(path.join(process.cwd(), 'scripts/configure-android.mjs'), 'utf8');
+
+  assert.ok(appSrc.includes('<PreferencesDialog'));
+  assert.ok(appSrc.includes('<UnifiedExportDialog'));
+  assert.ok(appSrc.includes('<CrashRecoveryDialog'));
+  assert.ok(appSrc.includes('routeKeyShortcut'));
+  assert.ok(appSrc.includes('packVectorDocToVmPackZip'));
+  assert.ok(appSrc.includes('unpackVmPackZipToVectorDoc'));
+  assert.ok(mobileSrc.includes('<MobileModifierHud'));
+  assert.ok(mobileSrc.includes('TouchStylusGestureEngine'));
+  assert.ok(mainCjs.includes('vm:recovery-atomic-rename'));
+  assert.ok(mainCjs.includes('vmpack'));
+  assert.ok(preloadCjs.includes('recovery:'));
+  assert.ok(builderYml.includes('ext: vmpack'));
+  assert.ok(androidScript.includes('recoveryAtomicRename'));
+  assert.ok(androidScript.includes('.vmpack') && androidScript.includes('pathPattern='));
+});
+
+test('Phase 24: Tool Grid Accessibility, Keyboard Navigation & Complete Tool Double-Click Coverage', async () => {
+  const sidebarSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/ToolsSidebar.tsx'), 'utf8');
+  const appSrc = fs.readFileSync(path.join(process.cwd(), 'src/App.tsx'), 'utf8');
+  const uts = await import('../src/tools/universalToolSystem');
+  const iconSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/toolIcons.tsx'), 'utf8');
+
+  // 1. Focus-mode toolGridRef semantics, keyboard navigation & accessible flyout triggers
+  for (const token of [
+    'role="toolbar"',
+    'aria-label="Vector Tools"',
+    'aria-orientation="vertical"',
+    'handleToolGridKeyDown',
+    'aria-pressed={isGroupActive}',
+    'data-active={isGroupActive ? \'true\' : undefined}',
+    'focus-visible:ring-1',
+    'role="menuitem"',
+  ]) {
+    assert.ok(sidebarSrc.includes(token), `ToolsSidebar.tsx missing "${token}"`);
+  }
+  assert.ok(
+    sidebarSrc.includes('tabIndex={0}') && sidebarSrc.includes("Variants (${group.tools.length})"),
+    'ToolsSidebar flyout caret must be keyboard-focusable with variant count label'
+  );
+
+  // 2. Complete double-click action & icon coverage for all 86 tools
+  assert.equal(ALL_TOOLS.length, 86);
+  for (const tool of ALL_TOOLS) {
+    const act = uts.getToolDoubleClickAction(tool.id);
+    const label = uts.getToolDoubleClickLabel(tool.id);
+    assert.ok(act !== null, `Tool "${tool.id}" must provide a double-click action`);
+    assert.ok(typeof label === 'string' && label.length > 0, `Tool "${tool.id}" must provide a double-click tooltip label`);
+    assert.ok(
+      iconSrc.includes(`'${tool.id}':`) || iconSrc.includes(`${tool.id}:`),
+      `TOOL_ICONS must map tool "${tool.id}"`
+    );
+  }
+
+  // 3. App.tsx routes tool-info double-click actions to status bar feedback
+  assert.ok(appSrc.includes("act.kind === 'tool-info'"), 'App.tsx must handle tool-info double-click actions');
+});
+
+test('Phase 25: Full Illustrator Video Parity (86 Tools, Shaper, Flare, Grids, Path Repair, Liquify Suite, Symbolism, Slices, Rotate View & Shortcuts)', async () => {
+  const ite = await import('../src/engine/illustratorToolsEngine');
+  const { createNewDocument, createVectorObject } = await import('../src/engine/documentFactory');
+
+  // 1. Video-aligned shortcuts
+  assert.equal(resolveShortcutMatch('n', true)?.toolId, 'shaper');
+  assert.equal(resolveShortcutMatch('k', false)?.toolId, 'live-paint');
+  assert.equal(resolveShortcutMatch('l', true)?.toolId, 'live-paint-select');
+  assert.equal(resolveShortcutMatch('v', true)?.toolId, 'perspective-select');
+  assert.equal(resolveShortcutMatch('k', true)?.toolId, 'slice');
+  assert.equal(resolveShortcutMatch('h', true)?.toolId, 'rotate-view');
+
+  // 2. Rotate view snap (free vs Shift 15-degree snap) & slice normalization
+  assert.equal(ite.snapRotateViewAngle(22.34, false), 22.3);
+  assert.equal(ite.snapRotateViewAngle(22.34, true), 15);
+  assert.equal(ite.snapRotateViewAngle(38, true), 45);
+  const sl = ite.normalizeSliceRect({ x: 300, y: 200 }, { x: 100, y: 50 }, 3);
+  assert.equal(sl.x, 100);
+  assert.equal(sl.y, 50);
+  assert.equal(sl.width, 200);
+  assert.equal(sl.height, 150);
+  assert.equal(sl.name, 'Slice 03');
+
+  // 3. Shaper gesture recognition (line, ellipse, rect)
+  const lineRec = ite.recognizeShaperGesture([
+    { x: 0, y: 0 },
+    { x: 50, y: 0 },
+    { x: 100, y: 0 },
+  ]);
+  assert.equal(lineRec?.kind, 'line');
+
+  const circlePts = Array.from({ length: 24 }, (_, i) => {
+    const a = (i / 24) * Math.PI * 2;
+    return { x: 100 + Math.cos(a) * 50, y: 100 + Math.sin(a) * 50 };
+  });
+  const ellipseRec = ite.recognizeShaperGesture(circlePts);
+  assert.equal(ellipseRec?.kind, 'ellipse');
+
+  // 4. Flare, Rectangular Grid & Polar Grid generators
+  const flare = ite.createFlareObjects('layer_1', { x: 200, y: 200 }, 80, 12, 3);
+  assert.equal(flare[0].type, 'group');
+  assert.equal(flare.length, 1 + 2 + 12 + 3);
+
+  const rGrid = ite.createRectangularGridObjects('layer_1', 10, 20, 200, 120, 3, 4);
+  assert.equal(rGrid[0].type, 'group');
+  assert.equal(rGrid.length, 1 + 1 + 2 + 3); // group + frame + (rows-1) + (cols-1)
+
+  const pGrid = ite.createPolarGridObjects('layer_1', 10, 20, 200, 200, 4, 8);
+  assert.equal(pGrid[0].type, 'group');
+  assert.equal(pGrid.length, 1 + 4 + 8);
+
+  // 5. Path Eraser, Join & Reshape
+  const pathPd = {
+    closed: false,
+    points: [
+      { id: 'p0', x: 0, y: 0, pointType: 'corner' as const },
+      { id: 'p1', x: 50, y: 0, pointType: 'corner' as const },
+      { id: 'p2', x: 100, y: 0, pointType: 'corner' as const },
+    ],
+  };
+  const erased = ite.applyPathEraserToPathData(pathPd, { x: 10, y: 10 }, [{ x: 60, y: 10 }], 15);
+  assert.ok(erased && erased.points.length === 2, 'Path eraser should remove vertex inside brush stroke');
+
+  const pathA = createVectorObject('path', 'layer_1', {
+    x: 0,
+    y: 0,
+    width: 50,
+    height: 2,
+    pathData: {
+      closed: false,
+      points: [
+        { id: 'a0', x: 0, y: 0, pointType: 'corner' },
+        { id: 'a1', x: 50, y: 0, pointType: 'corner' },
+      ],
+    },
+  });
+  const pathB = createVectorObject('path', 'layer_1', {
+    x: 60,
+    y: 0,
+    width: 50,
+    height: 2,
+    pathData: {
+      closed: false,
+      points: [
+        { id: 'b0', x: 0, y: 0, pointType: 'corner' },
+        { id: 'b1', x: 50, y: 0, pointType: 'corner' },
+      ],
+    },
+  });
+  const joined = ite.joinTwoOpenPaths(pathA, pathB);
+  assert.ok(joined && joined.pathData.points.length === 4, 'Join must combine endpoints into one open path');
+
+  const reshaped = ite.reshapePathWithDrag(pathPd, { x: 50, y: 0 }, 0, 20, 40);
+  assert.ok(reshaped.points[1].y > 15, 'Reshape must move nearby vertex smoothly');
+
+  // 6. All 6 Liquify mode mappings & all 7 Symbolism tools (including Alt reverse)
+  for (const [toolId, mode] of [
+    ['twirl', 'twirl'],
+    ['pucker', 'pucker'],
+    ['bloat', 'bloat'],
+    ['scallop', 'scallop'],
+    ['crystallize', 'crystallize'],
+    ['wrinkle', 'wrinkle'],
+  ] as const) {
+    assert.equal(ite.isLiquifyVariantTool(toolId), true);
+    assert.equal(ite.TOOL_ID_TO_LIQUIFY_MODE[toolId], mode);
+  }
+
+  const doc = createNewDocument();
+  const symObj = createVectorObject('ellipse', doc.activeLayerId, {
+    x: 100,
+    y: 100,
+    width: 40,
+    height: 40,
+    opacity: 0.8,
+  });
+  doc.objects[symObj.id] = symObj;
+  doc.layers[0].objectIds.push(symObj.id);
+  const center = { x: 120, y: 120 };
+  const origW = symObj.width;
+  assert.equal(ite.applySymbolismBrushToDoc(doc, 'symbol-sizer', center, center, 80, {}), 1);
+  assert.ok(symObj.width > origW, 'Symbol sizer should grow object');
+  const grownW = symObj.width;
+  assert.equal(ite.applySymbolismBrushToDoc(doc, 'symbol-sizer', center, center, 80, { altKey: true }), 1);
+  assert.ok(symObj.width < grownW, 'Symbol sizer with Alt should shrink object');
+  assert.equal(ite.applySymbolismBrushToDoc(doc, 'symbol-spinner', { x: 135, y: 120 }, center, 80, {}), 1);
+  assert.ok((symObj.rotation || 0) !== 0, 'Symbol spinner should rotate object');
+  const opBefore = symObj.opacity;
+  assert.equal(ite.applySymbolismBrushToDoc(doc, 'symbol-screener', center, center, 80, {}), 1);
+  assert.ok(symObj.opacity < opBefore, 'Symbol screener should lower opacity');
+  assert.equal(ite.applySymbolismBrushToDoc(doc, 'symbol-styler', center, center, 80, { activeFill: '#EF4444', activeStroke: '#111827' }), 1);
+  assert.equal(symObj.fill.color, '#EF4444');
+
+  // 7. VectorCanvas & App.tsx live wiring tokens
+  const canvasSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/canvas/VectorCanvas.tsx'), 'utf8');
+  for (const token of [
+    'recognizeShaperGesture',
+    'createFlareObjects',
+    'createRectangularGridObjects',
+    'createPolarGridObjects',
+    'applyPathEraserToPathData',
+    'joinTwoOpenPaths',
+    'reshapePathWithDrag',
+    'applySymbolismBrushToDoc',
+    'view.viewRotation',
+    'view.showPrintTiling',
+    'doc.slices',
+    "kind: 'scrub-zoom'",
+    "kind: 'rotate-view'",
+    "kind: 'print-tiling'",
+    "kind: 'slice-move'",
+  ]) {
+    assert.ok(canvasSrc.includes(token), `VectorCanvas.tsx missing "${token}"`);
+  }
+  const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+  assert.ok(appSrc.includes("e.key === 'Enter' && !e.shiftKey && !e.altKey"), 'App.tsx must open active tool options on Enter');
+  assert.ok(appSrc.includes("e.key === '[' || e.key === ']'"), 'App.tsx must resize brush/eraser/liquify/symbolism with [ and ]');
+});
+
+test('Phase 26: 43-Panel Illustrator Video Parity, Window > Type Submenu & Panel Engines', async () => {
+  const {
+    ALL_VIDEO_PANEL_IDS,
+    DEFAULT_MAGIC_WAND_SETTINGS,
+    UNICODE_GLYPH_BLOCKS,
+    analyzeDocumentFlattening,
+    applyVariableDataSet,
+    buildDocumentInfoReport,
+    computeSeparationsColorFilter,
+    createCustomBrushFromPreset,
+    formatCommentsShareSummary,
+    generateCssForSelection,
+    parseVariablesCsv,
+    selectMatchingMagicWandObjects,
+  } = await import('../src/engine/studioPanelsEngine');
+  const { MENU_REGISTRY } = await import('../src/engine/menuRegistry');
+
+  assert.equal(ALL_VIDEO_PANEL_IDS.length, 43, 'Must define all 43 Illustrator video panels');
+
+  const rightDockSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/panels/RightDockPanels.tsx'), 'utf8');
+  const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+  const canvasSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/canvas/VectorCanvas.tsx'), 'utf8');
+  const windowMenu = MENU_REGISTRY.find((m) => m.id === 'Window');
+  assert.ok(windowMenu, 'Window menu must exist');
+  const menuPanelIds = new Set<string>();
+  const collectPanels = (items: typeof windowMenu.items) => {
+    for (const item of items) {
+      if (item.panelId) menuPanelIds.add(item.panelId);
+      if (item.children) collectPanels(item.children);
+    }
+  };
+  collectPanels(windowMenu.items);
+
+  for (const pid of ALL_VIDEO_PANEL_IDS) {
+    assert.ok(rightDockSrc.includes(`case '${pid}':`), `RightDockPanels must render "${pid}"`);
+    assert.ok(appSrc.includes(`case '${pid}':`), `App renderMobilePanel must render "${pid}"`);
+    assert.ok(menuPanelIds.has(pid), `Window menu must expose "${pid}"`);
+  }
+
+  const typeSubmenu = windowMenu.items.find((it) => it.id === 'window:type-group');
+  assert.ok(typeSubmenu && (typeSubmenu.children?.length ?? 0) === 7, 'Window > Type submenu must contain 7 panels');
+  assert.ok(canvasSrc.includes('view.flattenerPreview?.enabled'), 'VectorCanvas must render Flattener Preview overlay');
+
+  // Engine unit tests
+  const doc = createNewDocument({ name: 'Panels Test', width: 800, height: 600 });
+  const r1 = createVectorObject('rect', doc.layers[0].id, {
+    x: 20,
+    y: 30,
+    width: 120,
+    height: 80,
+    name: 'HeroCard',
+    fill: { type: 'solid', color: '#0EA5E9' },
+    opacity: 0.75,
+    overprintFill: true,
+  });
+  const r2 = createVectorObject('rect', doc.layers[0].id, {
+    x: 200,
+    y: 30,
+    width: 100,
+    height: 80,
+    name: 'Rectangle 2',
+    fill: { type: 'solid', color: '#0EA5E9' },
+    opacity: 1,
+  });
+  const t1 = createVectorObject('text', doc.layers[0].id, {
+    x: 20,
+    y: 140,
+    width: 200,
+    height: 40,
+    name: 'Headline',
+    text: 'Hello',
+    fontFamily: 'Inter',
+    fontSize: 28,
+    fill: { type: 'solid', color: '#0F172A' },
+  });
+  doc.objects[r1.id] = r1;
+  doc.objects[r2.id] = r2;
+  doc.objects[t1.id] = t1;
+
+  // CSS generation respects unnamed toggle
+  const cssNamedOnly = generateCssForSelection([r1, r2], false, doc.gradients);
+  assert.ok(cssNamedOnly.includes('.herocard') && cssNamedOnly.includes('is unnamed'));
+  const cssAll = generateCssForSelection([r1, r2], true, doc.gradients);
+  assert.ok(cssAll.includes('.rectangle-2'));
+
+  // Flattener analysis
+  const flat = analyzeDocumentFlattening(doc);
+  assert.ok(flat.transparentIds.includes(r1.id) && flat.overprintIds.includes(r1.id));
+
+  // Document Info report supports selectionOnly & fonts category
+  const fontsAll = buildDocumentInfoReport(doc, doc.artboards[0], 'fonts', [], false);
+  assert.ok(fontsAll.some((r) => r.label.includes('Inter')));
+  const objsSel = buildDocumentInfoReport(doc, doc.artboards[0], 'objects', [r1], true);
+  assert.equal(objsSel[0].value, '1');
+
+  // Magic Wand matching
+  const matched = selectMatchingMagicWandObjects(doc, r1, { ...DEFAULT_MAGIC_WAND_SETTINGS, matchFillColor: true, fillTolerance: 5 });
+  assert.ok(matched.includes(r1.id) && matched.includes(r2.id));
+
+  // Separations plate filter
+  const noCyan = computeSeparationsColorFilter('#00FFFF', { cyan: false, magenta: true, yellow: true, black: true });
+  assert.equal(noCyan.toLowerCase(), '#ffffff');
+
+  // Variables CSV import + apply
+  doc.variables = [{ id: 'v1', name: 'Title', kind: 'text', objectId: t1.id }];
+  const parsed = parseVariablesCsv('Title\n"Launch Day"\n"Big Sale"', doc.variables);
+  assert.equal(parsed.dataSets.length, 2);
+  applyVariableDataSet(doc, parsed.dataSets[1]);
+  assert.equal(doc.objects[t1.id].text, 'Big Sale');
+
+  // Glyphs include Bangla/Bengali block
+  assert.ok(UNICODE_GLYPH_BLOCKS.some((b) => b.id === 'bangla' && b.glyphs.includes('৳')));
+
+  // Comments summary & custom brush
+  const summary = formatCommentsShareSummary(
+    [{ id: 'c1', author: 'A', text: 'Adjust spacing', resolved: false, createdAt: '', replies: [] }],
+    doc.name
+  );
+  assert.ok(summary.includes('Adjust spacing'));
+  const brush = createCustomBrushFromPreset('Nib 1', { type: 'calligraphic', size: 16 });
+  assert.equal(brush.size, 16);
+});
+
+test('Top-right Window Close (X) Button Closes Application Across Desktop, Android & Web', () => {
+  const titleBarSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/TitleMenuBar.tsx'), 'utf8');
+  const mainCjsSrc = fs.readFileSync(path.resolve(process.cwd(), 'desktop/main.cjs'), 'utf8');
+  const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+
+  assert.ok(
+    titleBarSrc.includes('title="Close Application"') &&
+      titleBarSrc.includes("onClick={() => onAction('file:exit')}") &&
+      !titleBarSrc.includes('title="Close Document"'),
+    'TitleMenuBar top-right (X) button must dispatch file:exit instead of file:close'
+  );
+  assert.ok(
+    mainCjsSrc.includes("ipcMain.on('vm:close'") &&
+      mainCjsSrc.includes('mainWindow.close()') &&
+      mainCjsSrc.includes('app.quit()'),
+    'Electron main process must safely close mainWindow or quit on vm:close'
+  );
+  assert.ok(
+    appSrc.includes('window.electronAPI?.close') &&
+      appSrc.includes('window.VectorMasterAndroid?.closeApp') &&
+      appSrc.includes('window.close()') &&
+      appSrc.includes('vm-exit-dialog-title'),
+    'App file:exit handler must support Electron, Android WebView, window.close(), and an in-app exit dialog fallback'
+  );
+});
+
+test('Local Save Dialogs Support 12 Universal Formats Across Desktop, Android & Web', async () => {
+  const {
+    UNIVERSAL_SAVE_FORMATS,
+    sanitizeSaveFilename,
+    getProjectFormatMeta,
+    inferSaveFormatFromFilename,
+    getAllUniversalPickerTypes,
+    getAllUniversalElectronFilters,
+  } = await import('../src/storage/localFileSaver');
+  const { buildUniversalExportBlob } = await import('../src/export/exportEngine');
+
+  assert.ok(UNIVERSAL_SAVE_FORMATS.length >= 10, 'Must expose at least 10 universal save formats');
+  for (const required of ['vmp', 'vm', 'vmpack', 'pdf', 'ai', 'svg', 'eps', 'dxf', 'png', 'jpg', 'webp', 'json'] as const) {
+    assert.ok(UNIVERSAL_SAVE_FORMATS.includes(required), `Missing required universal format: ${required}`);
+  }
+  assert.equal(sanitizeSaveFilename('My:Logo/v1*?', 'vmp'), 'My_Logo_v1_.vmp');
+  assert.equal(sanitizeSaveFilename('BrandKit.vmp', 'pdf'), 'BrandKit.pdf');
+  assert.equal(sanitizeSaveFilename('Poster.jpeg', 'jpg'), 'Poster.jpg');
+  assert.equal(inferSaveFormatFromFilename('poster.jpeg'), 'jpg');
+  assert.equal(inferSaveFormatFromFilename('brochure.pdf'), 'pdf');
+  assert.equal(inferSaveFormatFromFilename('logo.ai'), 'ai');
+  assert.equal(inferSaveFormatFromFilename('banner.png'), 'png');
+  assert.equal(getProjectFormatMeta('pdf').mimeType, 'application/pdf');
+  assert.equal(getProjectFormatMeta('vmpack').mimeType, 'application/zip');
+  assert.equal(getAllUniversalPickerTypes('pdf').length, UNIVERSAL_SAVE_FORMATS.length);
+  assert.equal(getAllUniversalElectronFilters('pdf').length, UNIVERSAL_SAVE_FORMATS.length + 1);
+
+  // Verify real encoding for vector/print/data formats
+  const doc = createNewDocument({ name: 'Universal Save Test', width: 400, height: 300 });
+  const rect = createVectorObject('rect', doc.layers[0].id, { x: 20, y: 20, width: 120, height: 80 });
+  doc.objects[rect.id] = rect;
+  doc.layers[0].objectIds.push(rect.id);
+  for (const fmt of ['vmp', 'json', 'svg', 'eps', 'dxf', 'ai', 'pdf'] as const) {
+    const out = await buildUniversalExportBlob(doc, fmt);
+    assert.ok(out.blob.size > 0, `buildUniversalExportBlob(${fmt}) must produce non-empty output`);
+  }
+
+  const root = process.cwd();
+  const saverSrc = fs.readFileSync(path.resolve(root, 'src/storage/localFileSaver.ts'), 'utf8');
+  const dialogSrc = fs.readFileSync(path.resolve(root, 'src/components/SaveFileDialog.tsx'), 'utf8');
+  const mainCjsSrc = fs.readFileSync(path.resolve(root, 'desktop/main.cjs'), 'utf8');
+  const preloadSrc = fs.readFileSync(path.resolve(root, 'desktop/preload.cjs'), 'utf8');
+  const exportSrc = fs.readFileSync(path.resolve(root, 'src/export/exportEngine.ts'), 'utf8');
+  const studioSrc = fs.readFileSync(path.resolve(root, 'src/components/TemplateStudioModal.tsx'), 'utf8');
+  const coreSrc = fs.readFileSync(path.resolve(root, 'src/panels/CoreDesignPanels.tsx'), 'utf8');
+  const illusSrc = fs.readFileSync(path.resolve(root, 'src/panels/IllustratorPanels.tsx'), 'utf8');
+  const appSrc = fs.readFileSync(path.resolve(root, 'src/App.tsx'), 'utf8');
+
+  assert.ok(
+    saverSrc.includes('saveWithUniversalNativeDialog') &&
+      saverSrc.includes('showSaveFilePicker') &&
+      saverSrc.includes('excludeAcceptAllOption: false') &&
+      saverSrc.includes('innerErr instanceof TypeError') &&
+      saverSrc.includes('pickerErr') &&
+      saverSrc.includes('writeErr') &&
+      saverSrc.includes('VectorMasterAndroid?.saveFile'),
+    'localFileSaver must support universal native dialogs with separated picker vs write error handling'
+  );
+  assert.ok(
+    dialogSrc.includes('Project & Package Formats') &&
+      dialogSrc.includes('Vector & Print Formats') &&
+      dialogSrc.includes('Raster Image Formats') &&
+      dialogSrc.includes('vm-save-format-select') &&
+      dialogSrc.includes('File name:') &&
+      dialogSrc.includes('Save as type:') &&
+      dialogSrc.includes('Open in New Tab') &&
+      dialogSrc.includes('Saved Projects in Browser') &&
+      !dialogSrc.includes('Local Disk (C:)') &&
+      dialogSrc.includes('Cancel'),
+    'SaveFileDialog must render a clean, honest universal Save As dialog with 12 grouped formats and Open in New Tab link'
+  );
+  assert.ok(
+    mainCjsSrc.includes("ipcMain.handle('vm:pick-save-path'") &&
+      mainCjsSrc.includes("ipcMain.handle('vm:write-saved-file'") &&
+      mainCjsSrc.includes('approvedSavePaths') &&
+      preloadSrc.includes('pickSavePath') &&
+      preloadSrc.includes('writeSavedFile'),
+    'Electron must expose allowlisted pickSavePath/writeSavedFile IPC handlers with all 12 formats'
+  );
+  assert.ok(
+    exportSrc.includes('showSaveFilePicker') && exportSrc.includes('buildUniversalExportBlob'),
+    'exportEngine must provide buildUniversalExportBlob and showSaveFilePicker support'
+  );
+  assert.ok(
+    studioSrc.includes('saveLocalFileWithDialog') &&
+      coreSrc.includes('saveLocalFileWithDialog') &&
+      illusSrc.includes('saveLocalFileWithDialog'),
+    'Backup JSON, .vmase palette, and CSS exports must all route through saveLocalFileWithDialog'
+  );
+  assert.ok(
+    appSrc.includes('saveWithUniversalNativeDialog') &&
+      appSrc.includes("performLocalSave('save')") &&
+      appSrc.includes("performLocalSave('save-as')") &&
+      appSrc.includes("performLocalSave('save-copy')") &&
+      appSrc.includes("performLocalSave('save-vm')") &&
+      appSrc.includes("performLocalSave('export-vmpack')") &&
+      appSrc.includes('<SaveFileDialog'),
+    'App.tsx must route all save actions through universal native dialog + SaveFileDialog'
+  );
+  assert.ok(
+    appSrc.includes('.vmp,.vm,.vmpack,.pdf,.ai,.svg,.eps,.dxf,.png,.jpg,.jpeg,.webp,.json') &&
+      appSrc.includes("lower.endsWith('.pdf')") &&
+      mainCjsSrc.includes("extensions: ['vmp', 'vm', 'vmpack']"),
+    'File > Open must expose and import all universal project, vector, print, and raster formats'
+  );
 });
 
 async function runAll() {

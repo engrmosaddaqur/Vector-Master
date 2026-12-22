@@ -3002,12 +3002,17 @@ export function useVectorEditor() {
     }
   }, []);
 
+  const openPanelsRef = useRef(openPanels);
+  openPanelsRef.current = openPanels;
+
   const togglePanel = useCallback((panelId: PanelId) => {
-    setOpenPanels((prev) => {
-      if (prev.includes(panelId)) return prev.filter((p) => p !== panelId);
+    const isCurrentlyOpen = openPanelsRef.current.includes(panelId);
+    setOpenPanels((prev) =>
+      prev.includes(panelId) ? prev.filter((p) => p !== panelId) : [...prev, panelId]
+    );
+    if (!isCurrentlyOpen) {
       setPanelFocusNonce((n) => n + 1);
-      return [...prev, panelId];
-    });
+    }
     setActiveRightPanel(panelId);
   }, []);
 

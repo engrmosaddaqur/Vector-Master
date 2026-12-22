@@ -173,6 +173,23 @@ if (fs.existsSync(manifestPath)) {
     console.log('Added .vmp intent-filter to AndroidManifest.xml');
   }
 
+  if (!manifest.includes('pathPattern=".*\\\\.vmpack"')) {
+    const vmpackIntentFilter = `
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="file" />
+                <data android:scheme="content" />
+                <data android:host="*" />
+                <data android:mimeType="*/*" />
+                <data android:pathPattern=".*\\\\.vmpack" />
+            </intent-filter>`;
+    manifest = manifest.replace('</activity>', `${vmpackIntentFilter}\n        </activity>`);
+    manifestChanged = true;
+    console.log('Added .vmpack intent-filter to AndroidManifest.xml');
+  }
+
   if (!manifest.includes('android.permission.WRITE_EXTERNAL_STORAGE')) {
     manifest = manifest.replace(
       '<application',
@@ -223,8 +240,12 @@ import android.util.Base64;
 import android.webkit.JavascriptInterface;
 import androidx.core.content.FileProvider;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 public class VectorMasterStorageBridge {
@@ -323,6 +344,178 @@ public class VectorMasterStorageBridge {
             }
             return result.toString();
         }
+    }
+
+    private File resolveRecoveryFile(String logicalPath) throws Exception {
+        File root = new File(activity.getFilesDir(), "recovery/sessions").getCanonicalFile();
+        if (!root.exists()) root.mkdirs();
+        String rel = logicalPath == null ? "" : logicalPath.replace("\\\\", "/").replaceFirst("^.*recovery/sessions/?", "");
+        File resolved = new File(root, rel).getCanonicalFile();
+        String rootPath = root.getPath();
+        if (!resolved.getPath().equals(rootPath) && !resolved.getPath().startsWith(rootPath + File.separator)) {
+            throw new SecurityException("Recovery path traversal rejected");
+        }
+        return resolved;
+    }
+
+    private void deleteRecursive(File target) {
+        if (target.isDirectory()) {
+            File[] children = target.listFiles();
+            if (children != null) {
+                for (File c : children) deleteRecursive(c);
+            }
+        }
+        target.delete();
+    }
+
+    @JavascriptInterface
+    public boolean recoveryEnsureDir(String dirPath) {
+        try {
+            File dir = resolveRecoveryFile(dirPath);
+            return dir.exists() || dir.mkdirs();
+        } catch (Exception ex) {
+            return false;
+        }
+    }
+
+    @JavascriptInterface
+    public String recoveryWriteTemp(String targetPath, String content, boolean isBase64) {
+        try {
+            File target = resolveRecoveryFile(targetPath);
+            File parent = target.getParentFile();
+            if (parent != null && !parent.exists()) parent.mkdirs();
+            String tempName = target.getName() + "." + System.currentTimeMillis() + ".tmp";
+            File temp = new File(parent, tempName);
+            byte[] bytes = isBase64
+                ? Base64.decode(content != null ? content : "", Base64.DEFAULT)
+                : (content != null ? content : "").getBytes(StandardCharsets.UTF_8);
+            try (FileOutputStream fos = new FileOutputStream(temp)) {
+                fos.write(bytes);
+                fos.getFD().sync();
+            }
+            return temp.getAbsolutePath();
+        } catch (Exception ex) {
+            return "";
+        }
+    }
+
+    @JavascriptInterface
+    public String recoverySha256(String filePath) {
+        try {
+            File f = resolveRecoveryFile(filePath);
+            if (!f.exists()) return "";
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            try (FileInputStream fis = new FileInputStream(f)) {
+                byte[] buf = new byte[8192];
+                int read;
+                while ((read = fis.read(buf)) != -1) digest.update(buf, 0, read);
+            }
+            byte[] hash = digest.digest();
+            StringBuilder sb = new StringBuilder();
+            for (byte b : hash) sb.append(String.format("%02x", b));
+            return sb.toString();
+        } catch (Exception ex) {
+            return "";
+        }
+    }
+
+    @JavascriptInterface
+    public boolean recoveryAtomicRename(String tempPath, String targetPath) {
+        try {
+            File tmp = new File(tempPath).getCanonicalFile();
+            File root = new File(activity.getFilesDir(), "recovery/sessions").getCanonicalFile();
+            if (!tmp.getPath().startsWith(root.getPath() + File.separator)) return false;
+            File target = resolveRecoveryFile(targetPath);
+            if (target.exists()) target.delete();
+            return tmp.renameTo(target);
+        } catch (Exception ex) {
+            return false;
+        }
+    }
+
+    @JavascriptInterface
+    public boolean recoveryAppendLine(String filePath, String line) {
+        try {
+            File f = resolveRecoveryFile(filePath);
+            File parent = f.getParentFile();
+            if (parent != null && !parent.exists()) parent.mkdirs();
+            try (FileOutputStream fos = new FileOutputStream(f, true)) {
+                fos.write(((line != null ? line : "") + "\\n").getBytes(StandardCharsets.UTF_8));
+                fos.flush();
+            }
+            return true;
+        } catch (Exception ex) {
+            return false;
+        }
+    }
+
+    @JavascriptInterface
+    public String recoveryReadText(String filePath) {
+        try {
+            File f = resolveRecoveryFile(filePath);
+            if (!f.exists()) return null;
+            byte[] buf = new byte[(int) f.length()];
+            try (FileInputStream fis = new FileInputStream(f)) {
+                int offset = 0;
+                while (offset < buf.length) {
+                    int n = fis.read(buf, offset, buf.length - offset);
+                    if (n < 0) break;
+                    offset += n;
+                }
+            }
+            return new String(buf, StandardCharsets.UTF_8);
+        } catch (Exception ex) {
+            return null;
+        }
+    }
+
+    @JavascriptInterface
+    public boolean recoveryExists(String filePath) {
+        try {
+            return resolveRecoveryFile(filePath).exists();
+        } catch (Exception ex) {
+            return false;
+        }
+    }
+
+    @JavascriptInterface
+    public boolean recoveryRemoveFile(String filePath) {
+        try {
+            File f = resolveRecoveryFile(filePath);
+            return !f.exists() || f.delete();
+        } catch (Exception ex) {
+            return false;
+        }
+    }
+
+    @JavascriptInterface
+    public boolean recoveryRemoveDir(String dirPath) {
+        try {
+            File d = resolveRecoveryFile(dirPath);
+            if (d.exists()) deleteRecursive(d);
+            return true;
+        } catch (Exception ex) {
+            return false;
+        }
+    }
+
+    @JavascriptInterface
+    public String recoveryListSessions() {
+        JSONArray arr = new JSONArray();
+        try {
+            File root = new File(activity.getFilesDir(), "recovery/sessions");
+            if (root.exists() && root.isDirectory()) {
+                File[] dirs = root.listFiles();
+                if (dirs != null) {
+                    for (File d : dirs) {
+                        if (d.isDirectory()) arr.put(d.getName());
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            // return empty array
+        }
+        return arr.toString();
     }
 }
 `;

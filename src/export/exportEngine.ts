@@ -974,6 +974,56 @@ export async function dispatchExportFile(
     }
   }
 
+  // 3.5 Browser File System Access API (real OS Save As dialog on Chrome/Edge/Brave/Opera)
+  if (typeof window !== 'undefined') {
+    const pickerWin = window as unknown as {
+      showSaveFilePicker?: (opts?: {
+        suggestedName?: string;
+        excludeAcceptAllOption?: boolean;
+        types?: Array<{ description: string; accept: Record<string, string[]> }>;
+      }) => Promise<{ name: string; createWritable: () => Promise<{ write: (b: Blob) => Promise<void>; close: () => Promise<void> }> }>;
+    };
+    if (typeof pickerWin.showSaveFilePicker === 'function') {
+      const extMatch = filename.match(/\.([a-z0-9]+)$/i);
+      const ext = extMatch ? `.${extMatch[1].toLowerCase()}` : '';
+      try {
+        let handle;
+        try {
+          handle = await pickerWin.showSaveFilePicker({
+            suggestedName: filename,
+            excludeAcceptAllOption: false,
+            types: ext
+              ? [
+                  {
+                    description: `${ext.slice(1).toUpperCase()} File (*${ext})`,
+                    accept: { [resolvedMime]: [ext] },
+                  },
+                ]
+              : undefined,
+          });
+        } catch (innerErr) {
+          if (innerErr instanceof TypeError) {
+            handle = await pickerWin.showSaveFilePicker({
+              suggestedName: filename,
+              excludeAcceptAllOption: false,
+            });
+          } else {
+            throw innerErr;
+          }
+        }
+        const writable = await handle.createWritable();
+        await writable.write(blob);
+        await writable.close();
+        return { ok: true, method: 'electron', location: handle.name || filename };
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          return { ok: false, canceled: true, method: 'download' };
+        }
+        // Cross-origin iframe or unsupported mime — fall through to anchor download
+      }
+    }
+  }
+
   // 4. Browser download fallback
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -1590,6 +1640,148 @@ export function buildPressVectorPdfBytes(
   chunks.push(`trailer\n<< /Size ${maxId + 1} /Root ${catalogId} 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`);
 
   return strToU8(chunks.join(''));
+}
+
+export interface UniversalBlobOptions {
+  scale?: number;
+  quality?: number;
+  transparentBg?: boolean;
+  backgroundColor?: string;
+  allArtboards?: boolean;
+  includePrintMarks?: boolean;
+  selectedIds?: string[];
+}
+
+/**
+ * Generates real encoded file bytes for any universal vector, print, or raster export format
+ * without triggering a download/dialog itself (so native Save dialogs can choose the format first).
+ */
+export async function buildUniversalExportBlob(
+  rawDoc: VectorDocument,
+  format: 'svg' | 'png' | 'jpg' | 'webp' | 'pdf' | 'eps' | 'ai' | 'dxf' | 'vmp' | 'json',
+  options: UniversalBlobOptions = {}
+): Promise<{ blob: Blob; mimeType: string }> {
+  const scale = Math.max(0.5, Math.min(4, options.scale ?? 2));
+  const quality = Math.max(0.1, Math.min(1, options.quality ?? 0.92));
+  const transparentBg = Boolean(options.transparentBg);
+  const bgHex = transparentBg ? 'transparent' : options.backgroundColor || '#FFFFFF';
+  const selectedIds = options.selectedIds ?? [];
+  const printMarks: PrintMarksOptions | undefined = options.includePrintMarks
+    ? {
+        cropMarks: true,
+        bleedBox: true,
+        registrationMarks: true,
+        colorBars: false,
+        outlineTextForPrint: false,
+      }
+    : undefined;
+
+  const activeArtboard = rawDoc.artboards.find((a) => a.id === rawDoc.activeArtboardId) ?? rawDoc.artboards[0];
+  const artboardsToExport = options.allArtboards ? rawDoc.artboards : [activeArtboard];
+
+  if (format === 'vmp' || format === 'json') {
+    return {
+      blob: new Blob([JSON.stringify(rawDoc, null, 2)], { type: 'application/json' }),
+      mimeType: 'application/json',
+    };
+  }
+  if (format === 'dxf') {
+    return {
+      blob: new Blob([serializeDocumentToDxf(rawDoc)], { type: 'application/dxf' }),
+      mimeType: 'application/dxf',
+    };
+  }
+  if (format === 'eps') {
+    return {
+      blob: new Blob([serializeArtboardToEps(rawDoc, activeArtboard)], { type: 'application/postscript' }),
+      mimeType: 'application/postscript',
+    };
+  }
+  if (format === 'svg') {
+    const svg = serializeArtboardToSvg(rawDoc, activeArtboard, selectedIds, false, bgHex, printMarks);
+    return {
+      blob: new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }),
+      mimeType: 'image/svg+xml',
+    };
+  }
+  if (format === 'ai') {
+    const aiBytes = buildPressVectorPdfBytes(rawDoc, selectedIds, false, printMarks, {
+      embedVmpRoundTrip: true,
+    });
+    const aiAb = aiBytes.buffer.slice(aiBytes.byteOffset, aiBytes.byteOffset + aiBytes.byteLength) as ArrayBuffer;
+    return {
+      blob: new Blob([aiAb], { type: 'application/pdf' }),
+      mimeType: 'application/pdf',
+    };
+  }
+  if (format === 'pdf') {
+    const hasMarks = Boolean(printMarks && (printMarks.cropMarks || printMarks.bleedBox || printMarks.registrationMarks));
+    const margin = hasMarks ? Math.max(36, (rawDoc.bleed ?? 0) + 28) : 0;
+    const items = collectVisibleObjects(rawDoc, selectedIds, false);
+    const needsPressVectorPdf =
+      artboardsToExport.length === 1 &&
+      (rawDoc.colorMode === 'CMYK' ||
+        items.some((o) => o.fill.type === 'gradient' || o.fill.type === 'mesh' || o.overprintFill || o.overprintStroke)) &&
+      !items.some((o) => o.type === 'image' || hasActiveObjectEffects(o.effects));
+
+    if (needsPressVectorPdf) {
+      const pressBytes = buildPressVectorPdfBytes(rawDoc, selectedIds, false, printMarks);
+      const pressAb = pressBytes.buffer.slice(pressBytes.byteOffset, pressBytes.byteOffset + pressBytes.byteLength) as ArrayBuffer;
+      return {
+        blob: new Blob([pressAb], { type: 'application/pdf' }),
+        mimeType: 'application/pdf',
+      };
+    }
+
+    const first = artboardsToExport[0];
+    const firstW = first.width + margin * 2;
+    const firstH = first.height + margin * 2;
+    const pdf = new jsPDF({
+      orientation: firstW >= firstH ? 'landscape' : 'portrait',
+      unit: 'px',
+      format: [firstW, firstH],
+    });
+    const useNativeVector = canExportNativePdfVectors(rawDoc, selectedIds, false);
+    const pdfBgHex = transparentBg ? '#FFFFFF' : options.backgroundColor || '#FFFFFF';
+
+    for (let i = 0; i < artboardsToExport.length; i++) {
+      const ab = artboardsToExport[i];
+      const pageW = ab.width + margin * 2;
+      const pageH = ab.height + margin * 2;
+      if (i > 0) pdf.addPage([pageW, pageH], pageW >= pageH ? 'landscape' : 'portrait');
+      if (useNativeVector) {
+        renderArtboardNativePdf(pdf, rawDoc, ab, selectedIds, false, pdfBgHex, printMarks);
+      } else {
+        const svg = serializeArtboardToSvg(rawDoc, ab, selectedIds, false, pdfBgHex, printMarks);
+        const pngData = await svgToRasterDataUrl(svg, pageW * scale, pageH * scale, 'image/png', 1, '#FFFFFF');
+        pdf.addImage(pngData, 'PNG', 0, 0, pageW, pageH);
+      }
+    }
+    const bytes = new Uint8Array(pdf.output('arraybuffer'));
+    return {
+      blob: new Blob([bytes], { type: 'application/pdf' }),
+      mimeType: 'application/pdf',
+    };
+  }
+
+  const mimeMap = {
+    png: 'image/png' as const,
+    jpg: 'image/jpeg' as const,
+    webp: 'image/webp' as const,
+  };
+  const mime = mimeMap[format];
+  const rasterBg = format === 'jpg' && transparentBg ? '#FFFFFF' : bgHex;
+  const svg = serializeArtboardToSvg(rawDoc, activeArtboard, selectedIds, false, rasterBg);
+  const dataUrl = await svgToRasterDataUrl(
+    svg,
+    activeArtboard.width * scale,
+    activeArtboard.height * scale,
+    mime,
+    quality,
+    rasterBg
+  );
+  const fetched = await fetch(dataUrl);
+  return { blob: await fetched.blob(), mimeType: mime };
 }
 
 export async function exportDocument(

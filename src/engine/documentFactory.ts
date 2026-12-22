@@ -197,7 +197,6 @@ export function createNewDocument(options?: {
     height,
     background: options?.background ?? 'white',
   }));
-  const artboard = artboards[0];
 
   const layer: Layer = {
     id: layerId,

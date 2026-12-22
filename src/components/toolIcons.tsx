@@ -8,32 +8,46 @@ import {
   Copy,
   CornerUpRight,
   Crop,
+  Droplet,
   Eraser,
+  Expand,
   FlipHorizontal,
+  Flower2,
   Grid3x3,
   Hand,
   Hexagon,
   Highlighter,
   Lasso,
+  Link2,
   Maximize2,
   Minus,
   MinusCircle,
+  Move,
   MoveDiagonal,
+  MousePointerClick,
   PaintBucket,
+  Palette,
   Pencil,
   PenTool,
   Pin,
   Pipette,
   PlusCircle,
+  Printer,
   QrCode,
+  RefreshCw,
+  RotateCcw,
   RotateCw,
   Ruler,
   Scissors,
   Shapes,
+  Shrink,
   SlidersHorizontal,
+  Sparkle,
   Sparkles,
+  Spline,
   Square,
   Star,
+  Sun,
   Type,
   Wand2,
   Waves,
@@ -241,6 +255,107 @@ export const TOOL_ICONS: Record<ToolId, React.ReactNode> = {
       <path d="M3 15.2H15" stroke="currentColor" strokeWidth="1.1" strokeDasharray="2 1.5" />
     </svg>
   ),
+
+  'vertical-area-type': (
+    <svg viewBox="0 0 18 18" className="w-4 h-4" fill="none">
+      <rect x="2.6" y="2.8" width="12.8" height="12.4" rx="1" stroke="currentColor" strokeWidth="1.2" strokeDasharray="2 1.4" />
+      <path d="M5.5 6H9.8M7.6 6V12.2M12.2 6V12.2M12.2 12.2L10.8 10.6M12.2 12.2L13.6 10.6" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  ),
+  'vertical-type-on-path': (
+    <svg viewBox="0 0 18 18" className="w-4 h-4" fill="none">
+      <path d="M3 13.8C6 9.5 12 9.5 15 13.8" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+      <path d="M6.5 4.2H10.5M8.5 4.2V8.8M13 4.2V8.8" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+    </svg>
+  ),
+  'rectangular-grid': (
+    <svg viewBox="0 0 18 18" className="w-4 h-4" fill="none">
+      <rect x="2.5" y="3" width="13" height="12" stroke="currentColor" strokeWidth="1.3" />
+      <path d="M2.5 7H15.5M2.5 11H15.5M6.8 3V15M11.2 3V15" stroke="currentColor" strokeWidth="1" />
+    </svg>
+  ),
+  'polar-grid': (
+    <svg viewBox="0 0 18 18" className="w-4 h-4" fill="none">
+      <circle cx="9" cy="9" r="6.2" stroke="currentColor" strokeWidth="1.25" />
+      <circle cx="9" cy="9" r="3.4" stroke="currentColor" strokeWidth="1" />
+      <path d="M9 2.8V15.2M2.8 9H15.2" stroke="currentColor" strokeWidth="1" />
+    </svg>
+  ),
+  flare: <Sun className="w-4 h-4" />,
+  shaper: (
+    <svg viewBox="0 0 18 18" className="w-4 h-4" fill="none">
+      <circle cx="7" cy="7.5" r="3.8" stroke="currentColor" strokeWidth="1.3" />
+      <rect x="8.5" y="8.5" width="6.5" height="6.5" rx="0.8" stroke="currentColor" strokeWidth="1.25" strokeDasharray="1.8 1.2" />
+    </svg>
+  ),
+  'path-eraser': (
+    <svg viewBox="0 0 18 18" className="w-4 h-4" fill="none">
+      <path d="M3 14.5C5 10 8.5 12 11 8" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeDasharray="2 1.4" />
+      <path d="M10.5 3.2L14.8 7.5L12.2 10.1L7.9 5.8Z" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+    </svg>
+  ),
+  join: <Link2 className="w-4 h-4" />,
+  reshape: <Spline className="w-4 h-4" />,
+  twirl: <RefreshCw className="w-4 h-4" />,
+  pucker: <Shrink className="w-4 h-4" />,
+  bloat: <Expand className="w-4 h-4" />,
+  scallop: <Flower2 className="w-4 h-4" />,
+  crystallize: <Sparkle className="w-4 h-4" />,
+  wrinkle: (
+    <svg viewBox="0 0 18 18" className="w-4 h-4" fill="none">
+      <path d="M2.5 9.5L4.5 6.5L6.5 11.5L8.5 5.5L10.5 12.2L12.5 6.8L14.5 11L15.8 8.5" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  ),
+  'live-paint-select': <MousePointerClick className="w-4 h-4" />,
+  'perspective-select': (
+    <svg viewBox="0 0 18 18" className="w-4 h-4" fill="none">
+      <path d="M2.5 5L9 3L15.5 5V13.5L9 15.5L2.5 13.5Z" stroke="currentColor" strokeWidth="1" opacity="0.55" />
+      <path d="M6.5 5.5L14 11L10.5 11.6L12 14.8L10.6 15.4L9 12.1L6.5 14Z" fill="currentColor" />
+    </svg>
+  ),
+  'symbol-shifter': <Move className="w-4 h-4" />,
+  'symbol-scruncher': (
+    <svg viewBox="0 0 18 18" className="w-4 h-4" fill="none">
+      <circle cx="9" cy="9" r="1.8" fill="currentColor" />
+      <path d="M3 3L6.8 6.8M15 3L11.2 6.8M3 15L6.8 11.2M15 15L11.2 11.2" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+    </svg>
+  ),
+  'symbol-sizer': (
+    <svg viewBox="0 0 18 18" className="w-4 h-4" fill="none">
+      <rect x="3" y="9" width="5" height="5" stroke="currentColor" strokeWidth="1.2" />
+      <rect x="8.5" y="3.5" width="6.5" height="6.5" stroke="currentColor" strokeWidth="1.35" />
+    </svg>
+  ),
+  'symbol-spinner': <RotateCcw className="w-4 h-4" />,
+  'symbol-stainer': <Droplet className="w-4 h-4" />,
+  'symbol-screener': (
+    <svg viewBox="0 0 18 18" className="w-4 h-4" fill="none">
+      <rect x="3" y="3" width="12" height="12" rx="1.5" stroke="currentColor" strokeWidth="1.2" />
+      <path d="M3 9H15M9 3V15" stroke="currentColor" strokeWidth="1" opacity="0.5" />
+      <rect x="3" y="3" width="6" height="6" fill="currentColor" opacity="0.4" />
+      <rect x="9" y="9" width="6" height="6" fill="currentColor" opacity="0.4" />
+    </svg>
+  ),
+  'symbol-styler': <Palette className="w-4 h-4" />,
+  slice: (
+    <svg viewBox="0 0 18 18" className="w-4 h-4" fill="none">
+      <rect x="3" y="3" width="12" height="12" stroke="currentColor" strokeWidth="1.2" strokeDasharray="2.2 1.5" />
+      <path d="M3 8.5L15 8.5M8.5 3V15" stroke="currentColor" strokeWidth="1.15" />
+    </svg>
+  ),
+  'slice-select': (
+    <svg viewBox="0 0 18 18" className="w-4 h-4" fill="none">
+      <rect x="2.5" y="2.5" width="10.5" height="10.5" stroke="currentColor" strokeWidth="1.2" strokeDasharray="2 1.4" />
+      <path d="M8.5 8.5L15.5 13L12.3 13.5L13.5 16L12.2 16.5L10.9 14L8.5 15.6Z" fill="currentColor" />
+    </svg>
+  ),
+  'rotate-view': (
+    <svg viewBox="0 0 18 18" className="w-4 h-4" fill="none">
+      <rect x="5" y="5" width="8" height="8" rx="1" stroke="currentColor" strokeWidth="1.2" transform="rotate(-15 9 9)" />
+      <path d="M13.5 3.5A7 7 0 0 1 15.2 10.5" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" />
+    </svg>
+  ),
+  'print-tiling': <Printer className="w-4 h-4" />,
 
   // Row 14: Hand | Zoom
   hand: <Hand className="w-4 h-4" />,

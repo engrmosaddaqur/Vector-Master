@@ -51,6 +51,7 @@ import {
   importStudioBackupJson,
   listCustomFonts,
 } from '../storage/projectStorage';
+import { saveLocalFileWithDialog } from '../storage/localFileSaver';
 
 export type TemplateStudioTab = 'fill' | 'brand' | 'merge' | 'impose' | 'backup';
 
@@ -447,16 +448,25 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
   const handleExportBackup = async () => {
     try {
       const { json, projectCount } = await exportStudioBackupJson();
-      const blob = new Blob([json], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `vector-master-backup-${new Date().toISOString().slice(0, 10)}.json`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-      flash(`Exported backup with ${projectCount} project${projectCount === 1 ? '' : 's'} and Brand Kit.`);
+      const suggested = `vector-master-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      const res = await saveLocalFileWithDialog({
+        suggestedName: suggested,
+        mimeType: 'application/json',
+        extension: 'json',
+        description: 'JSON Backup (*.json)',
+        title: 'Save Studio Backup',
+        content: json,
+        forceDialog: true,
+        preserveLastPath: false,
+        allowDirectDownloadFallback: true,
+      });
+      if (res.canceled) {
+        flash('Backup export cancelled.');
+      } else if (res.ok) {
+        flash(`Saved backup (${res.location || suggested}) with ${projectCount} project${projectCount === 1 ? '' : 's'} and Brand Kit.`);
+      } else if (res.error) {
+        flash(res.error, true);
+      }
     } catch (err) {
       flash(err instanceof Error ? err.message : 'Backup export failed.', true);
     }

@@ -3,7 +3,6 @@ import { VectorObject } from '../../engine/types';
 import {
   buildDocFromObjects,
   DesignTemplate,
-  NO_STROKE,
   vBadge,
   vCircle,
   vQrMotif,

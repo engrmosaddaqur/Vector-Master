@@ -181,3 +181,205 @@ export class WebLocalStorageRecoveryAdapter implements RecoveryStorageAdapter {
     return Array.from(ids);
   }
 }
+
+export interface ElectronRecoveryBridge {
+  ensureDir(dirPath: string): Promise<void>;
+  writeTempFile(targetPath: string, content: string, isBase64: boolean): Promise<string>;
+  computeSha256(filePath: string): Promise<string>;
+  atomicRename(tempPath: string, targetPath: string): Promise<void>;
+  appendLine(filePath: string, line: string): Promise<void>;
+  readText(filePath: string): Promise<string | null>;
+  exists(filePath: string): Promise<boolean>;
+  removeFile(filePath: string): Promise<void>;
+  removeDirRecursive(dirPath: string): Promise<void>;
+  listSessions(): Promise<string[]>;
+}
+
+export interface AndroidRecoveryBridge {
+  recoveryEnsureDir(dirPath: string): boolean;
+  recoveryWriteTemp(targetPath: string, content: string, isBase64: boolean): string;
+  recoverySha256(filePath: string): string;
+  recoveryAtomicRename(tempPath: string, targetPath: string): boolean;
+  recoveryAppendLine(filePath: string, line: string): boolean;
+  recoveryReadText(filePath: string): string | null;
+  recoveryExists(filePath: string): boolean;
+  recoveryRemoveFile(filePath: string): boolean;
+  recoveryRemoveDir(dirPath: string): boolean;
+  recoveryListSessions(): string;
+}
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return typeof btoa === 'function' ? btoa(binary) : Buffer.from(bytes).toString('base64');
+}
+
+function assertNoTraversal(p: string): void {
+  const norm = p.replace(/\\/g, '/');
+  if (norm.split('/').some((seg) => seg === '..')) {
+    throw new Error(`Invalid recovery path (traversal rejected): ${p}`);
+  }
+}
+
+/**
+ * Windows (.exe) Electron IPC RecoveryStorageAdapter backed by userData/recovery/sessions.
+ */
+export class ElectronRecoveryStorageAdapter implements RecoveryStorageAdapter {
+  constructor(private readonly bridge: ElectronRecoveryBridge) {}
+
+  async ensureDir(dirPath: string): Promise<void> {
+    assertNoTraversal(dirPath);
+    await this.bridge.ensureDir(dirPath);
+  }
+
+  async writeTempFile(targetPath: string, data: Uint8Array | string): Promise<string> {
+    assertNoTraversal(targetPath);
+    if (typeof data === 'string') {
+      return this.bridge.writeTempFile(targetPath, data, false);
+    }
+    return this.bridge.writeTempFile(targetPath, uint8ToBase64(data), true);
+  }
+
+  async computeSha256(fileOrBytesPath: string): Promise<string> {
+    assertNoTraversal(fileOrBytesPath);
+    return this.bridge.computeSha256(fileOrBytesPath);
+  }
+
+  async atomicRename(tempPath: string, targetPath: string): Promise<void> {
+    assertNoTraversal(targetPath);
+    await this.bridge.atomicRename(tempPath, targetPath);
+  }
+
+  async appendLine(filePath: string, line: string): Promise<void> {
+    assertNoTraversal(filePath);
+    await this.bridge.appendLine(filePath, line);
+  }
+
+  async readText(filePath: string): Promise<string | null> {
+    assertNoTraversal(filePath);
+    return this.bridge.readText(filePath);
+  }
+
+  async exists(filePath: string): Promise<boolean> {
+    assertNoTraversal(filePath);
+    return this.bridge.exists(filePath);
+  }
+
+  async removeFile(filePath: string): Promise<void> {
+    assertNoTraversal(filePath);
+    await this.bridge.removeFile(filePath);
+  }
+
+  async removeDirRecursive(dirPath: string): Promise<void> {
+    assertNoTraversal(dirPath);
+    await this.bridge.removeDirRecursive(dirPath);
+  }
+
+  async listSessions(): Promise<string[]> {
+    return this.bridge.listSessions();
+  }
+}
+
+/**
+ * Android (.apk) native JavascriptInterface RecoveryStorageAdapter backed by private filesDir.
+ */
+export class AndroidRecoveryStorageAdapter implements RecoveryStorageAdapter {
+  constructor(private readonly bridge: AndroidRecoveryBridge) {}
+
+  async ensureDir(dirPath: string): Promise<void> {
+    assertNoTraversal(dirPath);
+    if (!this.bridge.recoveryEnsureDir(dirPath)) {
+      throw new Error(`Android ensureDir failed for ${dirPath}`);
+    }
+  }
+
+  async writeTempFile(targetPath: string, data: Uint8Array | string): Promise<string> {
+    assertNoTraversal(targetPath);
+    const tempPath =
+      typeof data === 'string'
+        ? this.bridge.recoveryWriteTemp(targetPath, data, false)
+        : this.bridge.recoveryWriteTemp(targetPath, uint8ToBase64(data), true);
+    if (!tempPath) {
+      throw new Error(`Android temp write failed for ${targetPath}`);
+    }
+    return tempPath;
+  }
+
+  async computeSha256(fileOrBytesPath: string): Promise<string> {
+    assertNoTraversal(fileOrBytesPath);
+    return this.bridge.recoverySha256(fileOrBytesPath);
+  }
+
+  async atomicRename(tempPath: string, targetPath: string): Promise<void> {
+    assertNoTraversal(targetPath);
+    if (!this.bridge.recoveryAtomicRename(tempPath, targetPath)) {
+      throw new Error(`Android atomic rename failed for ${targetPath}`);
+    }
+  }
+
+  async appendLine(filePath: string, line: string): Promise<void> {
+    assertNoTraversal(filePath);
+    if (!this.bridge.recoveryAppendLine(filePath, line)) {
+      throw new Error(`Android appendLine failed for ${filePath}`);
+    }
+  }
+
+  async readText(filePath: string): Promise<string | null> {
+    assertNoTraversal(filePath);
+    return this.bridge.recoveryReadText(filePath);
+  }
+
+  async exists(filePath: string): Promise<boolean> {
+    assertNoTraversal(filePath);
+    return this.bridge.recoveryExists(filePath);
+  }
+
+  async removeFile(filePath: string): Promise<void> {
+    assertNoTraversal(filePath);
+    this.bridge.recoveryRemoveFile(filePath);
+  }
+
+  async removeDirRecursive(dirPath: string): Promise<void> {
+    assertNoTraversal(dirPath);
+    this.bridge.recoveryRemoveDir(dirPath);
+  }
+
+  async listSessions(): Promise<string[]> {
+    try {
+      const parsed = JSON.parse(this.bridge.recoveryListSessions());
+      return Array.isArray(parsed) ? parsed.filter((s): s is string => typeof s === 'string') : [];
+    } catch {
+      return [];
+    }
+  }
+}
+
+/**
+ * Selects the best available RecoveryStorageAdapter at runtime:
+ * Electron FS (Windows .exe) -> Android filesDir (.apk) -> Web localStorage -> InMemory fallback.
+ */
+export function createPlatformRecoveryStorageAdapter(sessionsRootDir: string): {
+  adapter: RecoveryStorageAdapter;
+  platform: 'windows' | 'android' | 'web';
+} {
+  const win = typeof window !== 'undefined' ? (window as unknown as Record<string, unknown>) : undefined;
+  const electronRecovery = (win?.electronAPI as { recovery?: ElectronRecoveryBridge } | undefined)?.recovery;
+  if (electronRecovery && typeof electronRecovery.atomicRename === 'function') {
+    return { adapter: new ElectronRecoveryStorageAdapter(electronRecovery), platform: 'windows' };
+  }
+  const androidBridge = win?.VectorMasterAndroid as Partial<AndroidRecoveryBridge> | undefined;
+  if (androidBridge && typeof androidBridge.recoveryAtomicRename === 'function') {
+    return {
+      adapter: new AndroidRecoveryStorageAdapter(androidBridge as AndroidRecoveryBridge),
+      platform: 'android',
+    };
+  }
+  if (typeof localStorage !== 'undefined') {
+    return { adapter: new WebLocalStorageRecoveryAdapter(sessionsRootDir), platform: 'web' };
+  }
+  return { adapter: new InMemoryRecoveryStorageAdapter(sessionsRootDir), platform: 'web' };
+}
+

@@ -28,6 +28,8 @@ export interface ExportPreset {
   precision?: number;
   /** Optional SVG asset embedding mode (default true) */
   embedAssets?: boolean;
+  /** Toggle base64 data URI embedding for raster nodes (false keeps assets/ links to save RAM on Android/large photos) */
+  embedRasterAsBase64?: boolean;
   /** Optional SVG whitespace minification */
   minify?: boolean;
   /** Optional PDF 0.25pt corner crop marks */

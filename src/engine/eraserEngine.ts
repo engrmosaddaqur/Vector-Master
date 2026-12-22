@@ -5,9 +5,9 @@ import {
   objectToWorldPolygon,
   pointInPolygon,
 } from './booleanOps';
-import { createDefaultFill, createDefaultStroke, createVectorObject } from './documentFactory';
+import { createDefaultFill, createVectorObject } from './documentFactory';
 import { nextId, normalizePathToOrigin, samplePathToPolyline, shapeToPathData } from './pathEngine';
-import { AnchorPoint, PathData, Point2D, VectorDocument, VectorObject } from './types';
+import { AnchorPoint, Point2D, VectorDocument, VectorObject } from './types';
 
 function distPointToSegment(p: Point2D, a: Point2D, b: Point2D): number {
   const dx = b.x - a.x;

@@ -42,6 +42,8 @@ import {
 } from '../engine/types';
 import { VectorGridPattern } from '../engine/vectorGridEngine';
 import { ALL_TOOLS, TOOL_GROUPS, ToolDef } from '../tools/toolDefinitions';
+import { TouchStylusGestureEngine } from '../engine/gestureEngine';
+import { MobileModifierHud } from './MobileModifierHud';
 import { DrawModeIcon, TOOL_ICONS } from './toolIcons';
 
 interface MobileWorkspaceProps {
@@ -183,6 +185,50 @@ export const MobileWorkspace: React.FC<MobileWorkspaceProps> = ({
   const [openFlyout, setOpenFlyout] = useState<{ groupId: string; top: number } | null>(null);
   const [groupPrimaryTool, setGroupPrimaryTool] = useState<Record<string, ToolId>>({});
   const [localTarget, setLocalTarget] = useState<'fill' | 'stroke'>('fill');
+  const gestureEngineRef = useRef<TouchStylusGestureEngine | null>(null);
+  if (!gestureEngineRef.current) {
+    gestureEngineRef.current = new TouchStylusGestureEngine();
+  }
+  const dispatchTouchGesture = (
+    phase: 'down' | 'move' | 'up' | 'cancel',
+    e: React.PointerEvent<HTMLElement>
+  ) => {
+    if (e.pointerType !== 'touch' && e.pointerType !== 'pen') return;
+    const engine = gestureEngineRef.current;
+    if (!engine) return;
+    if (phase === 'cancel') {
+      engine.reset();
+      return;
+    }
+    const input = {
+      pointerId: e.pointerId,
+      pointerType: e.pointerType,
+      x: e.clientX,
+      y: e.clientY,
+      timestampMs: e.timeStamp || Date.now(),
+      button: e.button,
+      buttons: e.buttons,
+      pressure: e.pressure,
+      region: 'canvas' as const,
+    };
+    const transform = { zoom: view.zoom, panX: view.panX, panY: view.panY, rotationDeg: 0 };
+    const act =
+      phase === 'down'
+        ? engine.onPointerDown(input, transform)
+        : phase === 'move'
+          ? engine.onPointerMove(input, transform)
+          : engine.onPointerUp(input);
+    if (act.type === 'undo') onUndo();
+    else if (act.type === 'redo') onRedo();
+    else if (act.type === 'pinch-zoom-pan' && setView) {
+      setView((v) => ({
+        ...v,
+        zoom: act.zoom,
+        panX: act.panX,
+        panY: act.panY,
+      }));
+    }
+  };
   const railRef = useRef<HTMLElement>(null);
   const longPressFlyoutRef = useRef<number | null>(null);
 
@@ -990,8 +1036,31 @@ export const MobileWorkspace: React.FC<MobileWorkspaceProps> = ({
         </aside>
 
         {/* Main Touch Canvas Area */}
-        <main className="relative flex-1 min-w-0 h-full overflow-hidden">
+        <main
+          className="relative flex-1 min-w-0 h-full overflow-hidden"
+          onPointerDownCapture={(e) => dispatchTouchGesture('down', e)}
+          onPointerMoveCapture={(e) => dispatchTouchGesture('move', e)}
+          onPointerUpCapture={(e) => dispatchTouchGesture('up', e)}
+          onPointerCancelCapture={(e) => dispatchTouchGesture('cancel', e)}
+        >
           {children}
+
+          <MobileModifierHud
+            shiftActive={Boolean(virtualShift)}
+            altActive={Boolean(virtualAlt)}
+            snapActive={Boolean(view.snapToGrid || view.showSmartGuides)}
+            onToggleShift={() => onToggleVirtualShift?.()}
+            onToggleAlt={() => onToggleVirtualAlt?.()}
+            onToggleSnap={() =>
+              setView?.((v) => ({
+                ...v,
+                snapToGrid: !(v.snapToGrid || v.showSmartGuides),
+                showSmartGuides: !(v.snapToGrid || v.showSmartGuides),
+              }))
+            }
+            onUndo={onUndo}
+            visible={sheet === null}
+          />
 
           {/* Floating Quick Zoom + CAD Toggles */}
           <div className="absolute top-2.5 right-2.5 z-20 flex flex-wrap items-center justify-end gap-1 max-w-[calc(100%-16px)]">

@@ -378,6 +378,77 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
     });
   };
 
+  const handleToolGridKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      const grid = toolGridRef.current;
+      if (!grid) return;
+      const buttons = Array.from(grid.querySelectorAll<HTMLButtonElement>('button[data-tool-group]'));
+      if (buttons.length === 0) return;
+      const currentEl = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('button[data-tool-group]');
+      const currentIdx = currentEl ? buttons.indexOf(currentEl) : -1;
+      if (currentIdx === -1) return;
+
+      const openFocusedFlyout = () => {
+        const groupId = buttons[currentIdx].getAttribute('data-tool-group');
+        const group = visibleGroups.find((g) => g.id === groupId);
+        if (group && group.tools.length > 1) {
+          e.preventDefault();
+          openGroupFlyout(group, buttons[currentIdx], false);
+          return true;
+        }
+        return false;
+      };
+
+      if (e.altKey && (e.key === 'ArrowDown' || e.key === 'ArrowRight')) {
+        openFocusedFlyout();
+        return;
+      }
+
+      let nextIdx = -1;
+      switch (e.key) {
+        case 'ArrowDown':
+          nextIdx = Math.min(buttons.length - 1, currentIdx + (colCount > 1 ? colCount : 1));
+          break;
+        case 'ArrowUp':
+          nextIdx = Math.max(0, currentIdx - (colCount > 1 ? colCount : 1));
+          break;
+        case 'ArrowRight':
+          if (colCount === 1) {
+            openFocusedFlyout();
+            return;
+          }
+          nextIdx = Math.min(buttons.length - 1, currentIdx + 1);
+          break;
+        case 'ArrowLeft':
+          if (colCount === 1) return;
+          nextIdx = Math.max(0, currentIdx - 1);
+          break;
+        case 'Home':
+          nextIdx = 0;
+          break;
+        case 'End':
+          nextIdx = buttons.length - 1;
+          break;
+        case 'Escape':
+          if (openFlyout) {
+            e.preventDefault();
+            setOpenFlyout(null);
+            buttons[currentIdx].focus();
+          }
+          return;
+        default:
+          return;
+      }
+
+      if (nextIdx >= 0 && nextIdx !== currentIdx) {
+        e.preventDefault();
+        buttons[nextIdx].focus();
+        buttons[nextIdx].scrollIntoView({ block: 'nearest' });
+      }
+    },
+    [colCount, openFlyout, visibleGroups]
+  );
+
   const cycleDrawMode = () => {
     const order: DrawMode[] = ['normal', 'behind', 'inside'];
     const next = order[(order.indexOf(drawMode) + 1) % order.length];
@@ -857,12 +928,16 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
 
               <div
                 ref={toolGridRef}
+                role="toolbar"
+                aria-label="Vector Tools"
+                aria-orientation="vertical"
+                onKeyDown={handleToolGridKeyDown}
                 onScroll={() => {
                   clearHoverTooltip();
                   updateScrollState();
                 }}
-                className={`flex-1 w-full min-h-0 overflow-y-auto overflow-x-hidden px-1 flex flex-col ${
-                  fitDensity === 'normal' ? 'py-1 gap-1' : 'py-0.5 gap-[2px]'
+                className={`flex-1 w-full min-h-0 overflow-y-auto overflow-x-hidden px-1 flex flex-col [scrollbar-width:thin] [scrollbar-color:var(--vm-border-subtle)_transparent] ${
+                  fitDensity === 'normal' ? 'py-1.5 gap-1.5' : 'py-1 gap-[3px]'
                 }`}
               >
                 {visibleByCategory.map((section, secIdx) => (
@@ -872,20 +947,20 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
                     className={`w-full ${
                       secIdx > 0
                         ? fitDensity === 'normal'
-                          ? 'pt-1 border-t border-[var(--vm-border-subtle)]/80'
-                          : 'pt-[2px] border-t border-[var(--vm-border-subtle)]/65'
+                          ? 'pt-1.5 border-t border-[var(--vm-border-subtle)]/80'
+                          : 'pt-[3px] border-t border-[var(--vm-border-subtle)]/65'
                         : ''
                     }`}
                   >
                     <div
                       className={`w-full ${
                         colCount === 3
-                          ? 'grid grid-cols-3 gap-[1px]'
+                          ? 'grid grid-cols-3 gap-[2px]'
                           : twoCol
                             ? fitDensity === 'compact'
-                              ? 'grid grid-cols-2 gap-[1px]'
-                              : 'grid grid-cols-2 gap-[2px]'
-                            : 'flex flex-col items-center gap-[2px]'
+                              ? 'grid grid-cols-2 gap-[2px]'
+                              : 'grid grid-cols-2 gap-[3px]'
+                            : 'flex flex-col items-center gap-[3px]'
                       }`}
                     >
                       {section.groups.map((group) => {
@@ -899,7 +974,9 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
                       <button
                         type="button"
                         data-tool-group={group.id}
+                        data-active={isGroupActive ? 'true' : undefined}
                         aria-label={`${primary.name}${primary.shortcut ? ` (${primary.shortcut})` : ''}`}
+                        aria-pressed={isGroupActive}
                         aria-haspopup={hasFlyout ? 'menu' : undefined}
                         aria-expanded={hasFlyout ? isFlyoutOpen : undefined}
                         onMouseEnter={(e) =>
@@ -978,6 +1055,9 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
                         onDoubleClick={(e) => {
                           e.stopPropagation();
                           clearHoldTimer();
+                          holdOpenedGroupRef.current = null;
+                          holdActiveRef.current = false;
+                          setHoldingGroupId(null);
                           clearHoverTooltip();
                           setOpenFlyout(null);
                           onDoubleClickTool?.(primary.id);
@@ -995,44 +1075,62 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
                           }
                         }}
                         data-canonical-group={resolveToolGroupId(primary.id)}
-                        className={`group/tool relative rounded-xs flex items-center justify-center vm-tool-btn ${
+                        className={`group/tool relative rounded-[4px] flex items-center justify-center vm-tool-btn focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--vm-accent)] focus-visible:ring-inset ${
                           colCount === 3
-                            ? 'w-[27px] h-[19px]'
+                            ? 'w-[27px] h-[20px]'
                             : twoCol
                               ? fitDensity === 'compact'
-                                ? 'w-[28px] h-[19px]'
-                                : 'w-[28px] h-[23px]'
-                              : 'w-8 h-[22px]'
+                                ? 'w-[28px] h-[20px]'
+                                : 'w-[29px] h-[25px]'
+                              : 'w-[32px] h-[24px]'
                         } ${
                           holdingGroupId === group.id ? 'scale-95 ring-1 ring-sky-400/70' : ''
                         } ${
                           isGroupActive || isFlyoutOpen
-                            ? 'bg-[var(--vm-bg-app)] text-[var(--vm-accent)] border border-[var(--vm-border-subtle)] shadow-inner'
-                            : 'text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)] border border-transparent'
+                            ? 'bg-[var(--vm-accent)]/15 text-[var(--vm-accent)] border border-[var(--vm-accent)]/45 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
+                            : 'text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)] hover:border-[var(--vm-border-subtle)]/70 border border-transparent'
                         }`}
                       >
                         <span
                           aria-hidden="true"
                           className={`absolute left-[1.5px] top-1 bottom-1 w-[2px] rounded-full bg-[var(--vm-accent)] transition-all duration-150 ${
-                            isGroupActive ? 'opacity-100 scale-y-100' : 'opacity-0 scale-y-0 group-hover/tool:opacity-45 group-hover/tool:scale-y-75'
+                            isGroupActive ? 'opacity-100 scale-y-100' : 'opacity-0 scale-y-0 group-hover/tool:opacity-50 group-hover/tool:scale-y-75'
                           }`}
                         />
                         <span
                           className={`${
-                            fitDensity === 'normal' ? 'scale-[0.9]' : 'scale-[0.8]'
-                          } flex items-center justify-center`}
+                            fitDensity === 'normal'
+                              ? 'scale-[0.92] group-hover/tool:scale-[0.98]'
+                              : 'scale-[0.82] group-hover/tool:scale-[0.88]'
+                          } flex items-center justify-center transition-transform duration-150`}
                         >
                           {TOOL_ICONS[primary.id]}
                         </span>
                         {hasFlyout && (
                           <span
                             role="button"
-                            tabIndex={-1}
-                            aria-label={`${group.label} Variants`}
+                            tabIndex={0}
+                            aria-label={`${group.label} Variants (${group.tools.length})`}
+                            title={`${group.label} Variants (${group.tools.length})`}
                             onPointerDown={(e) => {
                               if (e.pointerType === 'mouse' && e.button !== 0) return;
                               e.stopPropagation();
                               clearHoldTimer();
+                            }}
+                            onDoubleClick={(e) => {
+                              e.stopPropagation();
+                              clearHoldTimer();
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                const parentBtn = e.currentTarget.parentElement;
+                                if (parentBtn) {
+                                  if (isFlyoutOpen) setOpenFlyout(null);
+                                  else openGroupFlyout(group, parentBtn, false);
+                                }
+                              }
                             }}
                             onClick={(e) => {
                               e.stopPropagation();
@@ -1044,9 +1142,9 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
                                 else openGroupFlyout(group, parentBtn, false);
                               }
                             }}
-                            className="absolute bottom-0 right-0 w-3 h-3 flex items-end justify-end p-[1.5px] cursor-pointer"
+                            className="absolute bottom-0 right-0 w-3 h-3 rounded-tl-[2px] flex items-end justify-end p-[1.5px] cursor-pointer hover:bg-[var(--vm-accent)]/20 hover:text-[var(--vm-accent)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--vm-accent)] transition-colors"
                           >
-                            <span className="w-0 h-0 border-l-[5px] border-l-transparent border-b-[5px] border-b-current opacity-80 group-hover/tool:opacity-100 transition-opacity duration-150" />
+                            <span className="w-0 h-0 border-l-[5px] border-l-transparent border-b-[5px] border-b-current opacity-75 group-hover/tool:opacity-100 transition-opacity duration-150" />
                           </span>
                         )}
                       </button>
@@ -1356,6 +1454,27 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
             role="menu"
             aria-label={`${activeFlyoutGroup.label} Tools`}
             onContextMenu={(e) => e.preventDefault()}
+            onKeyDown={(e) => {
+              const items = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]'));
+              if (items.length === 0) return;
+              const idx = items.indexOf(document.activeElement as HTMLButtonElement);
+              if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                items[(idx + 1) % items.length].focus();
+              } else if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                items[(idx - 1 + items.length) % items.length].focus();
+              } else if (e.key === 'Home') {
+                e.preventDefault();
+                items[0].focus();
+              } else if (e.key === 'End') {
+                e.preventDefault();
+                items[items.length - 1].focus();
+              } else if (e.key === 'Escape') {
+                e.preventDefault();
+                setOpenFlyout(null);
+              }
+            }}
             className="fixed z-[90] w-68 p-1.5 rounded-lg bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] shadow-2xl vm-menu-pop select-none"
             style={{ top: openFlyout.top, left: openFlyout.left }}
           >

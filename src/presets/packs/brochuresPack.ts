@@ -1,10 +1,8 @@
-import { createDefaultFill, createDefaultStroke } from '../../engine/documentFactory';
+import { createDefaultStroke } from '../../engine/documentFactory';
 import { VectorObject } from '../../engine/types';
 import {
-  buildDocFromObjects,
   buildMultiArtboardDoc,
   DesignTemplate,
-  NO_STROKE,
   vBadge,
   vCircle,
   vQrMotif,

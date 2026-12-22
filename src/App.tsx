@@ -18,6 +18,10 @@ import { QrGeneratorModal } from './components/QrGeneratorModal';
 import { RecolorArtworkModal } from './components/RecolorArtworkModal';
 import { StartWorkspace } from './components/StartWorkspace';
 import { StudioModalType, StudioModals } from './components/StudioModals';
+import { CrashRecoveryDialog } from './components/CrashRecoveryDialog';
+import { PreferencesDialog } from './components/PreferencesDialog';
+import { SaveDialogExtraOptions, SaveFileDialog } from './components/SaveFileDialog';
+import { UnifiedExportDialog } from './components/UnifiedExportDialog';
 import { TemplateStudioModal, TemplateStudioTab } from './components/TemplateStudioModal';
 import { ContextRibbon } from './components/ContextRibbon';
 import { TitleMenuBar } from './components/TitleMenuBar';
@@ -76,7 +80,16 @@ import {
   loadAutosaveRecoveryAsync,
   loadProjectFromStore,
 } from './storage/projectStorage';
-import { exportDocument } from './export/exportEngine';
+import {
+  ProjectSaveFormat,
+  ProjectSaveMode,
+  getProjectFormatMeta,
+  sanitizeSaveFilename,
+  saveLocalFileWithDialog,
+  saveWithUniversalNativeDialog,
+  triggerBrowserDownload,
+} from './storage/localFileSaver';
+import { buildUniversalExportBlob, exportDocument } from './export/exportEngine';
 import {
   extractEmbeddedVmpFromAiBuffer,
   importDxfToObjects,
@@ -87,14 +100,52 @@ import {
   validateVmpProject,
 } from './import/fileImporter';
 import { parseVmPackage, serializeToVmString } from './engine/vmPackage';
+import { packVectorDocToVmPackZip, unpackVmPackZipToVectorDoc } from './engine/vmpackZipBridge';
+import { loadStudioPreferences, StudioPreferences } from './engine/preferencesSchema';
+import {
+  DEFAULT_KEYMAP_CONFIG,
+  applyKeymapOverrides,
+  loadUserKeymapOverrides,
+  routeKeyShortcut,
+} from './engine/keymapEngine';
+import { createPlatformRecoveryStorageAdapter, type ElectronRecoveryBridge } from './recovery/storageAdapters';
+import { CrashRecoverySessionManager } from './recovery/recoverySessionManager';
+import { replayRecoverySession } from './recovery/journalReplay';
+import type { RecoverySessionMeta, RecoveryStorageAdapter } from './recovery/recovery.types';
 import { AiAssistantPanel } from './panels/AiAssistantPanel';
+import {
+  AttributesPanel,
+  BrushesPanel,
+  CharacterStylesPanel,
+  ColorGuidePanel,
+  CommentsPanel,
+  CssPropertiesPanel,
+  EnhancedDocumentInfoPanel,
+  FlattenerPreviewPanel,
+  GlyphsPanel,
+  ImageTracePanel,
+  InfoPanel,
+  LibrariesPanel,
+  MagicWandPanel,
+  NavigatorPanel,
+  OpenTypePanel,
+  ParagraphStylesPanel,
+  PatternOptionsPanel,
+  SeparationsPreviewPanel,
+  SvgInteractivityPanel,
+  SymbolsPanel,
+  TabsPanel,
+  ThreeDMaterialsPanel,
+  TransparencyPanel,
+  VariablesPanel,
+  VersionHistoryPanel,
+} from './panels/IllustratorPanels';
 import {
   ActionsPanel,
   AppearancePanel,
   ArtboardsPanel,
   AssetLibraryPanel,
   CharacterParagraphPanel,
-  DocumentInfoPanel,
   ExportPanel,
   GraphicStylesPanel,
   HistoryPanel,
@@ -142,13 +193,30 @@ declare global {
       saveVmpFile?: (
         defaultName: string,
         content: string,
-        options?: { silentIfKnown?: boolean; forceDialog?: boolean }
+        options?: {
+          silentIfKnown?: boolean;
+          forceDialog?: boolean;
+          title?: string;
+          filters?: Array<{ name: string; extensions: string[] }>;
+          preserveLastPath?: boolean;
+        }
       ) => Promise<ElectronFileSaveResult | boolean>;
       saveExportFile?: (
         defaultName: string,
         base64Data: string,
         mimeType?: string
       ) => Promise<ElectronFileSaveResult | boolean>;
+      pickSavePath?: (options: {
+        defaultName: string;
+        title?: string;
+        filters?: Array<{ name: string; extensions: string[] }>;
+        preserveLastPath?: boolean;
+      }) => Promise<{ canceled: boolean; filePath?: string; fileName?: string; error?: string }>;
+      writeSavedFile?: (
+        filePath: string,
+        base64Data: string,
+        preserveLastPath?: boolean
+      ) => Promise<{ ok: boolean; filePath?: string; fileName?: string; error?: string }>;
       openFileDialog?: () => Promise<ElectronOpenFileResult>;
       getPrinters?: () => Promise<Array<{ name: string; displayName?: string; isDefault?: boolean; status?: number }>>;
       printHtml?: (payload: {
@@ -160,10 +228,14 @@ declare global {
         widthMicrons?: number;
         heightMicrons?: number;
       }) => Promise<{ ok: boolean; error?: string }>;
-      onOpenFile?: (cb: (content: string, fileName: string, filePath?: string) => void) => (() => void) | void;
+      onOpenFile?: (
+        cb: (content: string, fileName: string, filePath?: string, isVmpack?: boolean) => void
+      ) => (() => void) | void;
+      recovery?: ElectronRecoveryBridge;
     };
     VectorMasterAndroid?: {
       saveFile?: (fileName: string, base64Data: string, mimeType: string, shareAfterSave: boolean) => string;
+      closeApp?: () => void;
     };
   }
 }
@@ -221,6 +293,32 @@ export default function App() {
   });
   const [recoverableDoc, setRecoverableDoc] = useState<VectorDocument | null>(null);
   const recoveryCheckedRef = useRef(false);
+  const [unifiedExportOpen, setUnifiedExportOpen] = useState<boolean>(false);
+  const [studioPrefsOpen, setStudioPrefsOpen] = useState<boolean>(false);
+  const [studioPrefs, setStudioPrefs] = useState<StudioPreferences>(() => loadStudioPreferences());
+  const [crashSessions, setCrashSessions] = useState<RecoverySessionMeta[]>([]);
+  const [crashDialogOpen, setCrashDialogOpen] = useState<boolean>(false);
+  const [exitDialogOpen, setExitDialogOpen] = useState<boolean>(false);
+  const [saveDialogState, setSaveDialogState] = useState<{
+    open: boolean;
+    mode: ProjectSaveMode;
+    initialName: string;
+    initialFormat: ProjectSaveFormat;
+    reason?: 'unsupported' | 'iframe-blocked' | 'error';
+  }>({
+    open: false,
+    mode: 'save-as',
+    initialName: 'Untitled',
+    initialFormat: 'vmp',
+  });
+  const [crashBusyId, setCrashBusyId] = useState<string | null>(null);
+  const [crashError, setCrashError] = useState<string | null>(null);
+  const recoveryManagerRef = useRef<CrashRecoverySessionManager | null>(null);
+  const recoveryStorageRef = useRef<RecoveryStorageAdapter | null>(null);
+  const recoveryRootRef = useRef<string>('recovery/sessions');
+  const latestDocRef = useRef<VectorDocument>(editor.doc);
+  latestDocRef.current = editor.doc;
+  const lastJournaledDocRef = useRef<VectorDocument>(editor.doc);
   const [toolsCollapsed, setToolsCollapsed] = useState<boolean>(false);
   const [toolsLayout, setToolsLayout] = useState<ToolsLayoutMode>(() => {
     try {
@@ -380,7 +478,76 @@ export default function App() {
         setRecoverableDoc(saved);
       }
     });
-  }, [editor.doc.id]);
+
+    // Initialize platform CrashRecoverySessionManager (Electron FS / Android filesDir / Web localStorage)
+    const { adapter, platform } = createPlatformRecoveryStorageAdapter(recoveryRootRef.current);
+    recoveryStorageRef.current = adapter;
+    const manager = new CrashRecoverySessionManager(
+      adapter,
+      {
+        sessionsRootDir: recoveryRootRef.current,
+        debounceMs: studioPrefs.fileRecovery.autoSaveDebounceMs || 2000,
+        snapshotIntervalMs: Math.max(15_000, (studioPrefs.fileRecovery.autoSaveIntervalSec || 60) * 1000),
+        maxJournalLinesBeforeSnapshot: 200,
+        keepBackupOnCleanClose: studioPrefs.fileRecovery.keepBackupCopies,
+      },
+      platform,
+      async () => ({
+        snapshotJson: JSON.stringify(latestDocRef.current),
+        docId: latestDocRef.current.id,
+        title: latestDocRef.current.name || 'Untitled',
+      })
+    );
+    recoveryManagerRef.current = manager;
+
+    void (async () => {
+      try {
+        const unclosed = await manager.detectUnclosedSessions();
+        if (unclosed.length > 0) {
+          setCrashSessions(unclosed);
+          setCrashDialogOpen(true);
+        }
+        await manager.dispatch({
+          type: 'SESSION_OPEN',
+          docId: latestDocRef.current.id,
+          title: latestDocRef.current.name || 'Untitled',
+          appVersion: '1.0.0',
+          schemaVersion: '1.0.0',
+        });
+      } catch {
+        // Non-fatal in restricted storage environments
+      }
+    })();
+
+    const onBeforeUnload = () => {
+      void manager.dispatch({ type: 'CLEAN_CLOSE' });
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      manager.dispose();
+      recoveryManagerRef.current = null;
+    };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Append lightweight journal entries as document edits occur
+  useEffect(() => {
+    const manager = recoveryManagerRef.current;
+    if (!manager || !manager.ctx.sessionId) return;
+    if (lastJournaledDocRef.current === editor.doc) return;
+    lastJournaledDocRef.current = editor.doc;
+    void manager.dispatch({
+      type: 'COMMAND_COMMITTED',
+      commandId: `cmd_${Date.now()}`,
+      commandType: 'DOC_SNAPSHOT_UPDATE',
+      summary: {
+        name: editor.doc.name,
+        objectCount: Object.keys(editor.doc.objects).length,
+      },
+      timestamp: Date.now(),
+    });
+  }, [editor.doc]);
 
   useEffect(() => {
     const onResize = () => setIsMobile(window.innerWidth < 768);
@@ -595,14 +762,33 @@ export default function App() {
   const openDocumentInTabRef = useRef(openDocumentInTab);
   openDocumentInTabRef.current = openDocumentInTab;
 
-  // Listen for Windows Explorer .vmp file open via Electron IPC if present
+  // Listen for Windows Explorer .vmp / .vmpack file open via Electron IPC if present
   useEffect(() => {
-    const unsubscribe = window.electronAPI?.onOpenFile?.((content, fileName) => {
+    const unsubscribe = window.electronAPI?.onOpenFile?.((content, fileName, _filePath, isVmpack) => {
       try {
+        if (isVmpack || fileName.toLowerCase().endsWith('.vmpack')) {
+          const buf = base64ToArrayBuffer(content);
+          const bytes = new Uint8Array(buf);
+          const isZip = bytes.length >= 2 && bytes[0] === 0x50 && bytes[1] === 0x4b;
+          if (isZip) {
+            const unpacked = unpackVmPackZipToVectorDoc(bytes);
+            openDocumentInTabRef.current(unpacked.doc, `Open ${fileName}`);
+            setStatusMessage(
+              unpacked.warnings.length > 0
+                ? `Opened ${fileName} (${unpacked.warnings.length} warning(s))`
+                : `Opened ${fileName} (.vmpack archive)`
+            );
+            return;
+          }
+          const text = new TextDecoder().decode(bytes);
+          const res = parseVmPackage(text);
+          openDocumentInTabRef.current(res.doc, `Open ${fileName}`);
+          return;
+        }
         const parsed = validateVmpProject(content);
         openDocumentInTabRef.current(parsed, `Open ${fileName}`);
       } catch (err) {
-        setStatusMessage(err instanceof Error ? err.message : 'Failed to open .vmp file.');
+        setStatusMessage(err instanceof Error ? err.message : 'Failed to open project file.');
       }
     });
     return () => {
@@ -793,6 +979,178 @@ export default function App() {
   const handleToggleLiveSync = useCallback(() => editor.setLiveSyncEnabled((v) => !v), [editor]);
   const handleOpenRecolorModal = useCallback(() => setRecolorModalOpen(true), []);
 
+  const buildProjectPayload = useCallback(
+    async (
+      doc: VectorDocument,
+      format: ProjectSaveFormat,
+      baseName: string,
+      extra?: SaveDialogExtraOptions
+    ) => {
+      const meta = getProjectFormatMeta(format);
+      const filename = sanitizeSaveFilename(baseName, format);
+      if (format === 'vmpack') {
+        const packed = packVectorDocToVmPackZip(doc);
+        return {
+          filename,
+          content: packed.zipBytes as string | Uint8Array | Blob,
+          mimeType: meta.mimeType,
+          description: meta.description,
+          assetCount: packed.manifest.assets.length,
+        };
+      }
+      if (format === 'vm') {
+        return {
+          filename,
+          content: serializeToVmString(doc, 'vm') as string | Uint8Array | Blob,
+          mimeType: meta.mimeType,
+          description: meta.description,
+          assetCount: 0,
+        };
+      }
+      if (format === 'vmp' || format === 'json') {
+        return {
+          filename,
+          content: JSON.stringify(doc, null, 2) as string | Uint8Array | Blob,
+          mimeType: meta.mimeType,
+          description: meta.description,
+          assetCount: 0,
+        };
+      }
+      const { blob, mimeType } = await buildUniversalExportBlob(doc, format, {
+        scale: extra?.scale ?? 2,
+        quality: extra?.quality ?? 0.92,
+        transparentBg: extra?.transparentBg ?? (format === 'png' || format === 'webp'),
+        allArtboards: extra?.allArtboards ?? false,
+        includePrintMarks: extra?.includePrintMarks ?? false,
+        selectedIds: editor.selectedIds,
+      });
+      return {
+        filename,
+        content: blob as string | Uint8Array | Blob,
+        mimeType,
+        description: meta.description,
+        assetCount: 0,
+      };
+    },
+    [editor.selectedIds]
+  );
+
+  const performLocalSave = useCallback(
+    async (mode: ProjectSaveMode) => {
+      const doc = latestDocRef.current;
+      const defaultFormat: ProjectSaveFormat =
+        mode === 'export-vmpack' ? 'vmpack' : mode === 'save-vm' ? 'vm' : 'vmp';
+      const defaultBaseName = mode === 'save-copy' ? `${doc.name}-copy` : doc.name;
+      const titleMap: Record<ProjectSaveMode, string> = {
+        save: 'Save',
+        'save-as': 'Save As',
+        'save-copy': 'Save a Copy',
+        'save-vm': 'Save .vm Package',
+        'export-vmpack': 'Export .vmpack Archive',
+      };
+
+      // Open the native OS dialog FIRST with all 12 universal formats in "Save as type"
+      const res = await saveWithUniversalNativeDialog({
+        docId: doc.id,
+        baseName: defaultBaseName,
+        defaultFormat,
+        title: titleMap[mode],
+        forceDialog: mode !== 'save',
+        preserveLastPath: mode === 'save' || mode === 'save-as',
+        allowDirectDownloadFallback: false,
+        encodeForFormat: async (chosenFormat) => {
+          const payload = await buildProjectPayload(doc, chosenFormat, defaultBaseName);
+          return { content: payload.content, mimeType: payload.mimeType };
+        },
+      });
+
+      if (mode === 'save' || mode === 'save-as') {
+        void editor.saveCurrentProject();
+      }
+
+      if (res.canceled) {
+        editor.setStatusMessage('Save cancelled');
+        return;
+      }
+      if (res.ok) {
+        editor.setStatusMessage(`Saved ${res.location || sanitizeSaveFilename(defaultBaseName, res.format || defaultFormat)}`);
+        return;
+      }
+      if (res.needsFallbackDialog) {
+        setSaveDialogState({
+          open: true,
+          mode,
+          initialName: defaultBaseName,
+          initialFormat: defaultFormat,
+          reason: res.fallbackReason,
+        });
+        return;
+      }
+      if (res.error) {
+        editor.setStatusMessage(res.error);
+      }
+    },
+    [buildProjectPayload, editor]
+  );
+
+  const handleConfirmSaveDialog = useCallback(
+    async (
+      filename: string,
+      format: ProjectSaveFormat,
+      useNativePickerIfAvailable: boolean,
+      extraOptions: SaveDialogExtraOptions
+    ) => {
+      const doc = latestDocRef.current;
+      const mode = saveDialogState.mode;
+      setSaveDialogState((prev) => ({ ...prev, open: false }));
+
+      if (useNativePickerIfAvailable) {
+        const res = await saveWithUniversalNativeDialog({
+          docId: doc.id,
+          baseName: filename,
+          defaultFormat: format,
+          title: 'Save As',
+          forceDialog: true,
+          preserveLastPath: mode === 'save' || mode === 'save-as',
+          allowDirectDownloadFallback: true,
+          encodeForFormat: async (chosenFormat) => {
+            const payload = await buildProjectPayload(doc, chosenFormat, filename, extraOptions);
+            return { content: payload.content, mimeType: payload.mimeType };
+          },
+        });
+        if (mode === 'save' || mode === 'save-as') {
+          void editor.saveCurrentProject();
+        }
+        if (res.canceled) {
+          editor.setStatusMessage('Save cancelled');
+        } else if (res.ok) {
+          editor.setStatusMessage(
+            res.method === 'download'
+              ? `Downloaded ${res.location || filename} to your Downloads folder`
+              : `Saved ${res.location || filename}`
+          );
+        } else if (res.error) {
+          editor.setStatusMessage(res.error);
+        }
+        return;
+      }
+
+      try {
+        const payload = await buildProjectPayload(doc, format, filename, extraOptions);
+        const dl = await triggerBrowserDownload(payload.content, payload.filename, payload.mimeType);
+        if (mode === 'save' || mode === 'save-as') {
+          void editor.saveCurrentProject();
+        }
+        if (dl.ok) {
+          editor.setStatusMessage(`Saved ${payload.filename} (${format.toUpperCase()})`);
+        }
+      } catch (err) {
+        editor.setStatusMessage(err instanceof Error ? err.message : 'Failed to save file.');
+      }
+    },
+    [buildProjectPayload, editor, saveDialogState.mode]
+  );
+
   // Global Keyboard Shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -806,6 +1164,30 @@ export default function App() {
 
       const mod = e.ctrlKey || e.metaKey;
       const key = e.key.toLowerCase();
+
+      // Route configurable shortcuts through keymapEngine first (Electron/WebView safe)
+      const kmConfig = applyKeymapOverrides(DEFAULT_KEYMAP_CONFIG, loadUserKeymapOverrides());
+      const kmMatch = routeKeyShortcut(
+        {
+          key: e.key,
+          code: e.code,
+          ctrlKey: e.ctrlKey,
+          metaKey: e.metaKey,
+          shiftKey: e.shiftKey,
+          altKey: e.altKey,
+        },
+        {
+          activeMode: 'vector',
+          isTextInputFocused: false,
+          isModalOpen: Boolean(studioModal || unifiedExportOpen || studioPrefsOpen || crashDialogOpen),
+        },
+        kmConfig
+      );
+      if (kmMatch && kmMatch.actionId === 'edit.preferences') {
+        if (kmMatch.preventDefault) e.preventDefault();
+        setStudioPrefsOpen(true);
+        return;
+      }
 
       if (mod && key === 'z' && !e.shiftKey) {
         e.preventDefault();
@@ -835,17 +1217,9 @@ export default function App() {
       if (mod && key === 's') {
         e.preventDefault();
         if (e.shiftKey) {
-          exportDocument(editor.doc, editor.selectedIds, {
-            format: 'vmp',
-            scope: 'artboard',
-            scale: 1,
-            transparentBg: false,
-            backgroundColor: '#FFFFFF',
-            quality: 1,
-            filename: editor.doc.name,
-          });
+          void performLocalSave('save-as');
         } else {
-          editor.saveCurrentProject();
+          void performLocalSave('save');
         }
         return;
       }
@@ -861,7 +1235,7 @@ export default function App() {
       }
       if (mod && key === 'e') {
         e.preventDefault();
-        editor.focusPanel('export');
+        setUnifiedExportOpen(true);
         return;
       }
       if (mod && key === 'c') {
@@ -1049,6 +1423,60 @@ export default function App() {
 
       // Customizable Color & Tool shortcuts (single-letter, Shift+Key, or Alt+Key)
       if (!mod) {
+        if (e.key === 'Enter' && !e.shiftKey && !e.altKey) {
+          const act = getToolDoubleClickAction(editor.activeTool);
+          if (act) {
+            e.preventDefault();
+            if (act.kind === 'fit-artboard') {
+              editor.zoomToFit();
+              editor.setStatusMessage('Fit Artboard to Window (Ctrl+0)');
+            } else if (act.kind === 'actual-size') {
+              editor.setView((v) => ({ ...v, zoom: 1 }));
+              editor.setStatusMessage('Actual Size 100% (Ctrl+1)');
+            } else if (act.kind === 'transform') {
+              setUniversalDialog({ kind: 'transform', initialTab: act.mode });
+            } else if (act.kind === 'create-shape') {
+              setUniversalDialog({ kind: 'create-shape', tool: act.tool });
+            } else if (act.kind === 'artboard-setup') {
+              setStudioModal('doc-setup');
+            } else if (act.kind === 'qr-modal') {
+              setQrModalState({ open: true, targetPosition: null });
+            } else if (act.kind === 'tool-info') {
+              editor.setStatusMessage(act.label);
+            }
+            return;
+          }
+        }
+        if ((e.key === '[' || e.key === ']') && !e.shiftKey && !e.altKey) {
+          const step = e.key === ']' ? 6 : -6;
+          e.preventDefault();
+          editor.setToolOptions((prev) => {
+            const tool = editor.activeTool;
+            if (tool === 'eraser' || tool === 'path-eraser') {
+              const next = Math.max(4, Math.min(200, prev.eraserSize + step));
+              editor.setStatusMessage(`Eraser Size: ${next}px`);
+              return { ...prev, eraserSize: next };
+            }
+            if (
+              tool === 'liquify' ||
+              tool === 'twirl' ||
+              tool === 'pucker' ||
+              tool === 'bloat' ||
+              tool === 'scallop' ||
+              tool === 'crystallize' ||
+              tool === 'wrinkle' ||
+              tool.startsWith('symbol-')
+            ) {
+              const next = Math.max(12, Math.min(260, prev.liquifyRadius + step * 2));
+              editor.setStatusMessage(`Brush Radius: ${next}px`);
+              return { ...prev, liquifyRadius: next };
+            }
+            const next = Math.max(2, Math.min(160, prev.brushSize + (step > 0 ? 4 : -4)));
+            editor.setStatusMessage(`Brush Size: ${next}px`);
+            return { ...prev, brushSize: next };
+          });
+          return;
+        }
         const match = resolveShortcutMatch(e.key, e.shiftKey, editor.preferences.customShortcuts, e.altKey);
         if (match) {
           if (match.actionId === 'swap-target') {
@@ -1092,7 +1520,7 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeSwatchTarget, editor, handleChangeDrawMode, resetDefaultColors, setNoneColor, swapDefaultOrSelectionColors]);
+  }, [activeSwatchTarget, editor, handleChangeDrawMode, performLocalSave, resetDefaultColors, setNoneColor, swapDefaultOrSelectionColors]);
 
   const applyPresetWorkspace = useCallback(
     (preset: 'essentials' | 'illustration' | 'typography' | 'printing') => {
@@ -1168,6 +1596,31 @@ export default function App() {
     },
     [editor]
   );
+
+  const handleExitApplication = useCallback(() => {
+    if (window.electronAPI?.close) {
+      window.electronAPI.close();
+      return;
+    }
+    if (window.VectorMasterAndroid?.closeApp) {
+      window.VectorMasterAndroid.closeApp();
+      return;
+    }
+    if (document.fullscreenElement) {
+      document.exitFullscreen?.().catch(() => {});
+    }
+    try {
+      window.close();
+    } catch {
+      // Browser prevented programmatic tab close
+    }
+    window.setTimeout(() => {
+      if (!window.closed) {
+        setExitDialogOpen(true);
+        editor.setStatusMessage('Browser prevented closing this tab automatically.');
+      }
+    }, 120);
+  }, [editor]);
 
   const handleMenuAction = useCallback(
     async (actionId: string) => {
@@ -1622,79 +2075,25 @@ export default function App() {
           void triggerNativeOpenOrInput(openVmpInputRef, true);
           break;
         case 'file:save':
-          await editor.saveCurrentProject();
-          if (window.electronAPI?.saveVmpFile) {
-            const res = await window.electronAPI.saveVmpFile(
-              `${editor.doc.name}.vmp`,
-              JSON.stringify(editor.doc, null, 2),
-              { silentIfKnown: true }
-            );
-            if (typeof res === 'object' && res !== null && res.ok && res.filePath) {
-              editor.setStatusMessage(`Saved ${res.filePath}`);
-            }
-          }
+          await performLocalSave('save');
           break;
         case 'file:save-as':
+          await performLocalSave('save-as');
+          break;
         case 'file:save-copy':
-          if (window.electronAPI?.saveVmpFile) {
-            const defaultName =
-              actionId === 'file:save-copy' ? `${editor.doc.name}-copy.vmp` : `${editor.doc.name}.vmp`;
-            const res = await window.electronAPI.saveVmpFile(
-              defaultName,
-              JSON.stringify(editor.doc, null, 2),
-              { forceDialog: true }
-            );
-            if (typeof res === 'object' && res !== null) {
-              if (res.canceled) editor.setStatusMessage('Save cancelled');
-              else if (res.ok) editor.setStatusMessage(`Saved ${res.filePath || defaultName}`);
-              else if (res.error) editor.setStatusMessage(res.error);
-            } else if (res === true) {
-              editor.setStatusMessage(`Saved ${defaultName}`);
-            }
-          } else {
-            const res = await exportDocument(editor.doc, editor.selectedIds, {
-              format: 'vmp',
-              scope: 'artboard',
-              scale: 1,
-              transparentBg: false,
-              backgroundColor: '#FFFFFF',
-              quality: 1,
-              filename: actionId === 'file:save-copy' ? `${editor.doc.name}-copy` : editor.doc.name,
-            });
-            if (res.canceled) editor.setStatusMessage('Save cancelled');
-            else editor.setStatusMessage(`Saved ${res.location || `${editor.doc.name}.vmp`}`);
-          }
+          await performLocalSave('save-copy');
           break;
         case 'file:save-vm':
-        case 'file:export-vmpack': {
-          const fmt = actionId === 'file:export-vmpack' ? 'vmpack' : 'vm';
-          const ext = `.${fmt}`;
-          const serialized = serializeToVmString(editor.doc, fmt);
-          const safeName = `${editor.doc.name.replace(/[\\/:*?"<>|]+/g, '_')}${ext}`;
-          if (window.electronAPI?.saveVmpFile) {
-            const res = await window.electronAPI.saveVmpFile(safeName, serialized, { forceDialog: true });
-            if (typeof res === 'object' && res !== null && res.canceled) {
-              editor.setStatusMessage('Save cancelled');
-            } else {
-              editor.setStatusMessage(`Saved ${safeName} package`);
-            }
-          } else {
-            const blob = new Blob([serialized], { type: 'application/json' });
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = safeName;
-            a.click();
-            URL.revokeObjectURL(url);
-            editor.setStatusMessage(`Exported ${safeName} (manifest + integrity hash)`);
-          }
+          await performLocalSave('save-vm');
           break;
-        }
+        case 'file:export-vmpack':
+          await performLocalSave('export-vmpack');
+          break;
         case 'file:import':
           void triggerNativeOpenOrInput(importFileInputRef, false);
           break;
         case 'file:export':
-          editor.focusPanel('export');
+          setUnifiedExportOpen(true);
           setIsHomeView(false);
           break;
         case 'file:doc-setup':
@@ -1727,8 +2126,7 @@ export default function App() {
           setIsHomeView(false);
           break;
         case 'file:exit':
-          if (window.electronAPI?.close) window.electronAPI.close();
-          else editor.setStatusMessage('Use browser tab or Save before closing.');
+          handleExitApplication();
           break;
         case 'window:minimize':
           window.electronAPI?.minimize?.();
@@ -1788,7 +2186,7 @@ export default function App() {
           setRecolorModalOpen(true);
           break;
         case 'edit:preferences':
-          setStudioModal('preferences');
+          setStudioPrefsOpen(true);
           break;
         case 'edit:paste-in-back':
           editor.pasteClipboard(true);
@@ -2499,7 +2897,7 @@ export default function App() {
           break;
       }
     },
-    [activeTabId, closeTab, editor]
+    [activeTabId, closeTab, editor, handleExitApplication, performLocalSave]
   );
 
   const handleOpenVmpFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -2507,8 +2905,38 @@ export default function App() {
     e.target.value = '';
     if (!file) return;
     try {
-      const text = await file.text();
       const lower = file.name.toLowerCase();
+      if (
+        lower.endsWith('.svg') ||
+        lower.endsWith('.pdf') ||
+        lower.endsWith('.ai') ||
+        lower.endsWith('.eps') ||
+        lower.endsWith('.dxf') ||
+        lower.endsWith('.png') ||
+        lower.endsWith('.jpg') ||
+        lower.endsWith('.jpeg') ||
+        lower.endsWith('.webp') ||
+        lower.endsWith('.bmp') ||
+        lower.endsWith('.gif')
+      ) {
+        await importFileObjectRef.current(file);
+        return;
+      }
+      if (lower.endsWith('.vmpack')) {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const isZip = bytes.length >= 2 && bytes[0] === 0x50 && bytes[1] === 0x4b;
+        if (isZip) {
+          const unpacked = unpackVmPackZipToVectorDoc(bytes);
+          openDocumentInTab(unpacked.doc, `Open ${file.name}`);
+          editor.setStatusMessage(
+            unpacked.warnings.length > 0
+              ? `Opened ${file.name} (${unpacked.warnings.length} warning(s): ${unpacked.warnings[0]})`
+              : `Opened ${file.name} (.vmpack v${unpacked.manifest.schemaVersion}, verified)`
+          );
+          return;
+        }
+      }
+      const text = await file.text();
       if (lower.endsWith('.vm') || lower.endsWith('.vmpack')) {
         const res = parseVmPackage(text);
         openDocumentInTab(res.doc, `Open ${file.name}`);
@@ -2549,6 +2977,17 @@ export default function App() {
       const layer = editor.doc.layers.find((l) => l.id === editor.doc.activeLayerId) ?? editor.doc.layers[0];
 
       try {
+        if (ext === 'vmpack') {
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          if (bytes.length >= 2 && bytes[0] === 0x50 && bytes[1] === 0x4b) {
+            const unpacked = unpackVmPackZipToVectorDoc(bytes);
+            openDocumentInTab(unpacked.doc, `Import ${file.name}`);
+            if (unpacked.warnings.length > 0) {
+              editor.setStatusMessage(`Imported ${file.name} (${unpacked.warnings.length} warning(s))`);
+            }
+            return;
+          }
+        }
         if (ext === 'vm' || ext === 'vmpack') {
           const res = parseVmPackage(await file.text());
           openDocumentInTab(res.doc, `Import ${file.name}`);
@@ -2851,7 +3290,69 @@ export default function App() {
           />
         );
       case 'doc-info':
-        return <DocumentInfoPanel doc={editor.doc} activeArtboard={editor.activeArtboard} />;
+        return (
+          <EnhancedDocumentInfoPanel
+            doc={editor.doc}
+            activeArtboard={editor.activeArtboard}
+            selectedObjects={editor.selectedObjects}
+          />
+        );
+      case '3d-materials':
+        return <ThreeDMaterialsPanel {...sharedProps} view={editor.view} setView={editor.setView} />;
+      case 'attributes':
+        return <AttributesPanel {...sharedProps} />;
+      case 'brushes':
+        return <BrushesPanel {...sharedProps} />;
+      case 'color-guide':
+        return <ColorGuidePanel {...sharedProps} />;
+      case 'comments':
+        return <CommentsPanel {...sharedProps} />;
+      case 'css-properties':
+        return <CssPropertiesPanel {...sharedProps} />;
+      case 'flattener-preview':
+        return <FlattenerPreviewPanel {...sharedProps} view={editor.view} setView={editor.setView} />;
+      case 'image-trace':
+        return <ImageTracePanel {...sharedProps} />;
+      case 'info':
+        return <InfoPanel {...sharedProps} />;
+      case 'libraries':
+        return <LibrariesPanel {...sharedProps} />;
+      case 'magic-wand':
+        return <MagicWandPanel {...sharedProps} view={editor.view} setView={editor.setView} />;
+      case 'navigator':
+        return <NavigatorPanel {...sharedProps} view={editor.view} setView={editor.setView} onZoomFit={editor.zoomToFit} />;
+      case 'pattern-options':
+        return <PatternOptionsPanel {...sharedProps} />;
+      case 'separations-preview':
+        return <SeparationsPreviewPanel {...sharedProps} view={editor.view} setView={editor.setView} />;
+      case 'svg-interactivity':
+        return <SvgInteractivityPanel {...sharedProps} />;
+      case 'symbols':
+        return (
+          <SymbolsPanel
+            {...sharedProps}
+            onCreateSymbol={editor.createSymbolFromSelection}
+            onInsertSymbol={editor.insertSymbolInstance}
+            onSyncSymbol={editor.syncSymbolInstances}
+            onUnlinkSymbol={editor.unlinkSymbolInstance}
+          />
+        );
+      case 'transparency':
+        return <TransparencyPanel {...sharedProps} />;
+      case 'character-styles':
+        return <CharacterStylesPanel {...sharedProps} />;
+      case 'paragraph-styles':
+        return <ParagraphStylesPanel {...sharedProps} />;
+      case 'opentype':
+        return <OpenTypePanel {...sharedProps} />;
+      case 'glyphs':
+        return <GlyphsPanel {...sharedProps} />;
+      case 'tabs':
+        return <TabsPanel {...sharedProps} />;
+      case 'variables':
+        return <VariablesPanel {...sharedProps} />;
+      case 'version-history':
+        return <VersionHistoryPanel {...sharedProps} onReplaceDoc={editor.replaceDocument} />;
       case 'ai-assistant':
         return (
           <AiAssistantPanel
@@ -2929,11 +3430,17 @@ export default function App() {
 
   return (
     <>
-      <input ref={openVmpInputRef} type="file" accept=".vmp,.vm,.vmpack,application/json" className="hidden" onChange={handleOpenVmpFile} />
+      <input
+        ref={openVmpInputRef}
+        type="file"
+        accept=".vmp,.vm,.vmpack,.pdf,.ai,.svg,.eps,.dxf,.png,.jpg,.jpeg,.webp,.json,application/json,application/zip,application/pdf,image/*"
+        className="hidden"
+        onChange={handleOpenVmpFile}
+      />
       <input
         ref={importFileInputRef}
         type="file"
-        accept=".svg,.png,.jpg,.jpeg,.webp,.bmp,.gif,.dxf,.pdf,.eps,.ai,.vmp"
+        accept=".svg,.png,.jpg,.jpeg,.webp,.bmp,.gif,.dxf,.pdf,.eps,.ai,.vmp,.vm,.vmpack,.json"
         className="hidden"
         onChange={handleImportFile}
       />
@@ -2950,9 +3457,11 @@ export default function App() {
           canRedo={editor.historyIndex < editor.history.length - 1}
           onUndo={editor.undo}
           onRedo={editor.redo}
-          onSave={editor.saveCurrentProject}
+          onSave={() => {
+            void performLocalSave('save');
+          }}
           onSaveAsFile={() => {
-            void handleMenuAction('file:save-as');
+            void performLocalSave('save-as');
           }}
           onOpenProjectFile={() => {
             void triggerNativeOpenOrInput(openVmpInputRef, true);
@@ -3280,6 +3789,9 @@ export default function App() {
                     onSelectShapeBuilder={() => editor.setActiveTool('shape-builder')}
                     onMakeClippingMask={editor.createClippingMask}
                     activeEditingMode={activeEditingMode}
+                    view={editor.view}
+                    setView={editor.setView}
+                    onZoomFit={editor.zoomToFit}
                     onApplyGradient={editor.applyGradientPreset}
                     onApplyPalette={editor.applyColorPaletteToSelection}
                     onAddLayer={editor.addLayer}
@@ -3374,6 +3886,8 @@ export default function App() {
                         setStudioModal('doc-setup');
                       } else if (act.kind === 'qr-modal') {
                         setQrModalState({ open: true, targetPosition: null });
+                      } else if (act.kind === 'tool-info') {
+                        editor.setStatusMessage(act.label);
                       }
                     }}
                     workspaceMode={editor.preferences.workspaceMode}
@@ -4078,6 +4592,210 @@ export default function App() {
           editor.setStatusMessage(`Created ${params.width}×${params.height}px ${params.tool}`);
         }}
       />
+
+      <PreferencesDialog
+        open={studioPrefsOpen}
+        value={studioPrefs}
+        onApply={(next) => {
+          setStudioPrefs(next);
+          editor.setPreferences((p) => ({
+            ...p,
+            theme: next.general.uiBrightness === 'light' ? 'light' : 'dark',
+            defaultUnits: next.units.rulerUnits === 'cm' ? 'mm' : next.units.rulerUnits,
+            autoSaveIntervalSec: next.fileRecovery.autoSaveIntervalSec,
+          }));
+          editor.setStatusMessage('Preferences saved');
+        }}
+        onClose={() => setStudioPrefsOpen(false)}
+      />
+
+      <UnifiedExportDialog
+        open={unifiedExportOpen}
+        doc={editor.doc}
+        activeArtboardId={editor.activeArtboard.id}
+        onClose={() => setUnifiedExportOpen(false)}
+        onNotify={(msg) => editor.setStatusMessage(msg)}
+        onSaveExportBytes={async (fileName, bytes, mimeType) => {
+          const extMatch = fileName.match(/\.([a-z0-9]+)$/i);
+          const ext = extMatch ? extMatch[1].toLowerCase() : 'bin';
+          const res = await saveLocalFileWithDialog({
+            suggestedName: fileName,
+            mimeType,
+            extension: ext,
+            description: `${ext.toUpperCase()} File (*.${ext})`,
+            title: 'Export File',
+            content: bytes,
+            forceDialog: true,
+            preserveLastPath: false,
+            allowDirectDownloadFallback: true,
+          });
+          if (res.canceled) {
+            editor.setStatusMessage('Export cancelled');
+          } else if (res.ok) {
+            editor.setStatusMessage(
+              res.method === 'download'
+                ? `Downloaded ${res.location || fileName}`
+                : `Saved ${res.location || fileName}`
+            );
+          } else if (res.error) {
+            editor.setStatusMessage(res.error);
+          }
+        }}
+      />
+
+      <SaveFileDialog
+        open={saveDialogState.open}
+        mode={saveDialogState.mode}
+        initialName={saveDialogState.initialName}
+        initialFormat={saveDialogState.initialFormat}
+        reason={saveDialogState.reason}
+        onCancel={() => setSaveDialogState((prev) => ({ ...prev, open: false }))}
+        onSaveToBrowserOnly={() => {
+          setSaveDialogState((prev) => ({ ...prev, open: false }));
+          void editor.saveCurrentProject();
+        }}
+        onConfirmSave={(filename, format, useNativePicker, extraOptions) => {
+          void handleConfirmSaveDialog(filename, format, useNativePicker, extraOptions);
+        }}
+      />
+
+      <CrashRecoveryDialog
+        open={crashDialogOpen}
+        sessions={crashSessions}
+        busySessionId={crashBusyId}
+        error={crashError}
+        onDismiss={() => setCrashDialogOpen(false)}
+        onDiscard={async (sessionId) => {
+          const manager = recoveryManagerRef.current;
+          if (manager) {
+            await manager.dispatch({ type: 'RECOVERY_DISCARDED', sessionId });
+          }
+          setCrashSessions((prev) => {
+            const next = prev.filter((s) => s.sessionId !== sessionId);
+            if (next.length === 0) setCrashDialogOpen(false);
+            return next;
+          });
+          editor.setStatusMessage('Discarded recovery session');
+        }}
+        onRecover={async (sessionId) => {
+          const storage = recoveryStorageRef.current;
+          if (!storage) return;
+          setCrashBusyId(sessionId);
+          setCrashError(null);
+          try {
+            const report = await replayRecoverySession<VectorDocument>({
+              sessionDir: `${recoveryRootRef.current}/${sessionId}`,
+              storage,
+              parseSnapshot: (raw) => JSON.parse(raw) as VectorDocument,
+              applyEntry: (d) => d,
+            });
+            if (!report.recoveredDoc) {
+              throw new Error(report.warnings[0] || 'Unable to replay snapshot.');
+            }
+            openDocumentInTab(report.recoveredDoc, 'Recovered Session');
+            setIsHomeView(false);
+            setCrashSessions((prev) => {
+              const next = prev.filter((s) => s.sessionId !== sessionId);
+              if (next.length === 0) setCrashDialogOpen(false);
+              return next;
+            });
+            editor.setStatusMessage(
+              report.warnings.length > 0
+                ? `Recovered session (${report.warnings.length} warning(s))`
+                : 'Recovered unsaved session cleanly'
+            );
+          } catch (err) {
+            setCrashError(err instanceof Error ? err.message : 'Recovery failed.');
+          } finally {
+            setCrashBusyId(null);
+          }
+        }}
+      />
+
+      {exitDialogOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="vm-exit-dialog-title"
+          className="fixed inset-0 z-[120] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
+          onClick={() => setExitDialogOpen(false)}
+        >
+          <div
+            className="w-full max-w-sm rounded-xl border border-[var(--vm-border)] bg-[var(--vm-bg-panel)] text-[var(--vm-text-primary)] shadow-2xl p-5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 mb-3">
+              <div>
+                <h2 id="vm-exit-dialog-title" className="text-sm font-semibold">
+                  Close Vector Master
+                </h2>
+                <p className="text-xs text-[var(--vm-text-secondary)] mt-1 leading-relaxed">
+                  Your browser blocks closing this tab automatically. Press{' '}
+                  <kbd className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] text-[10px] font-mono">
+                    Ctrl+W
+                  </kbd>{' '}
+                  (or{' '}
+                  <kbd className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] text-[10px] font-mono">
+                    Cmd+W
+                  </kbd>
+                  ) or close the browser tab to exit.
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Cancel close"
+                onClick={() => setExitDialogOpen(false)}
+                className="p-1 rounded text-[var(--vm-text-secondary)] hover:bg-[var(--vm-bg-elevated)] hover:text-[var(--vm-text-primary)]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex flex-wrap items-center justify-end gap-2 mt-4">
+              <button
+                type="button"
+                onClick={() => setExitDialogOpen(false)}
+                className="px-3 py-1.5 rounded-lg text-xs border border-[var(--vm-border)] bg-[var(--vm-bg-elevated)] hover:opacity-90"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setExitDialogOpen(false);
+                  setIsHomeView(true);
+                  editor.setStatusMessage('Returned to Start Screen');
+                }}
+                className="px-3 py-1.5 rounded-lg text-xs border border-[var(--vm-border)] hover:bg-[var(--vm-bg-elevated)]"
+              >
+                Start Screen
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setExitDialogOpen(false);
+                  void handleMenuAction('file:save');
+                }}
+                className="px-3 py-1.5 rounded-lg text-xs font-medium bg-sky-500 text-white hover:bg-sky-600"
+              >
+                Save Project
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  try {
+                    window.close();
+                  } catch {
+                    // still blocked by browser
+                  }
+                }}
+                className="px-3 py-1.5 rounded-lg text-xs font-medium bg-rose-500 text-white hover:bg-rose-600"
+              >
+                Close Window
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 }

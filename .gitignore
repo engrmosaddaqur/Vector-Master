@@ -12,3 +12,8 @@ dist-downloads/
 .win-stage/
 *.apk
 *.exe
+.aistudio/
+public/assets/aistudio/*.mp4
+public/assets/aistudio/*.mov
+public/assets/aistudio/*.webm
+
