@@ -21,6 +21,7 @@ const FORMAT_LABELS = {
   css: 'Design Tokens CSS',
   json: 'JSON Data',
   vmp: 'VECTOR MASTER Project',
+  vm: 'VECTOR MASTER Package',
   vmpack: 'VECTOR MASTER Package',
 };
 
@@ -51,7 +52,7 @@ function sendVmpFileToRenderer(filePath) {
     const lower = filePath.toLowerCase();
     const isVmpack = lower.endsWith('.vmpack');
     const buf = fs.readFileSync(filePath);
-    if (lower.endsWith('.vmp') || isVmpack) {
+    if (lower.endsWith('.vmp') || lower.endsWith('.vm') || isVmpack) {
       lastSavedVmpPath = filePath;
     }
     const payload = isVmpack ? buf.toString('base64') : buf.toString('utf-8');
@@ -71,7 +72,7 @@ if (!gotSingleInstanceLock) {
       mainWindow.focus();
       const fileArg = argv.find((arg) => {
         const l = arg.toLowerCase();
-        return (l.endsWith('.vmp') || l.endsWith('.vmpack')) && fs.existsSync(arg);
+        return (l.endsWith('.vmp') || l.endsWith('.vm') || l.endsWith('.vmpack')) && fs.existsSync(arg);
       });
       if (fileArg) {
         sendVmpFileToRenderer(fileArg);
@@ -89,7 +90,10 @@ function createWindow(initialFilePath) {
     frame: false,
     backgroundColor: '#121417',
     title: 'VECTOR MASTER',
-    icon: path.join(__dirname, 'icon.png'),
+    icon: path.join(
+      __dirname,
+      process.platform === 'win32' && fs.existsSync(path.join(__dirname, 'icon.ico')) ? 'icon.ico' : 'icon.png'
+    ),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       nodeIntegration: false,
@@ -349,7 +353,7 @@ ipcMain.handle('vm:open-file-dialog', async () => {
     const buffer = fs.readFileSync(filePath);
     const ext = path.extname(filePath).toLowerCase();
     const isText = ext === '.vmp' || ext === '.vm' || ext === '.svg' || ext === '.dxf' || ext === '.eps' || ext === '.json';
-    if (ext === '.vmp' || ext === '.vmpack') {
+    if (ext === '.vmp' || ext === '.vm' || ext === '.vmpack') {
       lastSavedVmpPath = filePath;
       app.addRecentDocument(filePath);
     }
@@ -494,7 +498,7 @@ app.on('open-file', (event, filePath) => {
 app.whenReady().then(() => {
   const fileArg = process.argv.find((arg) => {
     const l = arg.toLowerCase();
-    return l.endsWith('.vmp') || l.endsWith('.vmpack');
+    return l.endsWith('.vmp') || l.endsWith('.vm') || l.endsWith('.vmpack');
   });
   createWindow(fileArg);
 

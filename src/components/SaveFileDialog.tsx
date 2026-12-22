@@ -2,11 +2,9 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   Download,
   ExternalLink,
-  FileCode2,
   FileImage,
   FileText,
   FolderOpen,
-  HardDrive,
   Info,
   Search,
   X,
@@ -161,7 +159,14 @@ export const SaveFileDialog: React.FC<SaveFileDialogProps> = ({
   const renderFormatIcon = () => {
     if (meta.category === 'raster') return <FileImage className="w-4 h-4 text-emerald-400 shrink-0" />;
     if (meta.category === 'vector') return <FileText className="w-4 h-4 text-amber-300 shrink-0" />;
-    return <FileCode2 className="w-4 h-4 text-sky-400 shrink-0" />;
+    return (
+      <img
+        src="./icons/icon-64.png"
+        alt="VECTOR MASTER file"
+        className="w-4 h-4 object-contain shrink-0"
+        draggable={false}
+      />
+    );
   };
 
   return (
@@ -180,7 +185,12 @@ export const SaveFileDialog: React.FC<SaveFileDialogProps> = ({
         {/* Title Bar */}
         <div className="h-11 px-4 bg-[#17181b] border-b border-neutral-700/80 flex items-center justify-between">
           <div className="flex items-center gap-2 min-w-0">
-            <HardDrive className="w-4 h-4 text-sky-400 shrink-0" />
+            <img
+              src="./icons/icon-64.png"
+              alt="VECTOR MASTER"
+              className="w-5 h-5 object-contain shrink-0"
+              draggable={false}
+            />
             <h2 id="vm-save-dialog-title" className="text-sm font-semibold truncate">
               {MODE_TITLES[mode]}
             </h2>
@@ -402,7 +412,12 @@ export const SaveFileDialog: React.FC<SaveFileDialogProps> = ({
                       >
                         <td className="py-1.5 px-3 truncate">
                           <div className="flex items-center gap-2 truncate">
-                            <FileCode2 className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                            <img
+                              src="./icons/icon-64.png"
+                              alt=""
+                              className="w-4 h-4 object-contain shrink-0"
+                              draggable={false}
+                            />
                             <span className="truncate">{proj.name}</span>
                           </div>
                         </td>

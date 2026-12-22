@@ -512,11 +512,11 @@ export const StudioModals: React.FC<StudioModalsProps> = ({
 
         {modal === 'about' && (
           <div className="space-y-3 text-center py-2">
-            <div className="w-16 h-16 mx-auto rounded-2xl overflow-hidden border border-white/15 flex items-center justify-center bg-[#090D52] shadow-lg">
+            <div className="w-16 h-16 mx-auto rounded-2xl overflow-hidden flex items-center justify-center drop-shadow-lg">
               <img
-                src="./assets/aistudio/Vector_Master_Gradient_Icon_c79e809e.png"
+                src="./icons/icon-512.png"
                 alt="VECTOR MASTER"
-                className="w-full h-full object-cover"
+                className="w-full h-full object-contain"
                 draggable={false}
               />
             </div>

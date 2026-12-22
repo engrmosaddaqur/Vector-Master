@@ -297,11 +297,11 @@ export const MobileWorkspace: React.FC<MobileWorkspaceProps> = ({
       {/* Compact Touch Top Bar (52px) */}
       <header className="h-[52px] shrink-0 px-2 bg-[var(--vm-bg-panel)] border-b border-[var(--vm-border)] flex items-center justify-between gap-1 z-30">
         <div className="flex items-center gap-1.5 min-w-0">
-          <div className="w-7 h-7 rounded-lg overflow-hidden border border-white/15 flex items-center justify-center shrink-0 bg-[#090D52]">
+          <div className="w-7 h-7 rounded-lg overflow-hidden flex items-center justify-center shrink-0">
             <img
-              src="./assets/aistudio/Vector_Master_Gradient_Icon_c79e809e.png"
+              src="./icons/icon-192.png"
               alt="VECTOR MASTER"
-              className="w-full h-full object-cover"
+              className="w-full h-full object-contain"
               draggable={false}
             />
           </div>

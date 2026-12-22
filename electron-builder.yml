@@ -37,7 +37,14 @@ fileAssociations:
   - ext: vmp
     name: VECTOR MASTER Project
     description: VECTOR MASTER Vector Graphics Project
-  - ext: vmpack
+    icon: desktop/icon.ico
+  - ext: vm
     name: VECTOR MASTER Package
+    description: VECTOR MASTER Project Package
+    icon: desktop/icon.ico
+  - ext: vmpack
+    name: VECTOR MASTER Archive
     description: VECTOR MASTER Portable ZIP Archive Project
+    icon: desktop/icon.ico
+
 

@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { AlertTriangle, Download, FileArchive, FileCode2, FileImage, FileText, X } from 'lucide-react';
+import { AlertTriangle, Download, FileCode2, FileImage, FileText, X } from 'lucide-react';
 import type { VectorDocument } from '../engine/types';
 import { vectorDocToVmPackBundle } from '../engine/vmpackValidator';
 import {
@@ -183,7 +183,11 @@ export const UnifiedExportDialog: React.FC<UnifiedExportDialogProps> = ({
     { id: 'svg', label: 'SVG', icon: <FileCode2 className="h-3.5 w-3.5" /> },
     { id: 'png', label: 'PNG', icon: <FileImage className="h-3.5 w-3.5" /> },
     { id: 'webp', label: 'WebP', icon: <FileImage className="h-3.5 w-3.5" /> },
-    { id: 'vmpack', label: '.vmpack', icon: <FileArchive className="h-3.5 w-3.5" /> },
+    {
+      id: 'vmpack',
+      label: '.vmpack',
+      icon: <img src="./icons/icon-64.png" alt="" className="h-3.5 w-3.5 object-contain" draggable={false} />,
+    },
   ];
 
   return (
@@ -195,7 +199,10 @@ export const UnifiedExportDialog: React.FC<UnifiedExportDialogProps> = ({
     >
       <div className="w-full max-w-lg overflow-hidden rounded-xl border border-white/10 bg-neutral-900 text-neutral-100 shadow-2xl">
         <div className="flex items-center justify-between border-b border-white/10 px-4 py-3">
-          <h2 className="text-sm font-semibold">Export Pipeline</h2>
+          <div className="flex items-center gap-2">
+            <img src="./icons/icon-64.png" alt="" className="h-5 w-5 object-contain shrink-0" draggable={false} />
+            <h2 className="text-sm font-semibold">Export Pipeline</h2>
+          </div>
           <button
             type="button"
             onClick={onClose}

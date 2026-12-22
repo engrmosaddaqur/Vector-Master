@@ -132,11 +132,11 @@ export const StartWorkspace: React.FC<StartWorkspaceProps> = ({
         <div className="space-y-6">
           {/* App Brand Lockup */}
           <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-lg overflow-hidden border border-white/15 flex items-center justify-center shrink-0 bg-[#090D52]">
+            <div className="w-9 h-9 rounded-lg overflow-hidden flex items-center justify-center shrink-0">
               <img
-                src="./assets/aistudio/Vector_Master_Gradient_Icon_c79e809e.png"
+                src="./icons/icon-192.png"
                 alt="VECTOR MASTER"
-                className="w-full h-full object-cover"
+                className="w-full h-full object-contain"
                 draggable={false}
               />
             </div>

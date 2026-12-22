@@ -6787,6 +6787,83 @@ test('Local Save Dialogs Support 12 Universal Formats Across Desktop, Android & 
   );
 });
 
+test('Unified app icon and file icon (.vmp, .vm, .vmpack) across desktop, Android, web, and UI', () => {
+  const iconFiles = [
+    'public/icons/icon-64.png',
+    'public/icons/icon-192.png',
+    'public/icons/icon-512.png',
+    'public/icons/foreground-512.png',
+    'public/favicon.ico',
+    'public/favicon.svg',
+    'desktop/icon.png',
+    'desktop/icon.ico',
+  ];
+  for (const rel of iconFiles) {
+    const abs = path.resolve(process.cwd(), rel);
+    assert.ok(fs.existsSync(abs) && fs.statSync(abs).size > 2048, `Expected unified icon ${rel} to exist and be non-empty`);
+  }
+
+  // PNG icons generated from brand asset must include RGBA alpha channel (colorType 6) for transparent corners
+  for (const rel of ['public/icons/icon-64.png', 'public/icons/icon-192.png', 'public/icons/icon-512.png', 'public/icons/foreground-512.png', 'desktop/icon.png']) {
+    const buf = fs.readFileSync(path.resolve(process.cwd(), rel));
+    assert.equal(buf[25], 6, `${rel} must be RGBA (colorType 6) so rounded corners stay transparent`);
+  }
+
+  // favicon.svg must embed the exact PNG brand icon rather than a mismatched hand-drawn approximation
+  const faviconSvg = fs.readFileSync(path.resolve(process.cwd(), 'public/favicon.svg'), 'utf8');
+  assert.ok(faviconSvg.includes('data:image/png;base64,'), 'public/favicon.svg must embed the unified brand PNG');
+
+  // electron-builder.yml must assign desktop/icon.ico to win, installer, uninstaller, and all project file associations
+  const ebYml = fs.readFileSync(path.resolve(process.cwd(), 'electron-builder.yml'), 'utf8');
+  for (const ext of ['vmp', 'vm', 'vmpack']) {
+    assert.ok(
+      new RegExp(`- ext:\\s*${ext}[\\s\\S]*?icon:\\s*desktop/icon\\.ico`).test(ebYml),
+      `electron-builder.yml must associate .${ext} files with icon: desktop/icon.ico`
+    );
+  }
+  assert.ok(ebYml.includes('signAndEditExecutable: false'), 'electron-builder.yml must keep signAndEditExecutable: false');
+
+  // Electron main process must prefer icon.ico on Windows and recognize .vm alongside .vmp and .vmpack
+  const mainCjs = fs.readFileSync(path.resolve(process.cwd(), 'desktop/main.cjs'), 'utf8');
+  assert.ok(
+    mainCjs.includes("'icon.ico'") && mainCjs.includes("vm: 'VECTOR MASTER Package'"),
+    'desktop/main.cjs must use icon.ico on Windows and register .vm format metadata'
+  );
+
+  // Android configuration must register .vmp, .vmpack, and .vm intent filters and brand navy background
+  const androidScript = fs.readFileSync(path.resolve(process.cwd(), 'scripts/configure-android.mjs'), 'utf8');
+  for (const ext of ['vmp', 'vmpack', 'vm']) {
+    assert.ok(androidScript.includes(`pathPattern=".*\\\\\\\\.${ext}"`), `configure-android.mjs must register .${ext} intent filter`);
+  }
+  assert.ok(androidScript.includes('#090D52'), 'configure-android.mjs must set brand navy adaptive icon background');
+
+  // Web HTML and manifest must link unified icons
+  const indexHtml = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf8');
+  assert.ok(
+    indexHtml.includes('./icons/icon-64.png') &&
+      indexHtml.includes('./icons/icon-192.png') &&
+      indexHtml.includes('./icons/icon-512.png') &&
+      indexHtml.includes('./favicon.ico') &&
+      indexHtml.includes('./favicon.svg'),
+    'index.html must reference unified PNG, ICO, and SVG brand icons'
+  );
+  const manifest = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'public/manifest.webmanifest'), 'utf8'));
+  assert.ok(manifest.icons.length >= 4, 'manifest.webmanifest must list 64, 192, 512, and maskable foreground icons');
+
+  // In-app UI chrome and file dialogs must consistently use the unified brand icons
+  for (const rel of [
+    'src/components/TitleMenuBar.tsx',
+    'src/components/StartWorkspace.tsx',
+    'src/components/MobileWorkspace.tsx',
+    'src/components/StudioModals.tsx',
+    'src/components/SaveFileDialog.tsx',
+    'src/components/UnifiedExportDialog.tsx',
+  ]) {
+    const src = fs.readFileSync(path.resolve(process.cwd(), rel), 'utf8');
+    assert.ok(src.includes('./icons/icon-'), `${rel} must render unified ./icons/icon-* brand asset`);
+  }
+});
+
 async function runAll() {
   for (const t of queue) {
     try {

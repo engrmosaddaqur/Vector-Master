@@ -146,7 +146,7 @@ if (renderVectorMasterIconRgba) {
   }
   fs.writeFileSync(
     path.join(valuesDir, 'ic_launcher_background.xml'),
-    `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n  <color name="ic_launcher_background">#121417</color>\n</resources>\n`
+    `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n  <color name="ic_launcher_background">#090D52</color>\n</resources>\n`
   );
   console.log('Configured Android adaptive launcher icons.');
 }
@@ -188,6 +188,23 @@ if (fs.existsSync(manifestPath)) {
     manifest = manifest.replace('</activity>', `${vmpackIntentFilter}\n        </activity>`);
     manifestChanged = true;
     console.log('Added .vmpack intent-filter to AndroidManifest.xml');
+  }
+
+  if (!manifest.includes('pathPattern=".*\\\\.vm"')) {
+    const vmIntentFilter = `
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="file" />
+                <data android:scheme="content" />
+                <data android:host="*" />
+                <data android:mimeType="*/*" />
+                <data android:pathPattern=".*\\\\.vm" />
+            </intent-filter>`;
+    manifest = manifest.replace('</activity>', `${vmIntentFilter}\n        </activity>`);
+    manifestChanged = true;
+    console.log('Added .vm intent-filter to AndroidManifest.xml');
   }
 
   if (!manifest.includes('android.permission.WRITE_EXTERNAL_STORAGE')) {

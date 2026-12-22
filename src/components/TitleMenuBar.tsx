@@ -606,12 +606,12 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
             type="button"
             onClick={onToggleHomeView}
             title="VECTOR MASTER — Toggle Home / Workspace"
-            className="w-6 h-6 md:w-5 md:h-5 rounded-sm overflow-hidden border border-white/15 flex items-center justify-center shrink-0 mr-1 hover:border-sky-400 transition-colors bg-[#090D52]"
+            className="w-6 h-6 md:w-5 md:h-5 rounded-md overflow-hidden flex items-center justify-center shrink-0 mr-1 hover:brightness-110 transition-all"
           >
             <img
-              src="./assets/aistudio/Vector_Master_Gradient_Icon_c79e809e.png"
+              src="./icons/icon-192.png"
               alt="VECTOR MASTER"
-              className="w-full h-full object-cover"
+              className="w-full h-full object-contain"
               draggable={false}
             />
           </button>

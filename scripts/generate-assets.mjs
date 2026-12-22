@@ -1,5 +1,7 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 
 function crc32(buf) {
@@ -69,7 +71,8 @@ function blendPixel(buf, idx, r, g, b, a) {
 }
 
 /**
- * Renders the original VECTOR MASTER emblem at arbitrary pixel size.
+ * Fallback procedural emblem renderer used only if the committed brand assets
+ * and ImageMagick are both unavailable.
  */
 export function renderVectorMasterIconRgba(size, transparentBackground = false) {
   const buf = Buffer.alloc(size * size * 4, 0);
@@ -89,7 +92,6 @@ export function renderVectorMasterIconRgba(size, transparentBackground = false) 
       const x = px + 0.5;
       const y = py + 0.5;
 
-      // 1. Background rounded badge (#121417 with #2C313A hairline)
       if (!transparentBackground) {
         const bgDist = roundRectSdf(x, y, 0, 0, size, size, 14 * s);
         if (bgDist <= 0.6) {
@@ -106,7 +108,6 @@ export function renderVectorMasterIconRgba(size, transparentBackground = false) 
         }
       }
 
-      // 2. Primary Cyan Vector Chevron (16,46 -> 32,14 -> 48,46)
       const dLeft = distToSegment(x, y, 16 * s, 46 * s, 32 * s, 14 * s);
       const dRight = distToSegment(x, y, 32 * s, 14 * s, 48 * s, 46 * s);
       const strokeDist = Math.min(dLeft, dRight) - 2.3 * s;
@@ -115,14 +116,12 @@ export function renderVectorMasterIconRgba(size, transparentBackground = false) 
         blendPixel(buf, idx, 0x38, 0xbd, 0xf8, alpha);
       }
 
-      // 3. Crossbar (22,36 -> 42,36)
       const barDist = distToSegment(x, y, 22 * s, 36 * s, 42 * s, 36 * s) - 1.7 * s;
       if (barDist <= 0.7) {
         const alpha = Math.max(0, Math.min(255, Math.round((0.7 - barDist) * 255)));
         blendPixel(buf, idx, 0xe2, 0xe8, 0xf0, alpha);
       }
 
-      // 4. Apex Anchor Dot (32,14)
       const apexDist = Math.hypot(x - 32 * s, y - 14 * s) - 4.4 * s;
       if (apexDist <= 0.7) {
         const alpha = Math.max(0, Math.min(255, Math.round((0.7 - apexDist) * 255)));
@@ -130,7 +129,6 @@ export function renderVectorMasterIconRgba(size, transparentBackground = false) 
         blendPixel(buf, idx, isRing ? 0xff : 0x0e, isRing ? 0xff : 0xa5, isRing ? 0xff : 0xe9, alpha);
       }
 
-      // 5. Bottom Corner Anchor Squares
       for (const bx of [16 * s, 48 * s]) {
         const sqDist = roundRectSdf(x, y, bx - 3.2 * s, 46 * s - 3.2 * s, 6.4 * s, 6.4 * s, 1 * s);
         if (sqDist <= 0.7) {
@@ -150,19 +148,19 @@ function encodeRgbaToIcoBmpDib(size, rgba) {
   const xorSize = size * size * 4;
   const andSize = andRowStride * size;
   const header = Buffer.alloc(40, 0);
-  header.writeUInt32LE(40, 0); // biSize
-  header.writeInt32LE(size, 4); // biWidth
-  header.writeInt32LE(size * 2, 8); // biHeight (XOR + AND mask)
-  header.writeUInt16LE(1, 12); // biPlanes
-  header.writeUInt16LE(32, 14); // biBitCount
-  header.writeUInt32LE(0, 16); // BI_RGB
-  header.writeUInt32LE(xorSize + andSize, 20); // biSizeImage
+  header.writeUInt32LE(40, 0);
+  header.writeInt32LE(size, 4);
+  header.writeInt32LE(size * 2, 8);
+  header.writeUInt16LE(1, 12);
+  header.writeUInt16LE(32, 14);
+  header.writeUInt32LE(0, 16);
+  header.writeUInt32LE(xorSize + andSize, 20);
 
   const xorBuf = Buffer.alloc(xorSize);
   const andBuf = Buffer.alloc(andSize, 0);
 
   for (let y = 0; y < size; y++) {
-    const srcY = size - 1 - y; // ICO DIB rows are stored bottom-up
+    const srcY = size - 1 - y;
     for (let x = 0; x < size; x++) {
       const srcIdx = (srcY * size + x) * 4;
       const dstIdx = (y * size + x) * 4;
@@ -187,7 +185,7 @@ function encodeRgbaToIcoBmpDib(size, rgba) {
 function buildIcoFromEntries(entries) {
   const header = Buffer.alloc(6);
   header.writeUInt16LE(0, 0);
-  header.writeUInt16LE(1, 2); // ICON
+  header.writeUInt16LE(1, 2);
   header.writeUInt16LE(entries.length, 4);
 
   const dirEntries = [];
@@ -210,8 +208,6 @@ function buildIcoFromEntries(entries) {
   return Buffer.concat([header, ...dirEntries, ...entries.map((e) => e.data)]);
 }
 
-import { execFileSync } from 'node:child_process';
-
 function resolveImageMagickBin() {
   const candidates = process.platform === 'win32' ? ['magick'] : ['magick', 'convert'];
   for (const bin of candidates) {
@@ -225,6 +221,16 @@ function resolveImageMagickBin() {
   return null;
 }
 
+function writeFaviconSvgFromPng(root, pngPath) {
+  const base64 = fs.readFileSync(pngPath).toString('base64');
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <title>VECTOR MASTER</title>
+  <image href="data:image/png;base64,${base64}" x="0" y="0" width="64" height="64" preserveAspectRatio="xMidYMid meet" />
+</svg>
+`;
+  fs.writeFileSync(path.join(root, 'public/favicon.svg'), svg);
+}
+
 function main() {
   const root = process.cwd();
   fs.mkdirSync(path.join(root, 'desktop'), { recursive: true });
@@ -233,13 +239,55 @@ function main() {
   const uploadedLogo = path.join(root, 'public/assets/aistudio/Vector_Master_Gradient_Icon_c79e809e.png');
   const magickBin = resolveImageMagickBin();
   if (magickBin && fs.existsSync(uploadedLogo)) {
+    const tmpMaster = path.join(root, 'public/icons/.master-transparent.png');
     try {
-      execFileSync(magickBin, [uploadedLogo, '-resize', '512x512', '-strip', path.join(root, 'public/icons/icon-512.png')]);
-      execFileSync(magickBin, [uploadedLogo, '-resize', '192x192', '-strip', path.join(root, 'public/icons/icon-192.png')]);
+      // Remove only the outer near-white canvas around the rounded squircle using a corner floodfill
+      // (enclosed white pen nib and Bezier handle pixels inside the emblem stay untouched).
       execFileSync(magickBin, [
         uploadedLogo,
+        '-alpha',
+        'set',
+        '-bordercolor',
+        'white',
+        '-border',
+        '2',
+        '-fuzz',
+        '10%',
+        '-fill',
+        'none',
+        '-draw',
+        'color 0,0 floodfill',
+        '-shave',
+        '2x2',
+        '-trim',
+        '+repage',
+        '-background',
+        'none',
+        '-gravity',
+        'center',
         '-resize',
-        '392x392',
+        '512x512',
+        '-extent',
+        '512x512',
+        '-strip',
+        tmpMaster,
+      ]);
+
+      const icon512Path = path.join(root, 'public/icons/icon-512.png');
+      const icon192Path = path.join(root, 'public/icons/icon-192.png');
+      const icon64Path = path.join(root, 'public/icons/icon-64.png');
+      const fg512Path = path.join(root, 'public/icons/foreground-512.png');
+      const desktopPngPath = path.join(root, 'desktop/icon.png');
+      const desktopIcoPath = path.join(root, 'desktop/icon.ico');
+      const faviconIcoPath = path.join(root, 'public/favicon.ico');
+
+      fs.copyFileSync(tmpMaster, icon512Path);
+      execFileSync(magickBin, [tmpMaster, '-resize', '192x192', '-strip', icon192Path]);
+      execFileSync(magickBin, [tmpMaster, '-resize', '64x64', '-strip', icon64Path]);
+      execFileSync(magickBin, [
+        tmpMaster,
+        '-resize',
+        '360x360',
         '-background',
         'none',
         '-gravity',
@@ -247,14 +295,25 @@ function main() {
         '-extent',
         '512x512',
         '-strip',
-        path.join(root, 'public/icons/foreground-512.png'),
+        fg512Path,
       ]);
-      fs.copyFileSync(path.join(root, 'public/icons/icon-512.png'), path.join(root, 'desktop/icon.png'));
-      execFileSync(magickBin, [uploadedLogo, '-define', 'icon:auto-resize=256,48,32,16', path.join(root, 'desktop/icon.ico')]);
-      console.log(`Generated desktop and mobile icons from uploaded brand logo (${magickBin}).`);
+      fs.copyFileSync(icon512Path, desktopPngPath);
+      execFileSync(magickBin, [tmpMaster, '-define', 'icon:auto-resize=256,128,64,48,32,16', desktopIcoPath]);
+      execFileSync(magickBin, [tmpMaster, '-define', 'icon:auto-resize=48,32,16', faviconIcoPath]);
+      writeFaviconSvgFromPng(root, icon64Path);
+
+      console.log(`Generated unified transparent-corner app and file icons from brand logo (${magickBin}).`);
       return;
-    } catch {
-      // Fall through cleanly
+    } catch (err) {
+      console.warn('ImageMagick icon generation failed, falling back:', err?.message || err);
+    } finally {
+      if (fs.existsSync(tmpMaster)) {
+        try {
+          fs.unlinkSync(tmpMaster);
+        } catch {
+          // ignore cleanup failure
+        }
+      }
     }
   }
 
@@ -263,14 +322,17 @@ function main() {
     'desktop/icon.png',
     'public/icons/icon-512.png',
     'public/icons/icon-192.png',
+    'public/icons/icon-64.png',
     'public/icons/foreground-512.png',
+    'public/favicon.ico',
+    'public/favicon.svg',
   ];
   const allPresent = requiredAssets.every((rel) => {
     const abs = path.join(root, rel);
-    return fs.existsSync(abs) && fs.statSync(abs).size > 4096;
+    return fs.existsSync(abs) && fs.statSync(abs).size > 2048;
   });
   if (allPresent) {
-    console.log('Existing high-resolution brand icons already present; preserving committed assets.');
+    console.log('Existing unified brand icons already present; preserving committed assets.');
     return;
   }
 
@@ -283,20 +345,30 @@ function main() {
     };
   });
   fs.writeFileSync(path.join(root, 'desktop/icon.ico'), buildIcoFromEntries(icoEntries));
+  fs.writeFileSync(
+    path.join(root, 'public/favicon.ico'),
+    buildIcoFromEntries(
+      [16, 32, 48].map((size) => ({
+        size,
+        data: encodeRgbaToIcoBmpDib(size, renderVectorMasterIconRgba(size, false)),
+      }))
+    )
+  );
 
   const png512 = encodeRgbaToPng(512, 512, renderVectorMasterIconRgba(512, false));
   const png192 = encodeRgbaToPng(192, 192, renderVectorMasterIconRgba(192, false));
+  const png64 = encodeRgbaToPng(64, 64, renderVectorMasterIconRgba(64, false));
   const fg512 = encodeRgbaToPng(512, 512, renderVectorMasterIconRgba(512, true));
 
   fs.writeFileSync(path.join(root, 'desktop/icon.png'), png512);
   fs.writeFileSync(path.join(root, 'public/icons/icon-512.png'), png512);
   fs.writeFileSync(path.join(root, 'public/icons/icon-192.png'), png192);
+  fs.writeFileSync(path.join(root, 'public/icons/icon-64.png'), png64);
   fs.writeFileSync(path.join(root, 'public/icons/foreground-512.png'), fg512);
+  writeFaviconSvgFromPng(root, path.join(root, 'public/icons/icon-64.png'));
 
-  console.log('Generated desktop/icon.ico, desktop/icon.png, and public/icons/*.png');
+  console.log('Generated fallback desktop/icon.ico, desktop/icon.png, public/favicon.*, and public/icons/*.png');
 }
-
-import { fileURLToPath } from 'node:url';
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main();
