@@ -1247,7 +1247,7 @@ test('UI/UX Wireframe & Isometric Branding Templates + Spring Physics Panel Tran
   // Spring physics CSS easing & component wiring checks
   const cssText = fs.readFileSync(path.resolve(process.cwd(), 'src/index.css'), 'utf8');
   assert.ok(cssText.includes('--vm-spring-ease:') && cssText.includes('--vm-spring-dock:'), 'index.css must define spring physics CSS custom properties');
-  assert.ok(cssText.includes('transition-timing-function: linear(0, 1)') && cssText.includes('1.078 28%'), 'index.css must define damped linear() spring physics curve');
+  assert.ok(cssText.includes('transition-timing-function: linear(0, 1)') && cssText.includes('0.975 66%'), 'index.css must define smooth damped linear() easing curve');
   assert.ok(cssText.includes('.vm-spring-drawer') && cssText.includes('.vm-spring-ribbon') && cssText.includes('.vm-spring-chevron'), 'index.css must define spring drawer, ribbon, and chevron transition classes');
 
   const toolsText = fs.readFileSync(path.resolve(process.cwd(), 'src/components/ToolsSidebar.tsx'), 'utf8');
@@ -6914,6 +6914,104 @@ test('PDF Complete UI Architecture: Ribbon, Standard Toolbar, Modular Toolbars, 
       appSrc.includes('transparencyGrid') &&
       appSrc.includes('cursorCoords'),
     'App.tsx must wire Ribbon, Modular Toolbars, Command/Layout Bar, Tab Pin/Reorder/Preview, Transparency Grid, and live cursor coordinates'
+  );
+});
+
+test('Unified Panel Chrome: Single-Panel Default, Outer Icon Rail, Pin Auto-Hide & More Menu', () => {
+  const dockSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/panels/RightDockPanels.tsx'), 'utf8');
+  assert.ok(
+    dockSrc.includes('useState(false)') && dockSrc.includes('const [stackedMode, setStackedMode] = useState(false);'),
+    'RightDockPanels must default stackedMode to false for clean single-panel view'
+  );
+  assert.ok(
+    dockSrc.includes('vm_dock_pinned_v1') && dockSrc.includes('Pin') && dockSrc.includes('PinOff') && dockSrc.includes('onMouseLeave'),
+    'RightDockPanels must persist pinned state and auto-hide on mouse leave when unpinned'
+  );
+  assert.ok(
+    dockSrc.includes('MoreHorizontal') && dockSrc.includes('Reset Panel Layout') && dockSrc.includes('Stacked Panel Mode'),
+    'RightDockPanels must expose a MoreHorizontal (...) panel options menu with reset and stacked mode toggle'
+  );
+  assert.ok(
+    dockSrc.includes('bg-sky-500/20 text-sky-400'),
+    'RightDockPanels active rail icon must highlight with soft cyan-blue background'
+  );
+  const rightOrderIdx = dockSrc.lastIndexOf("dockSide === 'right' ? (");
+  assert.ok(rightOrderIdx !== -1, 'RightDockPanels must order dock columns conditionally by dockSide');
+  const rightBlock = dockSrc.slice(rightOrderIdx, rightOrderIdx + 220);
+  assert.ok(
+    rightBlock.indexOf('{resizeHandle}') < rightBlock.indexOf('{mainColumn}') &&
+      rightBlock.indexOf('{mainColumn}') < rightBlock.indexOf('{railStrip}'),
+    'Right dock must render [resizeHandle][mainColumn][railStrip] so the icon rail sits on the outer right edge'
+  );
+});
+
+test('Smooth & Comfortable Panel Animations: Zero Overshoot, Content Cross-Fade & Smooth Ribbon', () => {
+  const cssSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/index.css'), 'utf8');
+  assert.ok(
+    cssSrc.includes('--vm-spring-ease: cubic-bezier(0.22, 1, 0.36, 1)') &&
+      cssSrc.includes('--vm-spring-dock: cubic-bezier(0.22, 1, 0.36, 1)'),
+    'index.css must use smooth critically damped cubic-bezier curves with zero jarring overshoot'
+  );
+  assert.ok(
+    cssSrc.includes('.vm-panel-content-enter') &&
+      cssSrc.includes('.vm-menu-pop-right') &&
+      cssSrc.includes('.vm-dock-backdrop'),
+    'index.css must define smooth panel content cross-fade, right-origin menu pop, and backdrop fade classes'
+  );
+  const dockSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/panels/RightDockPanels.tsx'), 'utf8');
+  assert.ok(
+    dockSrc.includes('vm-panel-content-enter') && dockSrc.includes('vm-menu-pop-right') && dockSrc.includes('vm-dock-backdrop'),
+    'RightDockPanels must animate panel switches, right-aligned menus, and mobile scrim smoothly'
+  );
+  const ribbonSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/StudioRibbon.tsx'), 'utf8');
+  assert.ok(
+    ribbonSrc.includes('vm-spring-ribbon') && ribbonSrc.includes('vm-spring-chevron') && ribbonSrc.includes('vm-panel-content-enter'),
+    'StudioRibbon must collapse/expand smoothly and cross-fade tab content'
+  );
+});
+
+test('Stationary Vertical Icon Strip: Zero Shift During Panel Expand/Collapse', () => {
+  const dockSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/panels/RightDockPanels.tsx'), 'utf8');
+  assert.ok(
+    dockSrc.includes('relative z-20 w-[42px] shrink-0 h-full') &&
+      !dockSrc.includes("isRailOnly ? '' : dockSide === 'right' ? 'border-l' : 'border-r'"),
+    'railStrip must keep a fixed 42px width and constant border regardless of panel expand/collapse state'
+  );
+  assert.ok(
+    dockSrc.includes('style={{ width: isRailOnly ? 0 : drawerWidth }}') &&
+      dockSrc.includes("isResizing ? '' : 'vm-dock-panel'"),
+    'mainColumn must independently animate width from 0 to drawerWidth with vm-dock-panel'
+  );
+  assert.ok(
+    dockSrc.includes('absolute top-0 bottom-0 z-30 w-1.5 cursor-ew-resize'),
+    'resizeHandle must use zero-flow absolute positioning so toggling the panel never shifts the icon strip'
+  );
+  assert.ok(
+    !dockSrc.includes('style={{ width: isRailOnly ? 42 : width }}'),
+    'outer aside must not animate width together with mainColumn'
+  );
+});
+
+test('Auto-Hide Vertical Panel Strip: Rotated Title Tab & Hover-to-Expand', () => {
+  const dockSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/panels/RightDockPanels.tsx'), 'utf8');
+  assert.ok(
+    dockSrc.includes('autoHideTab') &&
+      dockSrc.includes("writingMode: 'vertical-rl'") &&
+      dockSrc.includes('showHiddenTab'),
+    'RightDockPanels must render a vertical auto-hide panel title strip when in hide mode'
+  );
+  assert.ok(
+    dockSrc.includes('scheduleHoverExpand') &&
+      dockSrc.includes('scheduleHoverCollapse') &&
+      dockSrc.includes('hoverExpanded'),
+    'RightDockPanels must smoothly expand on hover over the hidden strip and collapse on mouse leave'
+  );
+  const rightOrderIdx = dockSrc.lastIndexOf("dockSide === 'right' ? (");
+  const rightBlock = dockSrc.slice(rightOrderIdx, rightOrderIdx + 240);
+  assert.ok(
+    rightBlock.indexOf('{mainColumn}') < rightBlock.indexOf('{autoHideTab}') &&
+      rightBlock.indexOf('{autoHideTab}') < rightBlock.indexOf('{railStrip}'),
+    'Right dock must place the vertical auto-hide tab strip immediately beside the stationary icon rail'
   );
 });
 

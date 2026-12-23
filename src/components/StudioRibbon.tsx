@@ -8,7 +8,6 @@ import {
   ArrowUpToLine,
   Bold,
   Brush,
-  ChevronDown,
   ChevronUp,
   Circle,
   Clipboard,
@@ -440,19 +439,32 @@ export const StudioRibbon: React.FC<StudioRibbonProps> = ({
             aria-expanded={!collapsed}
             className="h-5 px-1.5 rounded text-[var(--vm-text-secondary)] hover:text-sky-400 hover:bg-[var(--vm-bg-elevated)] flex items-center gap-1 text-[10px]"
           >
-            {collapsed ? <ChevronDown className="w-3 h-3" /> : <ChevronUp className="w-3 h-3" />}
+            <ChevronUp
+              className={`w-3 h-3 vm-spring-chevron ${
+                collapsed ? 'rotate-180' : 'rotate-0'
+              }`}
+            />
             <span className="hidden sm:inline">{collapsed ? 'Expand' : 'Collapse'}</span>
           </button>
         </div>
       </div>
 
       {/* Collapsible Active Ribbon Content */}
-      {!collapsed && (
-        <div
-          role="tabpanel"
-          aria-label={`${activeTab} ribbon`}
-          className="h-9 px-2 bg-[var(--vm-bg-panel)] border-b border-[var(--vm-border)]/70 flex items-center gap-1 overflow-x-auto no-scrollbar"
-        >
+      <div
+        className={`grid vm-spring-ribbon ${
+          collapsed ? 'grid-rows-[0fr] opacity-0 pointer-events-none' : 'grid-rows-[1fr] opacity-100'
+        }`}
+        aria-hidden={collapsed}
+      >
+        <div className="overflow-hidden">
+          <div
+            key={activeTab}
+            role="tabpanel"
+            aria-label={`${activeTab} ribbon`}
+            className={`h-9 px-2 bg-[var(--vm-bg-panel)] border-b border-[var(--vm-border)]/70 flex items-center gap-1 overflow-x-auto no-scrollbar vm-spring-ribbon-inner vm-panel-content-enter ${
+              collapsed ? '-translate-y-1.5 opacity-0' : 'translate-y-0 opacity-100'
+            }`}
+          >
           {activeTab === 'home' && (
             <>
               <button type="button" onClick={() => onAction('file:new')} className={btnCls}>
@@ -1043,8 +1055,9 @@ export const StudioRibbon: React.FC<StudioRibbonProps> = ({
               </button>
             </>
           )}
+          </div>
         </div>
-      )}
+      </div>
 
       {/* Customizable Horizontal Standard Toolbar */}
       {showStandardToolbar && (
@@ -1068,7 +1081,7 @@ export const StudioRibbon: React.FC<StudioRibbonProps> = ({
             </button>
 
             {customOpen && (
-              <div className="fixed right-3 top-[120px] z-[90] w-56 rounded-lg border border-[var(--vm-border)] bg-[var(--vm-bg-panel)] shadow-2xl p-2 space-y-1">
+              <div className="fixed right-3 top-[120px] z-[90] w-56 rounded-lg border border-[var(--vm-border)] bg-[var(--vm-bg-panel)] shadow-2xl p-2 space-y-1 vm-menu-pop-right">
                 <div className="text-[11px] font-semibold text-[var(--vm-text-primary)] px-1 pb-1 border-b border-[var(--vm-border)]">
                   Standard Toolbar Buttons
                 </div>

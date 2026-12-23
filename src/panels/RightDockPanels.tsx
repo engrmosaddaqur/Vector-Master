@@ -2,35 +2,45 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   AlignCenterHorizontal,
   Brush,
+  Check,
   ChevronDown,
-  ChevronUp,
   ChevronsDownUp,
   ChevronsUpDown,
+  Clock,
+  Columns2,
   Combine,
+  Compass,
   Download,
   FileText,
   History,
+  Info,
   Layers,
   LayoutGrid,
   Link2,
+  MessageSquare,
   Minimize2,
+  MoreHorizontal,
   Move,
+  Paintbrush,
   Palette,
   PanelLeft,
-  PanelLeftClose,
-  PanelLeftOpen,
   PanelRight,
-  PanelRightClose,
-  PanelRightOpen,
   PenTool,
   PictureInPicture2,
+  Pin,
+  PinOff,
   Play,
+  RotateCcw,
   Rows3,
+  Settings,
   Sliders,
+  SlidersVertical,
   Sparkles,
   Square,
+  Stamp,
   SwatchBook,
   Type,
+  WandSparkles,
   X,
 } from 'lucide-react';
 import { PathfinderOp } from '../engine/booleanOps';
@@ -233,51 +243,51 @@ interface RightDockPanelsProps {
 }
 
 const PANEL_META: Record<PanelId, { label: string; icon: React.ReactNode }> = {
-  properties: { label: 'Properties', icon: <Sliders className="w-3.5 h-3.5" /> },
-  layers: { label: 'Layers', icon: <Layers className="w-3.5 h-3.5" /> },
-  color: { label: 'Color', icon: <Palette className="w-3.5 h-3.5" /> },
-  swatches: { label: 'Swatches', icon: <SwatchBook className="w-3.5 h-3.5" /> },
-  stroke: { label: 'Stroke', icon: <PenTool className="w-3.5 h-3.5" /> },
-  appearance: { label: 'Appearance', icon: <Brush className="w-3.5 h-3.5" /> },
-  'graphic-styles': { label: 'Graphic Styles', icon: <Sparkles className="w-3.5 h-3.5" /> },
-  align: { label: 'Align', icon: <AlignCenterHorizontal className="w-3.5 h-3.5" /> },
-  pathfinder: { label: 'Pathfinder', icon: <Combine className="w-3.5 h-3.5" /> },
-  gradient: { label: 'Gradient', icon: <Palette className="w-3.5 h-3.5" /> },
-  transform: { label: 'Transform', icon: <Move className="w-3.5 h-3.5" /> },
-  character: { label: 'Character', icon: <Type className="w-3.5 h-3.5" /> },
-  paragraph: { label: 'Paragraph', icon: <Type className="w-3.5 h-3.5" /> },
-  artboards: { label: 'Artboards', icon: <LayoutGrid className="w-3.5 h-3.5" /> },
-  history: { label: 'History', icon: <History className="w-3.5 h-3.5" /> },
-  assets: { label: 'Assets & Shapes', icon: <LayoutGrid className="w-3.5 h-3.5" /> },
-  actions: { label: 'Actions', icon: <Play className="w-3.5 h-3.5" /> },
-  links: { label: 'Links', icon: <Link2 className="w-3.5 h-3.5" /> },
-  export: { label: 'Export', icon: <Download className="w-3.5 h-3.5" /> },
-  'doc-info': { label: 'Doc Info', icon: <FileText className="w-3.5 h-3.5" /> },
-  'ai-assistant': { label: 'AI Studio', icon: <Sparkles className="w-3.5 h-3.5" /> },
-  '3d-materials': { label: '3D & Materials', icon: <Sparkles className="w-3.5 h-3.5" /> },
-  attributes: { label: 'Attributes', icon: <Sliders className="w-3.5 h-3.5" /> },
-  brushes: { label: 'Brushes', icon: <Brush className="w-3.5 h-3.5" /> },
-  'color-guide': { label: 'Color Guide', icon: <Palette className="w-3.5 h-3.5" /> },
-  comments: { label: 'Comments', icon: <FileText className="w-3.5 h-3.5" /> },
-  'css-properties': { label: 'CSS Properties', icon: <FileText className="w-3.5 h-3.5" /> },
-  'flattener-preview': { label: 'Flattener', icon: <Layers className="w-3.5 h-3.5" /> },
-  'image-trace': { label: 'Image Trace', icon: <Combine className="w-3.5 h-3.5" /> },
-  info: { label: 'Info', icon: <FileText className="w-3.5 h-3.5" /> },
-  libraries: { label: 'Libraries', icon: <LayoutGrid className="w-3.5 h-3.5" /> },
-  'magic-wand': { label: 'Magic Wand', icon: <Sparkles className="w-3.5 h-3.5" /> },
-  navigator: { label: 'Navigator', icon: <Move className="w-3.5 h-3.5" /> },
-  'pattern-options': { label: 'Pattern Options', icon: <LayoutGrid className="w-3.5 h-3.5" /> },
-  'separations-preview': { label: 'Separations', icon: <Palette className="w-3.5 h-3.5" /> },
-  'svg-interactivity': { label: 'SVG Events', icon: <FileText className="w-3.5 h-3.5" /> },
-  symbols: { label: 'Symbols', icon: <Sparkles className="w-3.5 h-3.5" /> },
-  transparency: { label: 'Transparency', icon: <Layers className="w-3.5 h-3.5" /> },
-  'character-styles': { label: 'Char Styles', icon: <Type className="w-3.5 h-3.5" /> },
-  'paragraph-styles': { label: 'Para Styles', icon: <Type className="w-3.5 h-3.5" /> },
-  opentype: { label: 'OpenType', icon: <Type className="w-3.5 h-3.5" /> },
-  glyphs: { label: 'Glyphs', icon: <Type className="w-3.5 h-3.5" /> },
-  tabs: { label: 'Tabs', icon: <Type className="w-3.5 h-3.5" /> },
-  variables: { label: 'Variables', icon: <Sliders className="w-3.5 h-3.5" /> },
-  'version-history': { label: 'Versions', icon: <History className="w-3.5 h-3.5" /> },
+  properties: { label: 'Properties', icon: <Settings className="w-[17px] h-[17px]" /> },
+  layers: { label: 'Layers', icon: <Layers className="w-[17px] h-[17px]" /> },
+  color: { label: 'Color', icon: <Palette className="w-[17px] h-[17px]" /> },
+  swatches: { label: 'Swatches', icon: <SwatchBook className="w-[17px] h-[17px]" /> },
+  stroke: { label: 'Stroke', icon: <PenTool className="w-[17px] h-[17px]" /> },
+  appearance: { label: 'Appearance', icon: <SlidersVertical className="w-[17px] h-[17px]" /> },
+  'graphic-styles': { label: 'Graphic Styles', icon: <Sparkles className="w-[17px] h-[17px]" /> },
+  align: { label: 'Align', icon: <AlignCenterHorizontal className="w-[17px] h-[17px]" /> },
+  pathfinder: { label: 'Pathfinder', icon: <Combine className="w-[17px] h-[17px]" /> },
+  gradient: { label: 'Gradient', icon: <Palette className="w-[17px] h-[17px]" /> },
+  transform: { label: 'Transform', icon: <Move className="w-[17px] h-[17px]" /> },
+  character: { label: 'Character', icon: <Type className="w-[17px] h-[17px]" /> },
+  paragraph: { label: 'Paragraph', icon: <Type className="w-[17px] h-[17px]" /> },
+  artboards: { label: 'Artboards', icon: <Columns2 className="w-[17px] h-[17px]" /> },
+  history: { label: 'History', icon: <History className="w-[17px] h-[17px]" /> },
+  assets: { label: 'Assets & Shapes', icon: <LayoutGrid className="w-[17px] h-[17px]" /> },
+  actions: { label: 'Actions', icon: <Play className="w-[17px] h-[17px]" /> },
+  links: { label: 'Links', icon: <Link2 className="w-[17px] h-[17px]" /> },
+  export: { label: 'Export', icon: <Download className="w-[17px] h-[17px]" /> },
+  'doc-info': { label: 'Doc Info', icon: <FileText className="w-[17px] h-[17px]" /> },
+  'ai-assistant': { label: 'AI Studio', icon: <Sparkles className="w-[17px] h-[17px]" /> },
+  '3d-materials': { label: '3D & Materials', icon: <Sparkles className="w-[17px] h-[17px]" /> },
+  attributes: { label: 'Attributes', icon: <Sliders className="w-[17px] h-[17px]" /> },
+  brushes: { label: 'Brushes', icon: <Paintbrush className="w-[17px] h-[17px]" /> },
+  'color-guide': { label: 'Color Guide', icon: <Palette className="w-[17px] h-[17px]" /> },
+  comments: { label: 'Comments', icon: <MessageSquare className="w-[17px] h-[17px]" /> },
+  'css-properties': { label: 'CSS Properties', icon: <FileText className="w-[17px] h-[17px]" /> },
+  'flattener-preview': { label: 'Flattener', icon: <Layers className="w-[17px] h-[17px]" /> },
+  'image-trace': { label: 'Image Trace', icon: <Combine className="w-[17px] h-[17px]" /> },
+  info: { label: 'Info', icon: <Info className="w-[17px] h-[17px]" /> },
+  libraries: { label: 'Libraries', icon: <LayoutGrid className="w-[17px] h-[17px]" /> },
+  'magic-wand': { label: 'Magic Wand', icon: <WandSparkles className="w-[17px] h-[17px]" /> },
+  navigator: { label: 'Navigator', icon: <Compass className="w-[17px] h-[17px]" /> },
+  'pattern-options': { label: 'Pattern Options', icon: <LayoutGrid className="w-[17px] h-[17px]" /> },
+  'separations-preview': { label: 'Separations', icon: <Palette className="w-[17px] h-[17px]" /> },
+  'svg-interactivity': { label: 'SVG Events', icon: <FileText className="w-[17px] h-[17px]" /> },
+  symbols: { label: 'Symbols', icon: <Stamp className="w-[17px] h-[17px]" /> },
+  transparency: { label: 'Transparency', icon: <Brush className="w-[17px] h-[17px]" /> },
+  'character-styles': { label: 'Char Styles', icon: <Type className="w-[17px] h-[17px]" /> },
+  'paragraph-styles': { label: 'Para Styles', icon: <Type className="w-[17px] h-[17px]" /> },
+  opentype: { label: 'OpenType', icon: <Type className="w-[17px] h-[17px]" /> },
+  glyphs: { label: 'Glyphs', icon: <Type className="w-[17px] h-[17px]" /> },
+  tabs: { label: 'Tabs', icon: <Type className="w-[17px] h-[17px]" /> },
+  variables: { label: 'Variables', icon: <Sliders className="w-[17px] h-[17px]" /> },
+  'version-history': { label: 'Versions', icon: <Clock className="w-[17px] h-[17px]" /> },
 };
 
 const STACK_TOP_TABS: PanelId[] = ['layers', 'artboards', 'navigator', 'info'];
@@ -287,21 +297,29 @@ const STACK_FOOTER_TABS: PanelId[] = ['doc-info', 'assets', 'actions', 'links', 
 const ALL_RAIL_PANELS: PanelId[] = [
   'layers',
   'properties',
-  'color',
-  'swatches',
-  'stroke',
   'appearance',
   'graphic-styles',
-  'pathfinder',
-  'align',
+  'color',
+  'history',
+  'navigator',
+  'artboards',
+  'stroke',
+  'brushes',
+  'version-history',
+  'symbols',
+  'assets',
+  'info',
+  'comments',
+  'magic-wand',
+  'swatches',
   'gradient',
   'transform',
+  'align',
+  'pathfinder',
   'character',
-  'artboards',
-  'assets',
+  'transparency',
   'actions',
   'links',
-  'history',
   'export',
   'doc-info',
   'ai-assistant',
@@ -335,7 +353,71 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
     };
   });
 
-  const [stackedMode, setStackedMode] = useState(true);
+  const [stackedMode, setStackedMode] = useState(false);
+  const [pinned, setPinned] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return true;
+    try {
+      const saved = window.localStorage.getItem('vm_dock_pinned_v1');
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [floatMenuOpen, setFloatMenuOpen] = useState(false);
+  const [hoverExpanded, setHoverExpanded] = useState(false);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
+  const floatMenuRef = useRef<HTMLDivElement | null>(null);
+  const hoverOpenTimerRef = useRef<number | null>(null);
+  const hoverCloseTimerRef = useRef<number | null>(null);
+  const ignoreHoverUntilRef = useRef<number>(0);
+
+  const clearHoverTimers = () => {
+    if (hoverOpenTimerRef.current !== null) {
+      window.clearTimeout(hoverOpenTimerRef.current);
+      hoverOpenTimerRef.current = null;
+    }
+    if (hoverCloseTimerRef.current !== null) {
+      window.clearTimeout(hoverCloseTimerRef.current);
+      hoverCloseTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => () => clearHoverTimers(), []);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('vm_dock_pinned_v1', String(pinned));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [pinned]);
+
+  useEffect(() => {
+    if (!moreMenuOpen && !floatMenuOpen) return;
+    const onDocDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (moreMenuOpen && moreMenuRef.current && !moreMenuRef.current.contains(target)) {
+        setMoreMenuOpen(false);
+      }
+      if (floatMenuOpen && floatMenuRef.current && !floatMenuRef.current.contains(target)) {
+        setFloatMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMoreMenuOpen(false);
+        setFloatMenuOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onDocDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onDocDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [moreMenuOpen, floatMenuOpen]);
+
   const [topTab, setTopTab] = useState<PanelId>(() => {
     const cand = initSplits?.[0]?.activeTab;
     return cand && STACK_TOP_TABS.includes(cand) ? cand : 'layers';
@@ -446,23 +528,17 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
     setFloatingShaded(false);
 
     if (STACK_TOP_TABS.includes(resolved)) {
-      setStackedMode(true);
       setTopTab(resolved);
       setTopExpanded(true);
     } else if (STACK_MID_TABS.includes(resolved)) {
-      setStackedMode(true);
       setMidTab(resolved);
       setMidExpanded(true);
     } else if (STACK_BOT_TABS.includes(resolved)) {
-      setStackedMode(true);
       setBotTab(resolved);
       setBotExpanded(true);
     } else if (STACK_FOOTER_TABS.includes(resolved)) {
-      setStackedMode(true);
       setFooterTab(resolved);
       setFooterExpanded(true);
-    } else {
-      setStackedMode(false);
     }
   }, [props.panelFocusNonce, props.activeRightPanel]);
 
@@ -487,7 +563,6 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
     placeTab(preset.midTab);
     placeTab(preset.footerTab);
     placeTab(preset.primaryPanel);
-    setStackedMode(true);
     setTopExpanded(true);
     setMidExpanded(true);
     setBotExpanded(true);
@@ -538,6 +613,29 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
     saveDockLayoutState(layoutState);
   }, [props.activeEditingMode, props.activeRightPanel, width, collapsed, topTab, midTab, botTab, floating, floatingPos.x, floatingPos.y, floatingShaded]);
 
+  const resetPanelLayout = () => {
+    setWidth(296);
+    setPinned(true);
+    setStackedMode(false);
+    setDockSide('right');
+    setLocalFloating(false);
+    if (floating && props.onToggleFloating) props.onToggleFloating();
+    setFloatingShaded(false);
+    setCollapsed(false);
+    setTopTab('layers');
+    setMidTab('appearance');
+    setBotTab('color');
+    setFooterTab('doc-info');
+    setTopExpanded(true);
+    setMidExpanded(true);
+    setBotExpanded(true);
+    setFooterExpanded(false);
+    setMoreMenuOpen(false);
+    setFloatMenuOpen(false);
+    props.setActiveRightPanel('layers');
+    props.onStatus?.('Panel layout reset to default');
+  };
+
   const selectRailPanel = (pid: PanelId) => {
     const resolved: PanelId = pid === 'paragraph' ? 'character' : pid;
     if (!props.openPanels.includes(resolved)) props.onTogglePanel(resolved);
@@ -546,23 +644,17 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
     setFloatingShaded(false);
 
     if (STACK_TOP_TABS.includes(resolved)) {
-      setStackedMode(true);
       setTopTab(resolved);
       setTopExpanded(true);
     } else if (STACK_MID_TABS.includes(resolved)) {
-      setStackedMode(true);
       setMidTab(resolved);
       setMidExpanded(true);
     } else if (STACK_BOT_TABS.includes(resolved)) {
-      setStackedMode(true);
       setBotTab(resolved);
       setBotExpanded(true);
     } else if (STACK_FOOTER_TABS.includes(resolved)) {
-      setStackedMode(true);
       setFooterTab(resolved);
       setFooterExpanded(true);
-    } else {
-      setStackedMode(false);
     }
   };
 
@@ -687,59 +779,162 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
     : props.openPanels[0] ?? 'properties';
   const activePid: PanelId = rawActivePid in PANEL_META ? rawActivePid : 'properties';
 
-  const CollapseExpandIcon = dockSide === 'right'
-    ? (collapsed ? PanelRightOpen : PanelRightClose)
-    : (collapsed ? PanelLeftOpen : PanelLeftClose);
+  const isRailOnly = (collapsed && !hoverExpanded) || floating;
+  const showHiddenTab = collapsed && !floating && !hoverExpanded;
+  const activeTabTitle = stackedMode ? 'Studio Dock' : PANEL_META[activePid].label;
 
-  const isRailOnly = collapsed || floating;
+  const scheduleHoverExpand = () => {
+    if (Date.now() < ignoreHoverUntilRef.current || !collapsed || floating) return;
+    if (hoverCloseTimerRef.current !== null) {
+      window.clearTimeout(hoverCloseTimerRef.current);
+      hoverCloseTimerRef.current = null;
+    }
+    if (hoverExpanded || hoverOpenTimerRef.current !== null) return;
+    hoverOpenTimerRef.current = window.setTimeout(() => {
+      hoverOpenTimerRef.current = null;
+      setHoverExpanded(true);
+    }, 70);
+  };
 
-  // Floating Inspector Window (when undocked) with smooth shade collapse/expand
+  const scheduleHoverCollapse = () => {
+    if (hoverOpenTimerRef.current !== null) {
+      window.clearTimeout(hoverOpenTimerRef.current);
+      hoverOpenTimerRef.current = null;
+    }
+    if (hoverCloseTimerRef.current !== null) {
+      window.clearTimeout(hoverCloseTimerRef.current);
+    }
+    hoverCloseTimerRef.current = window.setTimeout(() => {
+      hoverCloseTimerRef.current = null;
+      if (moreMenuOpen || isResizing) return;
+      setHoverExpanded(false);
+      if (!pinned) setCollapsed(true);
+    }, 180);
+  };
+
+  const hidePanelNow = () => {
+    clearHoverTimers();
+    ignoreHoverUntilRef.current = Date.now() + 450;
+    setMoreMenuOpen(false);
+    setHoverExpanded(false);
+    setCollapsed(true);
+  };
+
+  const handleTogglePin = () => {
+    clearHoverTimers();
+    if (pinned && !hoverExpanded && !collapsed) {
+      setPinned(false);
+      hidePanelNow();
+    } else {
+      setPinned(true);
+      setHoverExpanded(false);
+      setCollapsed(false);
+    }
+  };
+
+  // Floating Panel Window (unified chrome matching the reference screenshot)
   const floatingWindow = floating && (
     <div
-      style={{ left: floatingPos.x, top: floatingPos.y, width: 316 }}
-      className="fixed z-45 rounded-lg bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] shadow-2xl flex flex-col overflow-hidden select-none vm-menu-pop"
+      style={{ left: floatingPos.x, top: floatingPos.y, width: 320 }}
+      className="fixed z-45 rounded-lg bg-[var(--vm-bg-panel)] border border-[var(--vm-border-subtle)]/70 shadow-2xl flex flex-col overflow-visible select-none vm-menu-pop"
     >
       <div
         onMouseDown={startFloatingDrag}
-        className="h-7 px-2 bg-[var(--vm-bg-app)] border-b border-[var(--vm-border)] flex items-center justify-between gap-2 cursor-move"
+        className="h-10 px-2.5 bg-[var(--vm-bg-app)] border-b border-[var(--vm-border-subtle)]/60 rounded-t-lg flex items-center justify-between gap-2 cursor-move shrink-0"
       >
-        <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--vm-text-primary)] truncate">
-          {PANEL_META[activePid].icon}
-          <span className="truncate">{PANEL_META[activePid].label}</span>
+        <div className="px-3 py-1 rounded bg-[var(--vm-bg-elevated)]/90 border border-[var(--vm-border-subtle)]/50 text-[13px] font-semibold tracking-tight text-[var(--vm-text-primary)] truncate leading-none">
+          {PANEL_META[activePid].label}
         </div>
-        <div className="flex items-center gap-0.5 shrink-0">
+        <div className="flex items-center gap-1 shrink-0 relative" ref={floatMenuRef}>
           <button
             type="button"
             onClick={() => setFloatingShaded((s) => !s)}
-            title={floatingShaded ? 'Expand Floating Panel' : 'Collapse Floating Panel'}
-            className="p-1 rounded-xs text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]"
+            title={floatingShaded ? 'Pin Panel Open' : 'Collapse Panel Body'}
+            aria-label={floatingShaded ? 'Expand Floating Panel' : 'Collapse Floating Panel'}
+            className={`w-7 h-7 rounded flex items-center justify-center transition-colors ${
+              floatingShaded
+                ? 'text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]'
+                : 'text-sky-400 hover:bg-sky-500/15'
+            }`}
           >
-            <ChevronUp
-              className={`w-3.5 h-3.5 vm-spring-chevron ${
-                floatingShaded ? 'rotate-180' : 'rotate-0'
-              }`}
-            />
+            {floatingShaded ? (
+              <PinOff className="w-[15px] h-[15px]" />
+            ) : (
+              <Pin className="w-[15px] h-[15px]" />
+            )}
           </button>
           <button
             type="button"
-            onClick={toggleFloating}
-            title="Re-Dock Panel into Studio Dock"
-            className="p-1 rounded-xs text-[var(--vm-text-secondary)] hover:text-sky-400 hover:bg-[var(--vm-bg-elevated)]"
+            onClick={() => setFloatMenuOpen((o) => !o)}
+            title="Panel Options"
+            aria-label="Floating Panel Options"
+            className={`w-7 h-7 rounded flex items-center justify-center transition-colors ${
+              floatMenuOpen
+                ? 'bg-[var(--vm-bg-elevated)] text-[var(--vm-text-primary)]'
+                : 'text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]'
+            }`}
           >
-            <Minimize2 className="w-3 h-3" />
+            <MoreHorizontal className="w-4 h-4" />
           </button>
+          {floatMenuOpen && (
+            <div className="absolute right-0 top-8 z-50 w-48 rounded-md bg-[var(--vm-bg-app)] border border-[var(--vm-border-subtle)] shadow-2xl py-1 text-[12px] text-[var(--vm-text-primary)] vm-menu-pop-right">
+              <button
+                type="button"
+                onClick={() => {
+                  setDockSide(dockSide === 'right' ? 'left' : 'right');
+                  setFloatMenuOpen(false);
+                }}
+                className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-[var(--vm-bg-elevated)] text-left"
+              >
+                {dockSide === 'right' ? <PanelLeft className="w-3.5 h-3.5 text-[var(--vm-text-secondary)]" /> : <PanelRight className="w-3.5 h-3.5 text-[var(--vm-text-secondary)]" />}
+                <span>{dockSide === 'right' ? 'Dock to Left Side' : 'Dock to Right Side'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setFloatMenuOpen(false);
+                  toggleFloating();
+                }}
+                className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-[var(--vm-bg-elevated)] text-left"
+              >
+                <Minimize2 className="w-3.5 h-3.5 text-[var(--vm-text-secondary)]" />
+                <span>Re-Dock Panel</span>
+              </button>
+              <div className="my-1 h-px bg-[var(--vm-border-subtle)]/60" />
+              <button
+                type="button"
+                onClick={resetPanelLayout}
+                className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-[var(--vm-bg-elevated)] text-left"
+              >
+                <RotateCcw className="w-3.5 h-3.5 text-[var(--vm-text-secondary)]" />
+                <span>Reset Panel Layout</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setFloatMenuOpen(false);
+                  toggleFloating();
+                }}
+                className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-rose-500/15 hover:text-rose-400 text-left"
+              >
+                <X className="w-3.5 h-3.5" />
+                <span>Close Panel</span>
+              </button>
+            </div>
+          )}
           <button
             type="button"
             onClick={toggleFloating}
-            title="Close Floating View & Dock"
-            className="p-1 rounded-xs text-[var(--vm-text-secondary)] hover:text-rose-400 hover:bg-rose-500/15"
+            title="Close Floating Panel"
+            aria-label="Close Floating Panel"
+            className="w-7 h-7 rounded flex items-center justify-center text-[var(--vm-text-secondary)] hover:text-rose-400 hover:bg-rose-500/15 transition-colors"
           >
-            <X className="w-3 h-3" />
+            <X className="w-4 h-4" />
           </button>
         </div>
       </div>
       <div
-        className={`grid vm-spring-ribbon ${
+        className={`grid vm-spring-ribbon overflow-hidden rounded-b-lg ${
           floatingShaded ? 'grid-rows-[0fr] opacity-0 pointer-events-none' : 'grid-rows-[1fr] opacity-100'
         }`}
       >
@@ -749,7 +944,9 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
               floatingShaded ? '-translate-y-2 opacity-0' : 'translate-y-0 opacity-100'
             }`}
           >
-            {renderPanelContent(activePid)}
+            <div key={activePid} className="vm-panel-content-enter">
+              {renderPanelContent(activePid)}
+            </div>
           </div>
         </div>
       </div>
@@ -768,12 +965,12 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
       style={{
         flexGrow: expanded ? flexWeight : 0,
         flexShrink: 0,
-        flexBasis: '25px',
+        flexBasis: '34px',
       }}
-      className="min-h-0 flex flex-col border-b border-[var(--vm-border)] overflow-hidden transition-[flex-grow] duration-[320ms] ease-[var(--vm-spring-soft)]"
+      className="min-h-0 flex flex-col border-b border-[var(--vm-border-subtle)]/50 overflow-hidden transition-[flex-grow] duration-[320ms] ease-[var(--vm-spring-soft)]"
     >
-      <div className="h-6 px-1 bg-[var(--vm-bg-app)] border-b border-[var(--vm-border)] flex items-center justify-between gap-0.5 shrink-0">
-        <div className="flex items-center gap-0.5 overflow-x-auto min-w-0">
+      <div className="h-[34px] px-2 bg-[var(--vm-bg-app)] border-b border-[var(--vm-border-subtle)]/50 flex items-center justify-between gap-1 shrink-0">
+        <div className="flex items-center gap-1 overflow-x-auto min-w-0">
           {tabs.map((pid) => (
             <button
               key={pid}
@@ -783,9 +980,9 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
                 setExpanded(true);
                 props.setActiveRightPanel(pid);
               }}
-              className={`px-2 py-0.5 text-[11px] font-medium whitespace-nowrap rounded-t-xs transition-colors ${
+              className={`px-2.5 py-1 text-[11px] font-medium whitespace-nowrap rounded transition-colors ${
                 expanded && activeTab === pid
-                  ? 'bg-[var(--vm-bg-panel)] text-[var(--vm-text-primary)] border-t border-x border-[var(--vm-border-subtle)]'
+                  ? 'bg-[var(--vm-bg-elevated)] text-[var(--vm-text-primary)] font-semibold border border-[var(--vm-border-subtle)]/50'
                   : 'text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)]'
               }`}
             >
@@ -799,10 +996,10 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
           title={expanded ? `Collapse ${PANEL_META[activeTab].label} Section` : `Expand ${PANEL_META[activeTab].label} Section`}
           aria-label={expanded ? 'Collapse Panel Section' : 'Expand Panel Section'}
           aria-expanded={expanded}
-          className="p-0.5 rounded-xs text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)] shrink-0 transition-colors"
+          className="w-6 h-6 rounded flex items-center justify-center text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)] shrink-0 transition-colors"
         >
           <ChevronDown
-            className={`w-3 h-3 vm-spring-chevron ${
+            className={`w-3.5 h-3.5 vm-spring-chevron ${
               expanded ? 'rotate-0' : '-rotate-90'
             }`}
           />
@@ -819,61 +1016,53 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
     </section>
   );
 
+  // Outer Vertical Icon Rail (always fixed width & border so icons never shift during expand/collapse)
   const railStrip = (
     <div
-      className={`w-9 shrink-0 h-full ${
-        isRailOnly ? '' : dockSide === 'right' ? 'border-r' : 'border-l'
-      } border-[var(--vm-border)] bg-[var(--vm-bg-panel)] flex flex-col items-center py-1.5 gap-1 overflow-y-auto`}
+      className={`relative z-20 w-[42px] shrink-0 h-full ${
+        dockSide === 'right' ? 'border-l' : 'border-r'
+      } border-[var(--vm-border-subtle)]/50 bg-[var(--vm-bg-app)] flex flex-col items-center py-1.5 gap-1 overflow-y-auto`}
     >
-      <button
-        type="button"
-        onClick={() => {
-          if (floating) toggleFloating();
-          else setCollapsed(!collapsed);
-        }}
-        title={floating ? 'Re-Dock Studio Panels' : collapsed ? 'Expand Studio Dock' : 'Collapse Studio Dock'}
-        aria-label={collapsed ? 'Expand Studio Dock' : 'Collapse Studio Dock'}
-        className="w-7 h-5 rounded-xs flex items-center justify-center text-[var(--vm-text-secondary)] hover:text-[var(--vm-accent)] hover:bg-[var(--vm-bg-elevated)] transition-colors"
-      >
-        <CollapseExpandIcon className="w-3.5 h-3.5" />
-      </button>
-      {isRailOnly && (
-        <>
-          <button
-            type="button"
-            onClick={() => setDockSide(dockSide === 'right' ? 'left' : 'right')}
-            title={dockSide === 'right' ? 'Move Dock to Left Side' : 'Move Dock to Right Side'}
-            className="w-7 h-5 rounded-xs flex items-center justify-center text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)] transition-colors"
-          >
-            {dockSide === 'right' ? <PanelLeft className="w-3 h-3" /> : <PanelRight className="w-3 h-3" />}
-          </button>
-          <span className="w-5 h-px bg-[var(--vm-border-subtle)] my-0.5" />
-        </>
-      )}
       {ALL_RAIL_PANELS.map((pid) => {
         const isCurrent = stackedMode && !isRailOnly
           ? (topExpanded && topTab === pid) ||
             (midExpanded && midTab === pid) ||
             (botExpanded && botTab === pid) ||
             (footerExpanded && footerTab === pid)
-          : activePid === pid;
+          : !floating && activePid === pid;
         return (
           <button
             key={pid}
             type="button"
             title={PANEL_META[pid].label}
+            aria-label={PANEL_META[pid].label}
+            aria-pressed={isCurrent}
             onClick={() => {
               if (floating) {
                 props.setActiveRightPanel(pid);
                 setFloatingShaded(false);
+              } else if (!isRailOnly && !stackedMode && activePid === pid) {
+                hidePanelNow();
+              } else if (!pinned && collapsed) {
+                clearHoverTimers();
+                const resolved: PanelId = pid === 'paragraph' ? 'character' : pid;
+                if (!props.openPanels.includes(resolved)) props.onTogglePanel(resolved);
+                props.setActiveRightPanel(resolved);
+                if (STACK_TOP_TABS.includes(resolved)) { setTopTab(resolved); setTopExpanded(true); }
+                else if (STACK_MID_TABS.includes(resolved)) { setMidTab(resolved); setMidExpanded(true); }
+                else if (STACK_BOT_TABS.includes(resolved)) { setBotTab(resolved); setBotExpanded(true); }
+                else if (STACK_FOOTER_TABS.includes(resolved)) { setFooterTab(resolved); setFooterExpanded(true); }
+                setHoverExpanded(true);
               } else {
+                clearHoverTimers();
+                setHoverExpanded(false);
                 selectRailPanel(pid);
               }
             }}
-            className={`w-7 h-6 rounded-xs flex items-center justify-center transition-colors shrink-0 ${
+            className={`w-8 h-8 rounded-md flex items-center justify-center transition-colors shrink-0 ${
               isCurrent
-                ? 'bg-[var(--vm-bg-app)] text-[var(--vm-accent)] border border-[var(--vm-border-subtle)]'
-                : 'text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]'
+                ? 'bg-sky-500/20 text-sky-400'
+                : 'text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]/70'
             }`}
           >
             {PANEL_META[pid].icon}
@@ -883,168 +1072,311 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
     </div>
   );
 
-  const resizeHandle = !isRailOnly && (
+  // Slim vertical title tab shown in hide mode (matches reference image); hovering expands the panel
+  const autoHideTab = (
     <div
-      onMouseDown={startResize}
+      style={{ width: showHiddenTab ? 30 : 0 }}
+      aria-hidden={!showHiddenTab}
+      className={`relative z-15 shrink-0 h-full overflow-hidden transition-[width,opacity] duration-[240ms] ease-[var(--vm-spring-ease)] ${
+        showHiddenTab ? 'opacity-100' : 'opacity-0 pointer-events-none'
+      }`}
+    >
+      <button
+        type="button"
+        onMouseEnter={scheduleHoverExpand}
+        onClick={() => {
+          clearHoverTimers();
+          if (collapsed) setHoverExpanded(true);
+        }}
+        title={`Hover or click to expand ${activeTabTitle}`}
+        aria-label={`Expand ${activeTabTitle} Panel`}
+        className={`w-[30px] h-full bg-[var(--vm-bg-app)] hover:bg-[var(--vm-bg-elevated)]/50 ${
+          dockSide === 'right' ? 'border-l' : 'border-r'
+        } border-[var(--vm-border-subtle)]/50 flex flex-col items-center justify-start pt-3.5 text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] transition-colors cursor-pointer`}
+      >
+        <span
+          style={{ writingMode: 'vertical-rl' }}
+          className="text-[13px] font-medium tracking-wide whitespace-nowrap select-none leading-none"
+        >
+          {activeTabTitle}
+        </span>
+      </button>
+    </div>
+  );
+
+  const drawerWidth = Math.max(228, width - 42);
+
+  // Zero-layout-flow resize handle so toggling panel open/closed never shifts the icon strip
+  const resizeHandle = (
+    <div
+      onMouseDown={isRailOnly ? undefined : startResize}
       title="Drag to Resize Dock Width"
-      className="w-1 h-full cursor-ew-resize hover:bg-sky-500/60 transition-colors shrink-0"
+      aria-hidden={isRailOnly}
+      className={`absolute top-0 bottom-0 z-30 w-1.5 cursor-ew-resize hover:bg-sky-500/50 transition-colors ${
+        dockSide === 'right' ? 'left-0' : 'right-0'
+      } ${isRailOnly ? 'pointer-events-none opacity-0' : 'opacity-100'}`}
     />
   );
 
   const mainColumn = (
     <div
       aria-hidden={isRailOnly}
-      className={`min-w-0 flex flex-col h-full overflow-hidden transition-[flex-grow,transform,opacity] duration-[360ms] ease-[var(--vm-spring-ease)] ${
-        isRailOnly
-          ? `flex-[0.0001] opacity-0 pointer-events-none ${dockSide === 'right' ? 'translate-x-7' : '-translate-x-7'}`
-          : 'flex-1 translate-x-0 opacity-100'
-      }`}
+      style={{ width: isRailOnly ? 0 : drawerWidth }}
+      className={`relative z-10 min-w-0 h-full shrink-0 overflow-hidden ${
+        isResizing ? '' : 'vm-dock-panel'
+      } ${isRailOnly ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}
     >
-      <div className="flex flex-col h-full min-w-0" style={{ width: Math.max(210, width - 40) }}>
-      {/* Top Dock Header Bar with Collapse/Expand All, Dock Left/Right, Float, Single/Stacked, Collapse Dock */}
-      <div className="h-6 px-2 border-b border-[var(--vm-border)] flex items-center justify-between bg-[var(--vm-bg-app)] shrink-0">
-        <div className="flex items-center gap-1.5 text-[10px] font-medium text-[var(--vm-text-muted)] truncate">
-          {!stackedMode ? (
-            <>
-              {PANEL_META[activePid].icon}
-              <span className="text-[var(--vm-text-secondary)]">{PANEL_META[activePid].label}</span>
-            </>
-          ) : (
-            <span className="flex items-center gap-1.5">
-              <span>Studio Dock</span>
-              {props.activeEditingMode && (
-                <span className="px-1 py-px rounded-xs text-[9px] uppercase tracking-wider bg-[var(--vm-bg-elevated)] text-[var(--vm-accent)] border border-[var(--vm-border-subtle)]">
-                  {props.activeEditingMode.replace('_', ' ')}
-                </span>
-              )}
-            </span>
-          )}
-        </div>
-        <div className="flex items-center gap-0.5 shrink-0">
-          {stackedMode && (
-            <button
-              type="button"
-              onClick={toggleAllSections}
-              title={allPrimaryExpanded ? 'Collapse All Dock Sections' : 'Expand All Dock Sections'}
-              className="p-0.5 rounded-xs text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]"
-            >
-              {allPrimaryExpanded ? <ChevronsDownUp className="w-3 h-3" /> : <ChevronsUpDown className="w-3 h-3" />}
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => setDockSide(dockSide === 'right' ? 'left' : 'right')}
-            title={dockSide === 'right' ? 'Dock Panels on Left' : 'Dock Panels on Right'}
-            className="p-0.5 rounded-xs text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]"
-          >
-            {dockSide === 'right' ? <PanelLeft className="w-3 h-3" /> : <PanelRight className="w-3 h-3" />}
-          </button>
-          <button
-            type="button"
-            onClick={toggleFloating}
-            title="Undock Active Panel to Floating Window"
-            className="p-0.5 rounded-xs text-[var(--vm-text-secondary)] hover:text-sky-400 hover:bg-[var(--vm-bg-elevated)]"
-          >
-            <PictureInPicture2 className="w-3 h-3" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setStackedMode((s) => !s)}
-            title={stackedMode ? 'Switch to Single Focused Panel' : 'Switch to Stacked Studio Dock'}
-            className={`p-0.5 rounded-xs hover:bg-[var(--vm-bg-elevated)] ${
-              stackedMode ? 'text-sky-400' : 'text-[var(--vm-text-secondary)]'
-            }`}
-          >
-            {stackedMode ? <Rows3 className="w-3 h-3" /> : <Square className="w-2.5 h-2.5" />}
-          </button>
-          <button
-            type="button"
-            onClick={() => setCollapsed(true)}
-            title="Collapse Studio Dock"
-            className="p-0.5 rounded-xs text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]"
-          >
-            <CollapseExpandIcon className="w-3 h-3" />
-          </button>
-          {!stackedMode && (
-            <button
-              type="button"
-              onClick={() => props.onTogglePanel(activePid)}
-              title="Close Tab"
-              className="p-0.5 rounded-xs hover:bg-rose-500/20 text-[var(--vm-text-secondary)] hover:text-rose-400"
-            >
-              <X className="w-3 h-3" />
-            </button>
-          )}
-        </div>
-      </div>
-
-      {stackedMode ? (
-        <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-          {renderStackSection(STACK_TOP_TABS, topTab, setTopTab, topExpanded, setTopExpanded, 0.9)}
-          {renderStackSection(STACK_MID_TABS, midTab, setMidTab, midExpanded, setMidExpanded, 1.05)}
-          {renderStackSection(STACK_BOT_TABS, botTab, setBotTab, botExpanded, setBotExpanded, 1.25)}
-
-          {/* Collapsible 4th Bottom Drawer: Doc Info | Assets | History | AI Studio */}
-          <section
-            style={{
-              flexGrow: footerExpanded ? 0.95 : 0,
-              flexShrink: 0,
-              flexBasis: '25px',
-            }}
-            className="min-h-0 flex flex-col bg-[var(--vm-bg-panel)] overflow-hidden transition-[flex-grow] duration-[320ms] ease-[var(--vm-spring-soft)]"
-          >
-            <div className="h-6 px-1 bg-[var(--vm-bg-app)] border-b border-[var(--vm-border)] flex items-center justify-between gap-0.5 shrink-0">
-              <div className="flex items-center gap-0.5 overflow-x-auto">
-                {STACK_FOOTER_TABS.map((pid) => (
-                  <button
-                    key={pid}
-                    type="button"
-                    onClick={() => {
-                      if (footerExpanded && footerTab === pid) {
-                        setFooterExpanded(false);
-                      } else {
-                        setFooterTab(pid);
-                        setFooterExpanded(true);
-                        props.setActiveRightPanel(pid);
-                      }
-                    }}
-                    className={`px-1.5 py-0.5 text-[10px] font-medium whitespace-nowrap rounded-t-xs transition-colors ${
-                      footerExpanded && footerTab === pid
-                        ? 'bg-[var(--vm-bg-panel)] text-[var(--vm-text-primary)] border-t border-x border-[var(--vm-border-subtle)]'
-                        : 'text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)]'
-                    }`}
-                  >
-                    {PANEL_META[pid].label}
-                  </button>
-                ))}
-              </div>
-              <button
-                type="button"
-                onClick={() => setFooterExpanded((e) => !e)}
-                title={footerExpanded ? 'Collapse Bottom Drawer' : 'Expand Bottom Drawer'}
-                aria-expanded={footerExpanded}
-                className="p-0.5 text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)] shrink-0 transition-colors"
-              >
-                <ChevronDown
-                  className={`w-3 h-3 vm-spring-chevron ${
-                    footerExpanded ? 'rotate-0' : '-rotate-90'
-                  }`}
-                />
-              </button>
-            </div>
+      <div
+        style={{ width: drawerWidth }}
+        className={`absolute top-0 bottom-0 flex flex-col h-full bg-[var(--vm-bg-panel)] ${
+          dockSide === 'right' ? 'right-0 border-l' : 'left-0 border-r'
+        } border-[var(--vm-border-subtle)]/50 transition-transform duration-[300ms] ease-[var(--vm-spring-ease)] ${
+          isRailOnly
+            ? dockSide === 'right'
+              ? 'translate-x-2'
+              : '-translate-x-2'
+            : 'translate-x-0'
+        }`}
+      >
+        {/* Clean Reference-Style Panel Header: Tab Title left; Pin, ..., X right */}
+        <div className="h-10 px-2.5 border-b border-[var(--vm-border-subtle)]/60 flex items-center justify-between gap-2 bg-[var(--vm-bg-app)] shrink-0">
+          <div className="flex items-center min-w-0">
             <div
-              aria-hidden={!footerExpanded}
-              className={`flex-1 min-h-0 vm-spring-drawer ${
-                footerExpanded ? 'overflow-y-auto translate-y-0 opacity-100' : 'overflow-hidden -translate-y-1.5 opacity-0 pointer-events-none'
+              key={activeTabTitle}
+              className="px-3 py-1.5 rounded bg-[var(--vm-bg-elevated)]/85 border border-[var(--vm-border-subtle)]/45 text-[13px] font-semibold tracking-tight text-[var(--vm-text-primary)] truncate leading-none vm-panel-content-enter"
+            >
+              {activeTabTitle}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1 shrink-0 relative" ref={moreMenuRef}>
+            <button
+              type="button"
+              onClick={handleTogglePin}
+              title={pinned && !hoverExpanded ? 'Pinned Open (Click to Auto-Hide)' : 'Auto-Hide Mode (Click to Pin Open)'}
+              aria-label={pinned && !hoverExpanded ? 'Unpin Panel (Auto-Hide)' : 'Pin Panel Open'}
+              aria-pressed={pinned && !hoverExpanded}
+              className={`w-7 h-7 rounded flex items-center justify-center transition-colors ${
+                pinned && !hoverExpanded
+                  ? 'text-sky-400 hover:bg-sky-500/15'
+                  : 'text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]'
               }`}
             >
-              {renderPanelContent(footerTab)}
-            </div>
-          </section>
+              {pinned && !hoverExpanded ? <Pin className="w-[15px] h-[15px]" /> : <PinOff className="w-[15px] h-[15px]" />}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setMoreMenuOpen((o) => !o)}
+              title="Panel Options"
+              aria-label="Panel Options"
+              aria-expanded={moreMenuOpen}
+              className={`w-7 h-7 rounded flex items-center justify-center transition-colors ${
+                moreMenuOpen
+                  ? 'bg-[var(--vm-bg-elevated)] text-[var(--vm-text-primary)]'
+                  : 'text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]'
+              }`}
+            >
+              <MoreHorizontal className="w-4 h-4" />
+            </button>
+
+            {moreMenuOpen && (
+              <div className="absolute right-0 top-9 z-50 w-52 rounded-md bg-[var(--vm-bg-app)] border border-[var(--vm-border-subtle)] shadow-2xl py-1 text-[12px] text-[var(--vm-text-primary)] vm-menu-pop-right">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDockSide(dockSide === 'right' ? 'left' : 'right');
+                    setMoreMenuOpen(false);
+                  }}
+                  className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-[var(--vm-bg-elevated)] text-left"
+                >
+                  {dockSide === 'right' ? (
+                    <PanelLeft className="w-3.5 h-3.5 text-[var(--vm-text-secondary)]" />
+                  ) : (
+                    <PanelRight className="w-3.5 h-3.5 text-[var(--vm-text-secondary)]" />
+                  )}
+                  <span>{dockSide === 'right' ? 'Dock to Left Side' : 'Dock to Right Side'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    toggleFloating();
+                  }}
+                  className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-[var(--vm-bg-elevated)] text-left"
+                >
+                  <PictureInPicture2 className="w-3.5 h-3.5 text-[var(--vm-text-secondary)]" />
+                  <span>Float Panel</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleTogglePin();
+                    setMoreMenuOpen(false);
+                  }}
+                  className="w-full px-3 py-1.5 flex items-center justify-between gap-2 hover:bg-[var(--vm-bg-elevated)] text-left"
+                >
+                  <span className="flex items-center gap-2">
+                    <Pin className="w-3.5 h-3.5 text-[var(--vm-text-secondary)]" />
+                    <span>Auto-Hide Panel</span>
+                  </span>
+                  {(!pinned || hoverExpanded) && <Check className="w-3.5 h-3.5 text-sky-400" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={hidePanelNow}
+                  className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-[var(--vm-bg-elevated)] text-left"
+                >
+                  <Minimize2 className="w-3.5 h-3.5 text-[var(--vm-text-secondary)]" />
+                  <span>Hide to Strip</span>
+                </button>
+
+                <div className="my-1 h-px bg-[var(--vm-border-subtle)]/60" />
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStackedMode((s) => !s);
+                    setMoreMenuOpen(false);
+                  }}
+                  className="w-full px-3 py-1.5 flex items-center justify-between gap-2 hover:bg-[var(--vm-bg-elevated)] text-left"
+                >
+                  <span className="flex items-center gap-2">
+                    {stackedMode ? (
+                      <Rows3 className="w-3.5 h-3.5 text-sky-400" />
+                    ) : (
+                      <Square className="w-3.5 h-3.5 text-[var(--vm-text-secondary)]" />
+                    )}
+                    <span>Stacked Panel Mode</span>
+                  </span>
+                  {stackedMode && <Check className="w-3.5 h-3.5 text-sky-400" />}
+                </button>
+                {stackedMode && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      toggleAllSections();
+                      setMoreMenuOpen(false);
+                    }}
+                    className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-[var(--vm-bg-elevated)] text-left"
+                  >
+                    {allPrimaryExpanded ? (
+                      <ChevronsDownUp className="w-3.5 h-3.5 text-[var(--vm-text-secondary)]" />
+                    ) : (
+                      <ChevronsUpDown className="w-3.5 h-3.5 text-[var(--vm-text-secondary)]" />
+                    )}
+                    <span>{allPrimaryExpanded ? 'Collapse All Sections' : 'Expand All Sections'}</span>
+                  </button>
+                )}
+
+                <div className="my-1 h-px bg-[var(--vm-border-subtle)]/60" />
+
+                <button
+                  type="button"
+                  onClick={resetPanelLayout}
+                  className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-[var(--vm-bg-elevated)] text-left"
+                >
+                  <RotateCcw className="w-3.5 h-3.5 text-[var(--vm-text-secondary)]" />
+                  <span>Reset Panel Layout</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    if (!stackedMode) props.onTogglePanel(activePid);
+                    hidePanelNow();
+                  }}
+                  className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-rose-500/15 hover:text-rose-400 text-left"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  <span>Close Panel</span>
+                </button>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={hidePanelNow}
+              title="Hide Panel"
+              aria-label="Hide Panel"
+              className="w-7 h-7 rounded flex items-center justify-center text-[var(--vm-text-secondary)] hover:text-rose-400 hover:bg-rose-500/15 transition-colors"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
-      ) : (
-        <div className="flex-1 min-h-0 overflow-y-auto">{renderPanelContent(activePid)}</div>
-      )}
+
+        {stackedMode ? (
+          <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+            {renderStackSection(STACK_TOP_TABS, topTab, setTopTab, topExpanded, setTopExpanded, 0.9)}
+            {renderStackSection(STACK_MID_TABS, midTab, setMidTab, midExpanded, setMidExpanded, 1.05)}
+            {renderStackSection(STACK_BOT_TABS, botTab, setBotTab, botExpanded, setBotExpanded, 1.25)}
+
+            {/* Collapsible 4th Bottom Drawer */}
+            <section
+              style={{
+                flexGrow: footerExpanded ? 0.95 : 0,
+                flexShrink: 0,
+                flexBasis: '34px',
+              }}
+              className="min-h-0 flex flex-col bg-[var(--vm-bg-panel)] overflow-hidden transition-[flex-grow] duration-[320ms] ease-[var(--vm-spring-soft)]"
+            >
+              <div className="h-[34px] px-2 bg-[var(--vm-bg-app)] border-b border-[var(--vm-border-subtle)]/50 flex items-center justify-between gap-1 shrink-0">
+                <div className="flex items-center gap-1 overflow-x-auto">
+                  {STACK_FOOTER_TABS.map((pid) => (
+                    <button
+                      key={pid}
+                      type="button"
+                      onClick={() => {
+                        if (footerExpanded && footerTab === pid) {
+                          setFooterExpanded(false);
+                        } else {
+                          setFooterTab(pid);
+                          setFooterExpanded(true);
+                          props.setActiveRightPanel(pid);
+                        }
+                      }}
+                      className={`px-2 py-1 text-[10px] font-medium whitespace-nowrap rounded transition-colors ${
+                        footerExpanded && footerTab === pid
+                          ? 'bg-[var(--vm-bg-elevated)] text-[var(--vm-text-primary)] font-semibold border border-[var(--vm-border-subtle)]/50'
+                          : 'text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)]'
+                      }`}
+                    >
+                      {PANEL_META[pid].label}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setFooterExpanded((e) => !e)}
+                  title={footerExpanded ? 'Collapse Bottom Drawer' : 'Expand Bottom Drawer'}
+                  aria-expanded={footerExpanded}
+                  className="w-6 h-6 rounded flex items-center justify-center text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)] shrink-0 transition-colors"
+                >
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 vm-spring-chevron ${
+                      footerExpanded ? 'rotate-0' : '-rotate-90'
+                    }`}
+                  />
+                </button>
+              </div>
+              <div
+                aria-hidden={!footerExpanded}
+                className={`flex-1 min-h-0 vm-spring-drawer ${
+                  footerExpanded ? 'overflow-y-auto translate-y-0 opacity-100' : 'overflow-hidden -translate-y-1.5 opacity-0 pointer-events-none'
+                }`}
+              >
+                {renderPanelContent(footerTab)}
+              </div>
+            </section>
+          </div>
+        ) : (
+          <div className="flex-1 min-h-0 overflow-y-auto bg-[var(--vm-bg-panel)]">
+            <div key={activePid} className="vm-panel-content-enter">
+              {renderPanelContent(activePid)}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -1053,36 +1385,39 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
     <>
       {!isRailOnly && (
         <div
-          onClick={() => setCollapsed(true)}
+          onClick={hidePanelNow}
           aria-hidden="true"
-          className="hidden max-[900px]:block fixed inset-0 z-30 bg-black/40 backdrop-blur-[1px]"
+          className="hidden max-[900px]:block fixed inset-0 z-30 bg-black/40 backdrop-blur-[1px] vm-dock-backdrop"
         />
       )}
       <aside
-        className={`relative shrink-0 h-full bg-[var(--vm-bg-panel)] ${
-          dockSide === 'right' ? 'border-l' : 'border-r'
-        } border-[var(--vm-border)] flex select-none overflow-hidden ${
-          isResizing ? '' : 'vm-dock-panel'
-        } ${
+        onMouseEnter={clearHoverTimers}
+        onMouseLeave={() => {
+          if (!moreMenuOpen && !floating && !isResizing && (!pinned || hoverExpanded)) {
+            scheduleHoverCollapse();
+          }
+        }}
+        className={`relative shrink-0 h-full bg-[var(--vm-bg-app)] flex select-none overflow-visible ${
           !isRailOnly
             ? `max-[900px]:fixed max-[900px]:top-0 max-[900px]:bottom-0 max-[900px]:z-40 max-[900px]:shadow-2xl ${
                 dockSide === 'right' ? 'max-[900px]:right-0' : 'max-[900px]:left-0'
               }`
             : ''
         }`}
-        style={{ width: isRailOnly ? 36 : width }}
       >
         {dockSide === 'right' ? (
           <>
-            {railStrip}
             {resizeHandle}
             {mainColumn}
+            {autoHideTab}
+            {railStrip}
           </>
         ) : (
           <>
+            {railStrip}
+            {autoHideTab}
             {mainColumn}
             {resizeHandle}
-            {railStrip}
           </>
         )}
       </aside>

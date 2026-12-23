@@ -199,8 +199,8 @@ const ModularToolbarStrip: React.FC<ModularToolbarStripProps> = ({
   const visibleItems = def.items.filter((it) => !config.hiddenItems.includes(it.id));
 
   const wrapperClass = isFloating
-    ? 'fixed z-[75] w-11 rounded-lg border border-[var(--vm-border)] bg-[var(--vm-bg-panel)] shadow-2xl flex flex-col items-center py-1 select-none'
-    : 'w-10 shrink-0 bg-[var(--vm-bg-panel)] border-x border-[var(--vm-border)]/70 flex flex-col items-center py-1 select-none overflow-y-auto no-scrollbar';
+    ? 'fixed z-[75] w-11 rounded-lg border border-[var(--vm-border)] bg-[var(--vm-bg-panel)] shadow-2xl flex flex-col items-center py-1 select-none vm-menu-pop'
+    : 'w-10 shrink-0 bg-[var(--vm-bg-panel)] border-x border-[var(--vm-border)]/70 flex flex-col items-center py-1 select-none overflow-y-auto no-scrollbar vm-panel-content-enter';
 
   return (
     <aside
@@ -289,7 +289,7 @@ const ModularToolbarStrip: React.FC<ModularToolbarStripProps> = ({
       {/* Customize Icons Popover */}
       {customizeOpen && (
         <div
-          className="fixed z-[95] w-48 rounded-lg border border-[var(--vm-border)] bg-[var(--vm-bg-panel)] shadow-2xl p-2 space-y-1"
+          className="fixed z-[95] w-48 rounded-lg border border-[var(--vm-border)] bg-[var(--vm-bg-panel)] shadow-2xl p-2 space-y-1 vm-menu-pop"
           style={{
             left: isFloating ? Math.min(window.innerWidth - 208, config.x + 48) : config.dock === 'right' ? window.innerWidth - 260 : 52,
             top: isFloating ? config.y : 180,
