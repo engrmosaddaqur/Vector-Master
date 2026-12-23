@@ -1509,18 +1509,14 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
           e.stopPropagation();
           if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
             const delta = e.key === 'ArrowUp' ? 1 : -1;
-            setLiveGridRows((r) => {
-              const next = Math.max(1, Math.min(24, r + delta));
-              onSetStatus(`Rectangular Grid rows: ${next}`);
-              return next;
-            });
+            const next = Math.max(1, Math.min(24, liveGridRows + delta));
+            setLiveGridRows(next);
+            onSetStatus(`Rectangular Grid rows: ${next}`);
           } else {
             const delta = e.key === 'ArrowRight' ? 1 : -1;
-            setLiveGridCols((c) => {
-              const next = Math.max(1, Math.min(24, c + delta));
-              onSetStatus(`Rectangular Grid columns: ${next}`);
-              return next;
-            });
+            const next = Math.max(1, Math.min(24, liveGridCols + delta));
+            setLiveGridCols(next);
+            onSetStatus(`Rectangular Grid columns: ${next}`);
           }
           return;
         }
@@ -1529,18 +1525,14 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
           e.stopPropagation();
           if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
             const delta = e.key === 'ArrowUp' ? 1 : -1;
-            setLivePolarRings((r) => {
-              const next = Math.max(1, Math.min(20, r + delta));
-              onSetStatus(`Polar Grid rings: ${next}`);
-              return next;
-            });
+            const next = Math.max(1, Math.min(20, livePolarRings + delta));
+            setLivePolarRings(next);
+            onSetStatus(`Polar Grid rings: ${next}`);
           } else {
             const delta = e.key === 'ArrowRight' ? 1 : -1;
-            setLivePolarDividers((d) => {
-              const next = Math.max(1, Math.min(36, d + delta));
-              onSetStatus(`Polar Grid spokes: ${next}`);
-              return next;
-            });
+            const next = Math.max(1, Math.min(36, livePolarDividers + delta));
+            setLivePolarDividers(next);
+            onSetStatus(`Polar Grid spokes: ${next}`);
           }
           return;
         }
@@ -1548,40 +1540,32 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
           e.preventDefault();
           e.stopPropagation();
           const delta = e.key === 'ArrowUp' ? 1 : -1;
-          setLiveSpiralTurns((t) => {
-            const next = Math.max(1, Math.min(12, t + delta));
-            onSetStatus(`Spiral turns: ${next}`);
-            return next;
-          });
+          const next = Math.max(1, Math.min(12, liveSpiralTurns + delta));
+          setLiveSpiralTurns(next);
+          onSetStatus(`Spiral turns: ${next}`);
           return;
         }
         if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && onUpdateToolOptions) {
           e.preventDefault();
           e.stopPropagation();
           const delta = e.key === 'ArrowUp' ? 1 : -1;
-          onUpdateToolOptions((prev) => {
-            if (drag.tool === 'polygon') {
-              const next = Math.max(3, Math.min(24, prev.polygonSides + delta));
-              onSetStatus(`Polygon sides: ${next}`);
-              return { ...prev, polygonSides: next };
-            }
-            if (drag.tool === 'star') {
-              const next = Math.max(3, Math.min(30, prev.starSpikes + delta));
-              onSetStatus(`Star points: ${next}`);
-              return { ...prev, starSpikes: next };
-            }
-            if (drag.tool === 'rounded-rect') {
-              const next = Math.max(0, Math.min(180, prev.cornerRadius + delta * 4));
-              onSetStatus(`Corner radius: ${next}px`);
-              return { ...prev, cornerRadius: next };
-            }
-            if (drag.tool === 'vector-grid') {
-              const next = Math.max(1, Math.min(24, prev.vectorGridRows + delta));
-              onSetStatus(`Grid rows: ${next}`);
-              return { ...prev, vectorGridRows: next };
-            }
-            return prev;
-          });
+          if (drag.tool === 'polygon') {
+            const next = Math.max(3, Math.min(24, toolOptions.polygonSides + delta));
+            onUpdateToolOptions((prev) => ({ ...prev, polygonSides: next }));
+            onSetStatus(`Polygon sides: ${next}`);
+          } else if (drag.tool === 'star') {
+            const next = Math.max(3, Math.min(30, toolOptions.starSpikes + delta));
+            onUpdateToolOptions((prev) => ({ ...prev, starSpikes: next }));
+            onSetStatus(`Star points: ${next}`);
+          } else if (drag.tool === 'rounded-rect') {
+            const next = Math.max(0, Math.min(180, toolOptions.cornerRadius + delta * 4));
+            onUpdateToolOptions((prev) => ({ ...prev, cornerRadius: next }));
+            onSetStatus(`Corner radius: ${next}px`);
+          } else if (drag.tool === 'vector-grid') {
+            const next = Math.max(1, Math.min(24, toolOptions.vectorGridRows + delta));
+            onUpdateToolOptions((prev) => ({ ...prev, vectorGridRows: next }));
+            onSetStatus(`Grid rows: ${next}`);
+          }
           return;
         }
       }
@@ -1646,6 +1630,11 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     editingTextId,
     isolatedGroupId,
     lastMeasure,
+    liveGridCols,
+    liveGridRows,
+    livePolarDividers,
+    livePolarRings,
+    liveSpiralTurns,
     onSetIsolatedGroupId,
     onSetStatus,
     onUpdateToolOptions,
@@ -1653,6 +1642,10 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     setActiveTool,
     setSelectedIds,
     shapeBuilderPreview,
+    toolOptions.cornerRadius,
+    toolOptions.polygonSides,
+    toolOptions.starSpikes,
+    toolOptions.vectorGridRows,
   ]);
 
   const isolatedGroup = useMemo(
@@ -5815,11 +5808,9 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
             onSetStatus(`Ruler units: ${unit}`);
           }}
           onToggleLockGuides={() => {
-            setView((v) => {
-              const next = !v.lockGuides;
-              onSetStatus(next ? 'Guides locked' : 'Guides unlocked');
-              return { ...v, lockGuides: next };
-            });
+            const next = !view.lockGuides;
+            setView((v) => ({ ...v, lockGuides: next }));
+            onSetStatus(next ? 'Guides locked' : 'Guides unlocked');
           }}
           onClearAllGuides={() => {
             onCommitDoc((draft) => {

@@ -714,25 +714,23 @@ export default function App() {
   }, []);
   const [screenMode, setScreenMode] = useState<ScreenMode>('normal');
   const cycleScreenMode = useCallback(() => {
-    setScreenMode((prev) => {
-      const next = nextScreenMode(prev);
-      if (next === 'normal') {
-        editor.setView((v) => ({ ...v, presentationMode: false }));
-        setPanelsCollapsed(false);
-        setToolsCollapsed(false);
-        editor.setStatusMessage('Screen Mode: Normal');
-      } else if (next === 'fullscreen-menus') {
-        editor.setView((v) => ({ ...v, presentationMode: false }));
-        setPanelsCollapsed(true);
-        setToolsCollapsed(true);
-        editor.setStatusMessage('Screen Mode: Full Screen with Menus (F)');
-      } else {
-        editor.setView((v) => ({ ...v, presentationMode: true }));
-        editor.setStatusMessage('Screen Mode: Full Screen — Press F or Esc to exit');
-      }
-      return next;
-    });
-  }, [editor]);
+    const next = nextScreenMode(screenMode);
+    setScreenMode(next);
+    if (next === 'normal') {
+      editor.setView((v) => ({ ...v, presentationMode: false }));
+      setPanelsCollapsed(false);
+      setToolsCollapsed(false);
+      editor.setStatusMessage('Screen Mode: Normal');
+    } else if (next === 'fullscreen-menus') {
+      editor.setView((v) => ({ ...v, presentationMode: false }));
+      setPanelsCollapsed(true);
+      setToolsCollapsed(true);
+      editor.setStatusMessage('Screen Mode: Full Screen with Menus (F)');
+    } else {
+      editor.setView((v) => ({ ...v, presentationMode: true }));
+      editor.setStatusMessage('Screen Mode: Full Screen — Press F or Esc to exit');
+    }
+  }, [editor, screenMode]);
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -1303,32 +1301,27 @@ export default function App() {
     setPanelDockSide(side);
     setPanelsCollapsed(false);
     setPanelFloating(false);
-    setFourSideDock((prev) => createDefaultFourSideDockState(side));
+    setFourSideDock(createDefaultFourSideDockState(side));
   }, []);
 
   const handleTogglePanelsCollapse = useCallback(() => {
-    setPanelsCollapsed((v) => {
-      const next = !v;
-      setFourSideDock((prev) => ({
-        ...prev,
-        collapsed: { ...prev.collapsed, [panelDockSide]: next },
-      }));
-      return next;
-    });
-  }, [panelDockSide]);
+    const next = !panelsCollapsed;
+    setPanelsCollapsed(next);
+    setFourSideDock((prev) => ({
+      ...prev,
+      collapsed: { ...prev.collapsed, [panelDockSide]: next },
+    }));
+  }, [panelDockSide, panelsCollapsed]);
 
   const handleTogglePanelFloating = useCallback(() => {
-    setPanelFloating((v) => {
-      const next = !v;
-      if (next) {
-        setFourSideDock((prev) => movePanelToDockZone(prev, editor.activeRightPanel, 'float'));
-      } else {
-        setFourSideDock((prev) => movePanelToDockZone(prev, editor.activeRightPanel, panelDockSide));
-      }
-      return false;
-    });
+    const activeId = editor.activeRightPanel;
+    const isCurrentlyFloating = fourSideDock.floating.some((f) => f.panelId === activeId);
+    setFourSideDock((prev) =>
+      movePanelToDockZone(prev, activeId, isCurrentlyFloating ? panelDockSide : 'float')
+    );
+    setPanelFloating(false);
     setPanelsCollapsed(false);
-  }, [editor.activeRightPanel, panelDockSide]);
+  }, [editor.activeRightPanel, fourSideDock.floating, panelDockSide]);
 
   const handleRefreshCustomFontsCallback = useCallback(() => {
     void refreshCustomFonts();
@@ -1560,11 +1553,9 @@ export default function App() {
       }
       if (mod && !e.shiftKey && key === 'y') {
         e.preventDefault();
-        editor.setView((v) => {
-          const next = v.viewMode === 'outline' ? 'preview' : 'outline';
-          editor.setStatusMessage(next === 'outline' ? 'Outline Mode (Ctrl+Y)' : 'GPU Preview Mode');
-          return { ...v, viewMode: next };
-        });
+        const next = editor.view.viewMode === 'outline' ? 'preview' : 'outline';
+        editor.setView((v) => ({ ...v, viewMode: next }));
+        editor.setStatusMessage(next === 'outline' ? 'Outline Mode (Ctrl+Y)' : 'GPU Preview Mode');
         return;
       }
       if (mod && !e.shiftKey && key === 'j') {
@@ -1809,42 +1800,38 @@ export default function App() {
         if ((e.key === '[' || e.key === ']') && !e.shiftKey && !e.altKey) {
           const step = e.key === ']' ? 6 : -6;
           e.preventDefault();
-          editor.setToolOptions((prev) => {
-            const tool = editor.activeTool;
-            if (tool === 'eraser' || tool === 'path-eraser') {
-              const next = Math.max(4, Math.min(200, prev.eraserSize + step));
-              editor.setStatusMessage(`Eraser Size: ${next}px`);
-              return { ...prev, eraserSize: next };
-            }
-            if (
-              tool === 'liquify' ||
-              tool === 'twirl' ||
-              tool === 'pucker' ||
-              tool === 'bloat' ||
-              tool === 'scallop' ||
-              tool === 'crystallize' ||
-              tool === 'wrinkle' ||
-              tool.startsWith('symbol-')
-            ) {
-              const next = Math.max(12, Math.min(260, prev.liquifyRadius + step * 2));
-              editor.setStatusMessage(`Brush Radius: ${next}px`);
-              return { ...prev, liquifyRadius: next };
-            }
-            const next = Math.max(2, Math.min(160, prev.brushSize + (step > 0 ? 4 : -4)));
+          const tool = editor.activeTool;
+          if (tool === 'eraser' || tool === 'path-eraser') {
+            const next = Math.max(4, Math.min(200, editor.toolOptions.eraserSize + step));
+            editor.setToolOptions((prev) => ({ ...prev, eraserSize: next }));
+            editor.setStatusMessage(`Eraser Size: ${next}px`);
+          } else if (
+            tool === 'liquify' ||
+            tool === 'twirl' ||
+            tool === 'pucker' ||
+            tool === 'bloat' ||
+            tool === 'scallop' ||
+            tool === 'crystallize' ||
+            tool === 'wrinkle' ||
+            tool.startsWith('symbol-')
+          ) {
+            const next = Math.max(12, Math.min(260, editor.toolOptions.liquifyRadius + step * 2));
+            editor.setToolOptions((prev) => ({ ...prev, liquifyRadius: next }));
+            editor.setStatusMessage(`Brush Radius: ${next}px`);
+          } else {
+            const next = Math.max(2, Math.min(160, editor.toolOptions.brushSize + (step > 0 ? 4 : -4)));
+            editor.setToolOptions((prev) => ({ ...prev, brushSize: next }));
             editor.setStatusMessage(`Brush Size: ${next}px`);
-            return { ...prev, brushSize: next };
-          });
+          }
           return;
         }
         const match = resolveShortcutMatch(e.key, e.shiftKey, editor.preferences.customShortcuts, e.altKey);
         if (match) {
           if (match.actionId === 'swap-target') {
             e.preventDefault();
-            setActiveSwatchTarget((prev) => {
-              const next = prev === 'fill' ? 'stroke' : 'fill';
-              editor.setStatusMessage(`Active Swatch: ${next === 'fill' ? 'Fill' : 'Stroke'}`);
-              return next;
-            });
+            const next = activeSwatchTarget === 'fill' ? 'stroke' : 'fill';
+            setActiveSwatchTarget(next);
+            editor.setStatusMessage(`Active Swatch: ${next === 'fill' ? 'Fill' : 'Stroke'}`);
             return;
           }
           if (match.actionId === 'swap-colors') {
@@ -5430,11 +5417,9 @@ export default function App() {
           if (manager) {
             await manager.dispatch({ type: 'RECOVERY_DISCARDED', sessionId });
           }
-          setCrashSessions((prev) => {
-            const next = prev.filter((s) => s.sessionId !== sessionId);
-            if (next.length === 0) setCrashDialogOpen(false);
-            return next;
-          });
+          const remaining = crashSessions.filter((s) => s.sessionId !== sessionId);
+          setCrashSessions(remaining);
+          if (remaining.length === 0) setCrashDialogOpen(false);
           editor.setStatusMessage('Discarded recovery session');
         }}
         onRecover={async (sessionId) => {
@@ -5454,11 +5439,9 @@ export default function App() {
             }
             openDocumentInTab(report.recoveredDoc, 'Recovered Session');
             setIsHomeView(false);
-            setCrashSessions((prev) => {
-              const next = prev.filter((s) => s.sessionId !== sessionId);
-              if (next.length === 0) setCrashDialogOpen(false);
-              return next;
-            });
+            const remaining = crashSessions.filter((s) => s.sessionId !== sessionId);
+            setCrashSessions(remaining);
+            if (remaining.length === 0) setCrashDialogOpen(false);
             editor.setStatusMessage(
               report.warnings.length > 0
                 ? `Recovered session (${report.warnings.length} warning(s))`
