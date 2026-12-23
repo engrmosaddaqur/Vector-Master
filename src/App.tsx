@@ -27,6 +27,7 @@ import { TemplateStudioModal, TemplateStudioTab } from './components/TemplateStu
 import { ContextRibbon } from './components/ContextRibbon';
 import { StudioRibbon } from './components/StudioRibbon';
 import {
+  DEFAULT_MODULAR_TOOLBARS,
   ModularToolbarConfig,
   ModularToolbarId,
   ModularToolbarsDock,
@@ -175,6 +176,24 @@ import {
   SwatchesPanel,
 } from './panels/CoreDesignPanels';
 import { RightDockPanels } from './panels/RightDockPanels';
+import { DockDropOverlay } from './components/DockDropOverlay';
+import {
+  DockDropZone,
+  DockSide,
+  FourSideDockState,
+  ToolsDockSide,
+  ToolsDockState,
+  bringFloatingPanelToFront,
+  createDefaultFourSideDockState,
+  createDefaultToolsDockState,
+  detectDockDropZone,
+  loadFourSideDockState,
+  loadToolsDockState,
+  movePanelToDockZone,
+  saveFourSideDockState,
+  saveToolsDockState,
+  updateFloatingPanelBounds,
+} from './engine/dockLayoutSchema';
 import { GRADIENT_PRESETS, OBJECT_STYLE_PRESETS } from './presets/presetsData';
 import { getToolById } from './tools/toolDefinitions';
 
@@ -353,6 +372,240 @@ export default function App() {
   const [panelsCollapsed, setPanelsCollapsed] = useState<boolean>(false);
   const [panelDockSide, setPanelDockSide] = useState<'left' | 'right'>('right');
   const [panelFloating, setPanelFloating] = useState<boolean>(false);
+  const [fourSideDock, setFourSideDock] = useState<FourSideDockState>(() => loadFourSideDockState());
+  const [toolsDock, setToolsDock] = useState<ToolsDockState>(() => loadToolsDockState());
+  const [restorePanelsNonce, setRestorePanelsNonce] = useState<number>(0);
+  const workspaceContainerRef = useRef<HTMLDivElement | null>(null);
+  const [activePanelDrag, setActivePanelDrag] = useState<{
+    panelId: PanelId;
+    label: string;
+    kind: 'docked' | 'floating';
+    cursorX: number;
+    cursorY: number;
+    hoveredZone: DockDropZone | null;
+    originPos?: { x: number; y: number };
+  } | null>(null);
+
+  useEffect(() => {
+    saveFourSideDockState(fourSideDock);
+  }, [fourSideDock]);
+
+  useEffect(() => {
+    saveToolsDockState(toolsDock);
+  }, [toolsDock]);
+
+  useEffect(() => {
+    if (!activePanelDrag) return;
+    const onMove = (ev: PointerEvent) => {
+      const rect = workspaceContainerRef.current?.getBoundingClientRect();
+      const zone = rect
+        ? detectDockDropZone(ev.clientX, ev.clientY, {
+            left: rect.left,
+            top: rect.top,
+            width: rect.width,
+            height: rect.height,
+          })
+        : 'float';
+      setActivePanelDrag((prev) =>
+        prev
+          ? {
+              ...prev,
+              cursorX: ev.clientX,
+              cursorY: ev.clientY,
+              hoveredZone: zone,
+            }
+          : null
+      );
+    };
+    const onUp = (ev: PointerEvent) => {
+      const rect = workspaceContainerRef.current?.getBoundingClientRect();
+      const dropZone: DockDropZone =
+        (rect
+          ? detectDockDropZone(ev.clientX, ev.clientY, {
+              left: rect.left,
+              top: rect.top,
+              width: rect.width,
+              height: rect.height,
+            })
+          : null) ?? 'float';
+      const floatX = Math.max(12, Math.min(window.innerWidth - 328, ev.clientX - 140));
+      const floatY = Math.max(48, Math.min(window.innerHeight - 120, ev.clientY - 20));
+      setFourSideDock((prev) => movePanelToDockZone(prev, activePanelDrag.panelId, dropZone, { x: floatX, y: floatY }));
+      if (dropZone === 'left' || dropZone === 'right') {
+        setPanelDockSide(dropZone);
+      }
+      editor.setActiveRightPanel(activePanelDrag.panelId);
+      editor.setStatusMessage(
+        dropZone === 'float'
+          ? `${activePanelDrag.label} floating`
+          : `${activePanelDrag.label} docked to ${dropZone.charAt(0).toUpperCase() + dropZone.slice(1)}`
+      );
+      setActivePanelDrag(null);
+    };
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setActivePanelDrag(null);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [activePanelDrag, editor]);
+
+  const handleMovePanelToZone = useCallback(
+    (panelId: PanelId, zone: DockDropZone, floatPos?: { x: number; y: number }) => {
+      setFourSideDock((prev) => movePanelToDockZone(prev, panelId, zone, floatPos));
+      if (zone === 'left' || zone === 'right') {
+        setPanelDockSide(zone);
+      }
+      editor.setActiveRightPanel(panelId);
+    },
+    [editor]
+  );
+
+  const handleStartPanelDrag = useCallback(
+    (
+      panelId: PanelId,
+      label: string,
+      clientX: number,
+      clientY: number,
+      kind: 'docked' | 'floating' = 'docked',
+      originPos?: { x: number; y: number }
+    ) => {
+      const rect = workspaceContainerRef.current?.getBoundingClientRect();
+      const zone = rect
+        ? detectDockDropZone(clientX, clientY, {
+            left: rect.left,
+            top: rect.top,
+            width: rect.width,
+            height: rect.height,
+          })
+        : 'float';
+      setActivePanelDrag({
+        panelId,
+        label,
+        kind,
+        cursorX: clientX,
+        cursorY: clientY,
+        hoveredZone: zone,
+        originPos,
+      });
+    },
+    []
+  );
+
+  const handleResetAllDocks = useCallback(() => {
+    setFourSideDock(createDefaultFourSideDockState('right'));
+    setPanelDockSide('right');
+    setPanelsCollapsed(false);
+    setPanelFloating(false);
+  }, []);
+
+  const handleRestoreAllPanels = useCallback(() => {
+    setFourSideDock(createDefaultFourSideDockState('right'));
+    setToolsDock(createDefaultToolsDockState());
+    setToolsLayout('vertical');
+    setToolsCollapsed(false);
+    setPanelDockSide('right');
+    setPanelsCollapsed(false);
+    setPanelFloating(false);
+    setRibbonCollapsed(false);
+    setModularToolbars(DEFAULT_MODULAR_TOOLBARS);
+    saveModularToolbarsState(DEFAULT_MODULAR_TOOLBARS);
+    try {
+      window.localStorage.setItem('vm_tools_layout_v1', 'vertical');
+      window.localStorage.removeItem('vm_dock_layout_v1');
+      window.localStorage.setItem('vm_dock_pinned_v1', 'true');
+    } catch {
+      // ignore storage errors
+    }
+    setRestorePanelsNonce((n) => n + 1);
+    editor.setActiveRightPanel('layers');
+    editor.setStatusMessage('All panels restored to default arrangement');
+  }, [editor]);
+
+  const handleChangeToolsDockPosition = useCallback(
+    (dock: ToolsDockSide, pos?: { x: number; y: number }) => {
+      setToolsDock((prev) => ({
+        ...prev,
+        dock,
+        ...(pos ? { x: Math.max(8, Math.round(pos.x)), y: Math.max(40, Math.round(pos.y)) } : {}),
+      }));
+      if (dock === 'float') setToolsCollapsed(false);
+      editor.setStatusMessage(
+        dock === 'float'
+          ? 'Tools panel floating (drag edge to resize or snap back to dock)'
+          : `Tools panel docked to ${dock.charAt(0).toUpperCase() + dock.slice(1)}`
+      );
+    },
+    [editor]
+  );
+
+  const handleChangeToolsFloatingBounds = useCallback(
+    (patch: { x?: number; y?: number; width?: number; height?: number }) => {
+      setToolsDock((prev) => ({
+        ...prev,
+        ...(patch.x !== undefined ? { x: Math.max(8, Math.round(patch.x)) } : {}),
+        ...(patch.y !== undefined ? { y: Math.max(40, Math.round(patch.y)) } : {}),
+        ...(patch.width !== undefined ? { width: Math.max(48, Math.min(280, Math.round(patch.width))) } : {}),
+        ...(patch.height !== undefined ? { height: Math.max(220, Math.min(920, Math.round(patch.height))) } : {}),
+      }));
+    },
+    []
+  );
+
+  const handleUpdateFloatingBounds = useCallback(
+    (panelId: PanelId, patch: { x?: number; y?: number; width?: number; height?: number }) => {
+      setFourSideDock((prev) => updateFloatingPanelBounds(prev, panelId, patch));
+    },
+    []
+  );
+
+  const handleBringFloatingToFront = useCallback((panelId: PanelId) => {
+    setFourSideDock((prev) => bringFloatingPanelToFront(prev, panelId));
+  }, []);
+
+  const handleToggleFloatingShade = useCallback((panelId: PanelId) => {
+    setFourSideDock((prev) => ({
+      ...prev,
+      floating: prev.floating.map((f) =>
+        f.panelId === panelId ? { ...f, shaded: !f.shaded } : f
+      ),
+    }));
+  }, []);
+
+  const handleSetDockSize = useCallback((side: DockSide, size: number) => {
+    setFourSideDock((prev) => ({
+      ...prev,
+      sizes: { ...prev.sizes, [side]: size },
+    }));
+  }, []);
+
+  const handleSetDockCollapsed = useCallback((side: DockSide, collapsed: boolean) => {
+    setFourSideDock((prev) => ({
+      ...prev,
+      collapsed: { ...prev.collapsed, [side]: collapsed },
+    }));
+    if (side === panelDockSide) setPanelsCollapsed(collapsed);
+  }, [panelDockSide]);
+
+  const handleSetDockPinned = useCallback((side: DockSide, pinned: boolean) => {
+    setFourSideDock((prev) => ({
+      ...prev,
+      pinned: { ...prev.pinned, [side]: pinned },
+    }));
+  }, []);
+
+  const handleSetDockActiveTab = useCallback((side: DockSide, panelId: PanelId) => {
+    setFourSideDock((prev) => ({
+      ...prev,
+      activeTab: { ...prev.activeTab, [side]: panelId },
+    }));
+  }, []);
+
   const [ribbonCollapsed, setRibbonCollapsed] = useState<boolean>(false);
   const [pdfRibbonCollapsed, setPdfRibbonCollapsed] = useState<boolean>(false);
   const [showStandardToolbar, setShowStandardToolbar] = useState<boolean>(true);
@@ -1050,16 +1303,32 @@ export default function App() {
     setPanelDockSide(side);
     setPanelsCollapsed(false);
     setPanelFloating(false);
+    setFourSideDock((prev) => createDefaultFourSideDockState(side));
   }, []);
 
   const handleTogglePanelsCollapse = useCallback(() => {
-    setPanelsCollapsed((v) => !v);
-  }, []);
+    setPanelsCollapsed((v) => {
+      const next = !v;
+      setFourSideDock((prev) => ({
+        ...prev,
+        collapsed: { ...prev.collapsed, [panelDockSide]: next },
+      }));
+      return next;
+    });
+  }, [panelDockSide]);
 
   const handleTogglePanelFloating = useCallback(() => {
-    setPanelFloating((v) => !v);
+    setPanelFloating((v) => {
+      const next = !v;
+      if (next) {
+        setFourSideDock((prev) => movePanelToDockZone(prev, editor.activeRightPanel, 'float'));
+      } else {
+        setFourSideDock((prev) => movePanelToDockZone(prev, editor.activeRightPanel, panelDockSide));
+      }
+      return false;
+    });
     setPanelsCollapsed(false);
-  }, []);
+  }, [editor.activeRightPanel, panelDockSide]);
 
   const handleRefreshCustomFontsCallback = useCallback(() => {
     void refreshCustomFonts();
@@ -2927,6 +3196,9 @@ export default function App() {
         case 'dock:toggle-tools':
           setToolsCollapsed((v) => !v);
           break;
+        case 'dock:float-tools':
+          handleChangeToolsDockPosition(toolsDock.dock === 'float' ? 'left' : 'float', { x: 96, y: 120 });
+          break;
         case 'dock:toggle-panels':
           setPanelsCollapsed((v) => !v);
           break;
@@ -2934,25 +3206,17 @@ export default function App() {
           setRibbonCollapsed((v) => !v);
           break;
         case 'dock:side-left':
-          setPanelDockSide('left');
-          setPanelsCollapsed(false);
-          setPanelFloating(false);
+          handleChangeDockSide('left');
           break;
         case 'dock:side-right':
-          setPanelDockSide('right');
-          setPanelsCollapsed(false);
-          setPanelFloating(false);
+          handleChangeDockSide('right');
           break;
         case 'dock:toggle-float':
-          setPanelFloating((v) => !v);
-          setPanelsCollapsed(false);
+          handleTogglePanelFloating();
           break;
         case 'dock:reset':
-          setToolsCollapsed(false);
-          setPanelsCollapsed(false);
-          setRibbonCollapsed(false);
-          setPanelDockSide('right');
-          setPanelFloating(false);
+        case 'panel:restore-all':
+          handleRestoreAllPanels();
           break;
         case 'pf:unite':
         case 'pf:subtract':
@@ -3051,7 +3315,18 @@ export default function App() {
           break;
       }
     },
-    [activeTabId, closeTab, editor, handleExitApplication, performLocalSave]
+    [
+      activeTabId,
+      closeTab,
+      editor,
+      handleChangeDockSide,
+      handleChangeToolsDockPosition,
+      handleExitApplication,
+      handleRestoreAllPanels,
+      handleTogglePanelFloating,
+      performLocalSave,
+      toolsDock.dock,
+    ]
   );
 
   const handleOpenVmpFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -3979,108 +4254,129 @@ export default function App() {
             <>
               {/* Middle Creative Workspace */}
               {(() => {
-                const panelDockNode = !editor.view.presentationMode ? (
-                  <RightDockPanels
-                    doc={editor.doc}
-                    activeArtboard={editor.activeArtboard}
-                    selectedObjects={editor.selectedObjects}
-                    selectedIds={editor.selectedIds}
-                    setSelectedIds={editor.setSelectedIds}
-                    activeTool={editor.activeTool}
-                    history={editor.history}
-                    historyIndex={editor.historyIndex}
-                    onJumpHistory={editor.jumpToHistory}
-                    openPanels={editor.openPanels}
-                    activeRightPanel={editor.activeRightPanel}
-                    setActiveRightPanel={editor.setActiveRightPanel}
-                    panelFocusNonce={editor.panelFocusNonce}
-                    onTogglePanel={editor.togglePanel}
-                    onCommitDoc={editor.commitDoc}
-                    onMutateDocSilent={editor.mutateDocSilent}
-                    onUpdateSelected={editor.updateSelectedObjects}
-                    onAddObjects={editor.addObjects}
-                    onAlign={editor.alignSelected}
-                    onDistribute={editor.distributeSelected}
-                    onPathfinder={editor.applyPathfinder}
-                    onUngroup={editor.ungroupSelected}
-                    onSelectShapeBuilder={() => editor.setActiveTool('shape-builder')}
-                    onMakeClippingMask={editor.createClippingMask}
-                    activeEditingMode={activeEditingMode}
-                    view={editor.view}
-                    setView={editor.setView}
-                    onZoomFit={editor.zoomToFit}
-                    onApplyGradient={editor.applyGradientPreset}
-                    onApplyPalette={editor.applyColorPaletteToSelection}
-                    onAddLayer={editor.addLayer}
-                    onDeleteLayer={editor.deleteLayer}
-                    onDuplicateLayer={editor.duplicateLayer}
-                    onAddArtboard={editor.addArtboard}
-                    onExpandToPaths={editor.expandSelectedToPaths}
-                    onStatus={editor.setStatusMessage}
-                    defaultFillColor={editor.toolOptions.defaultFill}
-                    defaultStrokeColor={editor.toolOptions.defaultStroke}
-                    defaultStrokeWidth={editor.toolOptions.strokeWidth}
-                    defaultFillNone={editor.toolOptions.defaultFillNone}
-                    defaultStrokeNone={editor.toolOptions.defaultStrokeNone}
-                    activeSwatchTarget={activeSwatchTarget}
-                    onChangeSwatchTarget={setActiveSwatchTarget}
-                    onSwapDefaultColors={swapDefaultOrSelectionColors}
-                    onChangeDefaultFill={handleChangeDefaultFill}
-                    onChangeDefaultStroke={handleChangeDefaultStroke}
-                    onChangeDefaultStrokeWidth={handleChangeDefaultStrokeWidth}
-                    dockSide={panelDockSide}
-                    onChangeDockSide={handleChangeDockSide}
-                    collapsed={panelsCollapsed}
-                    onToggleCollapse={handleTogglePanelsCollapse}
-                    floating={panelFloating}
-                    onToggleFloating={handleTogglePanelFloating}
-                    onOffsetPath={editor.offsetSelectedPath}
-                    onOutlineStroke={editor.outlineSelectedStroke}
-                    onSimplifyPath={editor.simplifySelectedPath}
-                    onUpdateBlendSteps={editor.updateBlendSteps}
-                    onCreateSymbol={editor.createSymbolFromSelection}
-                    onInsertSymbol={editor.insertSymbolInstance}
-                    onSyncSymbol={editor.syncSymbolInstances}
-                    onUnlinkSymbol={editor.unlinkSymbolInstance}
-                    customFontFamilies={customFontFamilies}
-                    onRefreshCustomFonts={handleRefreshCustomFontsCallback}
-                    onOpenPrint={handleOpenPrintModal}
-                    onApplyLiveCompound={editor.applyLiveCompoundBoolean}
-                    onApplyWarpPreset={editor.applyWarpPreset}
-                    onApplyPathDistortEffect={editor.applyPathDistortEffect}
-                    onReplaceDoc={editor.replaceDocument}
-                    liveSyncEnabled={editor.liveSyncEnabled}
-                    onToggleLiveSync={handleToggleLiveSync}
-                    onOpenRecolor={handleOpenRecolorModal}
-                    onCreatePattern={editor.createPatternFromSelected}
-                    onUpdateGlobalSwatch={editor.updateGlobalSwatchColor}
-                    onJoinPaths={editor.joinSelectedPaths}
-                    onAverageAnchors={editor.averageSelectedAnchors}
-                    onAddAnchorPoints={editor.addAnchorPointsSelected}
-                    onSplitIntoGrid={editor.splitSelectedIntoGrid}
-                    onExpandAppearance={editor.expandSelectedAppearance}
-                    onConvertLivePaint={editor.convertSelectionToLivePaint}
-                    onApplyGraphicStyle={editor.applyGraphicStyle}
-                    onSaveGraphicStyle={editor.saveGraphicStyleFromSelection}
-                    onLinkTextFrames={editor.linkThreadedTextFrames}
-                    onExpandRepeatGroup={editor.expandSelectedRepeatGroup}
-                    onFlipIntertwineCrossing={editor.flipIntertwineCrossing}
-                    onUpdateGraphObjectData={editor.updateGraphObjectData}
-                    onRunScript={editor.runScriptOnDocument}
-                    selectedAnchor={editor.selectedAnchor}
-                    setSelectedAnchor={editor.setSelectedAnchor}
-                    selectedAnchors={editor.selectedAnchors}
-                    setSelectedAnchors={editor.setSelectedAnchors}
-                    onUpdateSelectedVertex={editor.updateSelectedVertex}
-                    onSetAnchorsPointType={editor.setSelectedAnchorsPointType}
-                    onDeleteSelectedAnchors={editor.deleteSelectedAnchors}
-                    onAlignSelectedAnchors={editor.alignSelectedAnchors}
-                    onTransformPathTopology={editor.transformSelectedPathTopology}
-                    onSelectAdjacentVertex={editor.selectAdjacentVertex}
-                    onRoundAnchorCorners={editor.roundAnchorCorners}
-                    onSmoothAnchorPoint={editor.smoothAnchorPoint}
-                  />
-                ) : null;
+                const dockSharedProps = {
+                  doc: editor.doc,
+                  activeArtboard: editor.activeArtboard,
+                  selectedObjects: editor.selectedObjects,
+                  selectedIds: editor.selectedIds,
+                  setSelectedIds: editor.setSelectedIds,
+                  activeTool: editor.activeTool,
+                  history: editor.history,
+                  historyIndex: editor.historyIndex,
+                  onJumpHistory: editor.jumpToHistory,
+                  openPanels: editor.openPanels,
+                  activeRightPanel: editor.activeRightPanel,
+                  setActiveRightPanel: editor.setActiveRightPanel,
+                  panelFocusNonce: editor.panelFocusNonce,
+                  onTogglePanel: editor.togglePanel,
+                  onCommitDoc: editor.commitDoc,
+                  onMutateDocSilent: editor.mutateDocSilent,
+                  onUpdateSelected: editor.updateSelectedObjects,
+                  onAddObjects: editor.addObjects,
+                  onAlign: editor.alignSelected,
+                  onDistribute: editor.distributeSelected,
+                  onPathfinder: editor.applyPathfinder,
+                  onUngroup: editor.ungroupSelected,
+                  onSelectShapeBuilder: () => editor.setActiveTool('shape-builder'),
+                  onMakeClippingMask: editor.createClippingMask,
+                  activeEditingMode,
+                  view: editor.view,
+                  setView: editor.setView,
+                  onZoomFit: editor.zoomToFit,
+                  onApplyGradient: editor.applyGradientPreset,
+                  onApplyPalette: editor.applyColorPaletteToSelection,
+                  onAddLayer: editor.addLayer,
+                  onDeleteLayer: editor.deleteLayer,
+                  onDuplicateLayer: editor.duplicateLayer,
+                  onAddArtboard: editor.addArtboard,
+                  onExpandToPaths: editor.expandSelectedToPaths,
+                  onStatus: editor.setStatusMessage,
+                  defaultFillColor: editor.toolOptions.defaultFill,
+                  defaultStrokeColor: editor.toolOptions.defaultStroke,
+                  defaultStrokeWidth: editor.toolOptions.strokeWidth,
+                  defaultFillNone: editor.toolOptions.defaultFillNone,
+                  defaultStrokeNone: editor.toolOptions.defaultStrokeNone,
+                  activeSwatchTarget,
+                  onChangeSwatchTarget: setActiveSwatchTarget,
+                  onSwapDefaultColors: swapDefaultOrSelectionColors,
+                  onChangeDefaultFill: handleChangeDefaultFill,
+                  onChangeDefaultStroke: handleChangeDefaultStroke,
+                  onChangeDefaultStrokeWidth: handleChangeDefaultStrokeWidth,
+                  dockSide: panelDockSide,
+                  onChangeDockSide: handleChangeDockSide,
+                  collapsed: panelsCollapsed,
+                  onToggleCollapse: handleTogglePanelsCollapse,
+                  floating: panelFloating,
+                  onToggleFloating: handleTogglePanelFloating,
+                  onOffsetPath: editor.offsetSelectedPath,
+                  onOutlineStroke: editor.outlineSelectedStroke,
+                  onSimplifyPath: editor.simplifySelectedPath,
+                  onUpdateBlendSteps: editor.updateBlendSteps,
+                  onCreateSymbol: editor.createSymbolFromSelection,
+                  onInsertSymbol: editor.insertSymbolInstance,
+                  onSyncSymbol: editor.syncSymbolInstances,
+                  onUnlinkSymbol: editor.unlinkSymbolInstance,
+                  customFontFamilies,
+                  onRefreshCustomFonts: handleRefreshCustomFontsCallback,
+                  onOpenPrint: handleOpenPrintModal,
+                  onApplyLiveCompound: editor.applyLiveCompoundBoolean,
+                  onApplyWarpPreset: editor.applyWarpPreset,
+                  onApplyPathDistortEffect: editor.applyPathDistortEffect,
+                  onReplaceDoc: editor.replaceDocument,
+                  liveSyncEnabled: editor.liveSyncEnabled,
+                  onToggleLiveSync: handleToggleLiveSync,
+                  onOpenRecolor: handleOpenRecolorModal,
+                  onCreatePattern: editor.createPatternFromSelected,
+                  onUpdateGlobalSwatch: editor.updateGlobalSwatchColor,
+                  onJoinPaths: editor.joinSelectedPaths,
+                  onAverageAnchors: editor.averageSelectedAnchors,
+                  onAddAnchorPoints: editor.addAnchorPointsSelected,
+                  onSplitIntoGrid: editor.splitSelectedIntoGrid,
+                  onExpandAppearance: editor.expandSelectedAppearance,
+                  onConvertLivePaint: editor.convertSelectionToLivePaint,
+                  onApplyGraphicStyle: editor.applyGraphicStyle,
+                  onSaveGraphicStyle: editor.saveGraphicStyleFromSelection,
+                  onLinkTextFrames: editor.linkThreadedTextFrames,
+                  onExpandRepeatGroup: editor.expandSelectedRepeatGroup,
+                  onFlipIntertwineCrossing: editor.flipIntertwineCrossing,
+                  onUpdateGraphObjectData: editor.updateGraphObjectData,
+                  onRunScript: editor.runScriptOnDocument,
+                  selectedAnchor: editor.selectedAnchor,
+                  setSelectedAnchor: editor.setSelectedAnchor,
+                  selectedAnchors: editor.selectedAnchors,
+                  setSelectedAnchors: editor.setSelectedAnchors,
+                  onUpdateSelectedVertex: editor.updateSelectedVertex,
+                  onSetAnchorsPointType: editor.setSelectedAnchorsPointType,
+                  onDeleteSelectedAnchors: editor.deleteSelectedAnchors,
+                  onAlignSelectedAnchors: editor.alignSelectedAnchors,
+                  onTransformPathTopology: editor.transformSelectedPathTopology,
+                  onSelectAdjacentVertex: editor.selectAdjacentVertex,
+                  onRoundAnchorCorners: editor.roundAnchorCorners,
+                  onSmoothAnchorPoint: editor.smoothAnchorPoint,
+                  dockManager: fourSideDock,
+                  onMovePanelToZone: handleMovePanelToZone,
+                  onStartPanelDrag: handleStartPanelDrag,
+                  onResetAllDocks: handleResetAllDocks,
+                  onRestoreAllPanels: handleRestoreAllPanels,
+                  restoreNonce: restorePanelsNonce,
+                  onToggleFloatingShade: handleToggleFloatingShade,
+                  onUpdateFloatingBounds: handleUpdateFloatingBounds,
+                  onBringFloatingToFront: handleBringFloatingToFront,
+                  onSetDockSize: handleSetDockSize,
+                  onSetDockCollapsed: handleSetDockCollapsed,
+                  onSetDockPinned: handleSetDockPinned,
+                  onSetDockActiveTab: handleSetDockActiveTab,
+                };
+                const totalDocked =
+                  fourSideDock.order.left.length +
+                  fourSideDock.order.right.length +
+                  fourSideDock.order.top.length +
+                  fourSideDock.order.bottom.length;
+                const leftDockPanels = fourSideDock.order.left;
+                const rightDockPanels =
+                  totalDocked === 0 ? undefined : fourSideDock.order.right;
+                const topDockPanels = fourSideDock.order.top;
+                const bottomDockPanels = fourSideDock.order.bottom;
 
                 const toolsSidebarNode = !editor.view.presentationMode ? (
                   <ToolsSidebar
@@ -4137,14 +4433,27 @@ export default function App() {
                     onChangeLayoutMode={handleChangeToolsLayout}
                     screenMode={screenMode}
                     onCycleScreenMode={cycleScreenMode}
+                    dockPosition={toolsDock.dock}
+                    floatingBounds={{
+                      x: toolsDock.x,
+                      y: toolsDock.y,
+                      width: toolsDock.width,
+                      height: toolsDock.height,
+                    }}
+                    onChangeDockPosition={handleChangeToolsDockPosition}
+                    onChangeFloatingBounds={handleChangeToolsFloatingBounds}
+                    onRestoreAllPanels={handleRestoreAllPanels}
                   />
                 ) : null;
 
                 return (
-                  <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-                    {toolsLayout === 'horizontal-rows' && toolsSidebarNode}
+                  <div ref={workspaceContainerRef} className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
+                    {toolsLayout === 'horizontal-rows' && toolsDock.dock !== 'float' && toolsSidebarNode}
+                    {!editor.view.presentationMode && topDockPanels.length > 0 && (
+                      <RightDockPanels {...dockSharedProps} dockSlot="top" dockPanels={topDockPanels} />
+                    )}
                     <div className="flex-1 min-h-0 flex overflow-hidden">
-                      {toolsLayout === 'vertical' && toolsSidebarNode}
+                      {toolsLayout === 'vertical' && toolsDock.dock === 'left' && toolsSidebarNode}
                       {!editor.view.presentationMode && (
                         <ModularToolbarsDock
                           dock="left"
@@ -4156,7 +4465,9 @@ export default function App() {
                         />
                       )}
 
-                    {panelDockSide === 'left' && panelDockNode}
+                    {!editor.view.presentationMode && leftDockPanels.length > 0 && (
+                      <RightDockPanels {...dockSharedProps} dockSlot="left" dockPanels={leftDockPanels} />
+                    )}
 
                     {/* Central Document Viewport: Tabs above Infinite Pasteboard Canvas */}
                     <div
@@ -4373,6 +4684,8 @@ export default function App() {
                             { id: 'toolbar:drawing', label: 'Toggle Drawing Toolbar', category: 'Toolbar' },
                             { id: 'toolbar:modify', label: 'Toggle Modify Toolbar', category: 'Toolbar' },
                             { id: 'toolbar:annotation', label: 'Toggle Annotation Toolbar', category: 'Toolbar' },
+                            { id: 'dock:float-tools', label: 'Float / Dock Tools Panel', category: 'Workspace' },
+                            { id: 'dock:reset', label: 'Restore All Panels', category: 'Workspace' },
                           ] as CommandSuggestion[]}
                           onRunCommand={(cmdId, label) => {
                             if (cmdId === 'align:center') editor.alignSelected('center', true);
@@ -4407,7 +4720,10 @@ export default function App() {
                           onChangeConfig={handleChangeModularToolbar}
                         />
                       )}
-                      {panelDockSide === 'right' && panelDockNode}
+                      {!editor.view.presentationMode && (totalDocked === 0 || (rightDockPanels && rightDockPanels.length > 0)) && (
+                        <RightDockPanels {...dockSharedProps} dockSlot="right" dockPanels={rightDockPanels} />
+                      )}
+                      {toolsLayout === 'vertical' && toolsDock.dock === 'right' && toolsSidebarNode}
                       {!editor.view.presentationMode && (
                         <ModularToolbarsDock
                           dock="float"
@@ -4419,6 +4735,20 @@ export default function App() {
                         />
                       )}
                     </div>
+                    {!editor.view.presentationMode && bottomDockPanels.length > 0 && (
+                      <RightDockPanels {...dockSharedProps} dockSlot="bottom" dockPanels={bottomDockPanels} />
+                    )}
+                    {toolsDock.dock === 'float' && toolsSidebarNode}
+                    {!editor.view.presentationMode && fourSideDock.floating.length > 0 && (
+                      <RightDockPanels {...dockSharedProps} dockSlot="floating" />
+                    )}
+                    <DockDropOverlay
+                      active={Boolean(activePanelDrag)}
+                      hoveredZone={activePanelDrag?.hoveredZone ?? null}
+                      dragLabel={activePanelDrag?.label ?? ''}
+                      cursorX={activePanelDrag?.cursorX ?? 0}
+                      cursorY={activePanelDrag?.cursorY ?? 0}
+                    />
                   </div>
                 );
               })()}

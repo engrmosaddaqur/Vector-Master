@@ -47,6 +47,8 @@ export interface ModularToolbarConfig {
   dock: ToolbarDockPosition;
   x: number;
   y: number;
+  width?: number;
+  height?: number;
   hiddenItems: string[];
 }
 
@@ -174,16 +176,35 @@ const ModularToolbarStrip: React.FC<ModularToolbarStripProps> = ({
   const def = TOOLBAR_DEFS[id];
   const [customizeOpen, setCustomizeOpen] = useState(false);
   const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
+  const resizeRef = useRef<{ startX: number; startY: number; origW: number; origH: number } | null>(null);
+  const [snapEdge, setSnapEdge] = useState<'left' | 'right' | null>(null);
+  const [isResizing, setIsResizing] = useState(false);
 
   useEffect(() => {
     const onMove = (e: PointerEvent) => {
+      if (resizeRef.current) {
+        const nextW = Math.max(46, Math.min(220, resizeRef.current.origW + (e.clientX - resizeRef.current.startX)));
+        const nextH = Math.max(120, Math.min(window.innerHeight - 100, resizeRef.current.origH + (e.clientY - resizeRef.current.startY)));
+        onChangeConfig(id, { width: Math.round(nextW), height: Math.round(nextH) });
+        return;
+      }
       if (!dragRef.current) return;
       const nx = Math.max(8, Math.min(window.innerWidth - 68, dragRef.current.origX + (e.clientX - dragRef.current.startX)));
       const ny = Math.max(60, Math.min(window.innerHeight - 120, dragRef.current.origY + (e.clientY - dragRef.current.startY)));
       onChangeConfig(id, { x: nx, y: ny });
+      if (e.clientX <= 42) setSnapEdge('left');
+      else if (e.clientX >= window.innerWidth - 42) setSnapEdge('right');
+      else setSnapEdge(null);
     };
-    const onUp = () => {
+    const onUp = (e: PointerEvent) => {
+      if (dragRef.current) {
+        if (e.clientX <= 42) onChangeConfig(id, { dock: 'left' });
+        else if (e.clientX >= window.innerWidth - 42) onChangeConfig(id, { dock: 'right' });
+      }
       dragRef.current = null;
+      resizeRef.current = null;
+      setSnapEdge(null);
+      setIsResizing(false);
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
@@ -196,18 +217,43 @@ const ModularToolbarStrip: React.FC<ModularToolbarStripProps> = ({
   if (!config.visible) return null;
 
   const isFloating = config.dock === 'float';
+  const floatW = Math.max(46, Math.min(220, config.width ?? 48));
+  const floatH = config.height ? Math.max(120, Math.min(760, config.height)) : undefined;
+  const floatCols = isFloating ? Math.max(1, Math.min(6, Math.floor((floatW - 10) / 30))) : 1;
   const visibleItems = def.items.filter((it) => !config.hiddenItems.includes(it.id));
 
   const wrapperClass = isFloating
-    ? 'fixed z-[75] w-11 rounded-lg border border-[var(--vm-border)] bg-[var(--vm-bg-panel)] shadow-2xl flex flex-col items-center py-1 select-none vm-menu-pop'
+    ? `fixed z-[75] rounded-lg border ${
+        isResizing ? 'border-sky-400/80' : 'border-[var(--vm-border)]'
+      } bg-[var(--vm-bg-panel)] shadow-2xl flex flex-col items-center py-1 select-none vm-menu-pop`
     : 'w-10 shrink-0 bg-[var(--vm-bg-panel)] border-x border-[var(--vm-border)]/70 flex flex-col items-center py-1 select-none overflow-y-auto no-scrollbar vm-panel-content-enter';
 
   return (
-    <aside
-      aria-label={`${def.title} Toolbar`}
-      className={wrapperClass}
-      style={isFloating ? { left: config.x, top: config.y } : undefined}
-    >
+    <>
+      {snapEdge && (
+        <div
+          aria-hidden="true"
+          className={`fixed top-12 bottom-6 w-12 z-[115] pointer-events-none bg-sky-500/20 border-2 border-sky-400/85 ${
+            snapEdge === 'left' ? 'left-0 rounded-r-md' : 'right-0 rounded-l-md'
+          }`}
+        />
+      )}
+      <aside
+        aria-label={`${def.title} Toolbar`}
+        data-modular-toolbar={id}
+        data-toolbar-dock={config.dock}
+        className={wrapperClass}
+        style={
+          isFloating
+            ? {
+                left: config.x,
+                top: config.y,
+                width: floatW,
+                ...(floatH ? { height: floatH } : {}),
+              }
+            : undefined
+        }
+      >
       {/* Header / Drag Handle */}
       <div
         onPointerDown={(e) => {
@@ -262,7 +308,14 @@ const ModularToolbarStrip: React.FC<ModularToolbarStripProps> = ({
       </div>
 
       {/* Tool Icons */}
-      <div className="flex flex-col items-center gap-0.5 w-full px-1">
+      <div
+        className={
+          isFloating
+            ? 'grid gap-0.5 w-full px-1 flex-1 min-h-0 overflow-y-auto justify-items-center content-start'
+            : 'flex flex-col items-center gap-0.5 w-full px-1'
+        }
+        style={isFloating ? { gridTemplateColumns: `repeat(${floatCols}, minmax(0, 1fr))` } : undefined}
+      >
         {visibleItems.map((it) => {
           const isActive = Boolean(it.toolId && it.toolId === activeTool && !it.actionId);
           return (
@@ -327,7 +380,30 @@ const ModularToolbarStrip: React.FC<ModularToolbarStripProps> = ({
           </div>
         </div>
       )}
-    </aside>
+      {isFloating && (
+        <div
+          data-toolbar-resize-handle={id}
+          onPointerDown={(e) => {
+            e.stopPropagation();
+            e.preventDefault();
+            setIsResizing(true);
+            resizeRef.current = {
+              startX: e.clientX,
+              startY: e.clientY,
+              origW: floatW,
+              origH: floatH ?? 300,
+            };
+          }}
+          title="Drag to resize toolbar"
+          className="absolute -right-0.5 -bottom-0.5 w-3.5 h-3.5 cursor-nwse-resize z-30 flex items-end justify-end p-0.5 text-[var(--vm-text-muted)] hover:text-sky-400"
+        >
+          <svg viewBox="0 0 10 10" className="w-2.5 h-2.5" aria-hidden="true">
+            <path d="M9 1L1 9M9 5L5 9" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+          </svg>
+        </div>
+      )}
+      </aside>
+    </>
   );
 };
 

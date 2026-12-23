@@ -9,8 +9,12 @@ import {
   ChevronUp,
   Maximize2,
   MoreHorizontal,
+  PanelLeft,
   PanelLeftClose,
   PanelLeftOpen,
+  PanelRight,
+  PictureInPicture2,
+  RotateCcw,
   Rows3,
   Search,
 } from 'lucide-react';
@@ -60,6 +64,11 @@ interface ToolsSidebarProps {
   onChangeLayoutMode?: (mode: ToolsLayoutMode) => void;
   screenMode?: ScreenMode;
   onCycleScreenMode?: () => void;
+  dockPosition?: 'left' | 'right' | 'float';
+  floatingBounds?: { x: number; y: number; width: number; height: number };
+  onChangeDockPosition?: (dock: 'left' | 'right' | 'float', pos?: { x: number; y: number }) => void;
+  onChangeFloatingBounds?: (patch: { x?: number; y?: number; width?: number; height?: number }) => void;
+  onRestoreAllPanels?: () => void;
 }
 
 interface HoveredToolTip {
@@ -100,7 +109,16 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
   onChangeLayoutMode,
   screenMode = 'normal',
   onCycleScreenMode,
+  dockPosition = 'left',
+  floatingBounds,
+  onChangeDockPosition,
+  onChangeFloatingBounds,
+  onRestoreAllPanels,
 }) => {
+  const isFloating = dockPosition === 'float';
+  const floatBox = floatingBounds ?? { x: 92, y: 120, width: 84, height: 520 };
+  const [snapPreviewSide, setSnapPreviewSide] = useState<'left' | 'right' | null>(null);
+  const [isResizingTools, setIsResizingTools] = useState(false);
   // Default to classic 2-column Illustrator toolbar layout matching the reference layout
   const [twoCol, setTwoCol] = useState(true);
   const [localLayoutMode, setLocalLayoutMode] = useState<ToolsLayoutMode>('vertical');
@@ -312,8 +330,106 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
   // Adaptive vertical density so ALL 30 standard tool groups fit on screen with zero scrolling
   const fitDensity: 'normal' | 'compact' | 'ultra' =
     layoutMode === 'horizontal-rows' || !twoCol ? 'normal' : verticalDensity;
-  const colCount = twoCol ? (fitDensity === 'ultra' ? 3 : 2) : 1;
-  const dockWidthClass = collapsed ? 'w-7' : colCount === 3 ? 'w-[92px]' : twoCol ? 'w-[68px]' : 'w-[42px]';
+  const floatColCount = Math.max(1, Math.min(6, Math.floor((floatBox.width - 10) / 30)));
+  const colCount = isFloating
+    ? floatColCount
+    : twoCol
+      ? fitDensity === 'ultra'
+        ? 3
+        : 2
+      : 1;
+  const dockWidthClass = isFloating
+    ? ''
+    : collapsed
+      ? 'w-7'
+      : colCount === 3
+        ? 'w-[92px]'
+        : twoCol
+          ? 'w-[68px]'
+          : 'w-[42px]';
+
+  const startToolsFloatDrag = (e: React.PointerEvent) => {
+    if (e.button !== 0 || (e.target as HTMLElement).closest('button')) return;
+    if (!onChangeDockPosition) return;
+    e.stopPropagation();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const origX = floatBox.x;
+    const origY = floatBox.y;
+    let moved = false;
+
+    const onMove = (ev: PointerEvent) => {
+      const dx = ev.clientX - startX;
+      const dy = ev.clientY - startY;
+      if (!moved && Math.hypot(dx, dy) < 6) return;
+      moved = true;
+
+      if (!isFloating) {
+        const nextX = Math.max(12, Math.min(window.innerWidth - 100, ev.clientX - 40));
+        const nextY = Math.max(48, Math.min(window.innerHeight - 160, ev.clientY - 12));
+        onChangeDockPosition('float', { x: nextX, y: nextY });
+        return;
+      }
+
+      const nextX = Math.max(8, Math.min(window.innerWidth - Math.max(48, floatBox.width), origX + dx));
+      const nextY = Math.max(44, Math.min(window.innerHeight - 80, origY + dy));
+      onChangeFloatingBounds?.({ x: nextX, y: nextY });
+
+      if (ev.clientX <= 46) setSnapPreviewSide('left');
+      else if (ev.clientX >= window.innerWidth - 46) setSnapPreviewSide('right');
+      else setSnapPreviewSide(null);
+    };
+
+    const onUp = (ev: PointerEvent) => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      if (moved && isFloating) {
+        if (ev.clientX <= 46) {
+          onChangeDockPosition('left');
+        } else if (ev.clientX >= window.innerWidth - 46) {
+          onChangeDockPosition('right');
+        }
+      }
+      setSnapPreviewSide(null);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const startToolsResize = (e: React.PointerEvent, dir: 'e' | 's' | 'se') => {
+    if (!isFloating || !onChangeFloatingBounds) return;
+    e.stopPropagation();
+    e.preventDefault();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const origW = floatBox.width;
+    const origH = floatBox.height;
+    setIsResizingTools(true);
+
+    const onMove = (ev: PointerEvent) => {
+      const dx = ev.clientX - startX;
+      const dy = ev.clientY - startY;
+      const patch: { width?: number; height?: number } = {};
+      if (dir === 'e' || dir === 'se') {
+        patch.width = Math.max(48, Math.min(280, origW + dx));
+      }
+      if (dir === 's' || dir === 'se') {
+        const maxH = typeof window !== 'undefined' ? Math.max(260, window.innerHeight - floatBox.y - 20) : 860;
+        patch.height = Math.max(220, Math.min(maxH, origH + dy));
+      }
+      onChangeFloatingBounds(patch);
+    };
+
+    const onUp = () => {
+      setIsResizingTools(false);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
 
   useEffect(() => {
     const outer = gridContainerRef.current;
@@ -631,13 +747,28 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
               <button
                 type="button"
                 onClick={() => setLayoutMode('vertical')}
-                title="Switch to Left Vertical Tools Dock"
+                title="Switch to Vertical Tools Dock"
                 aria-label="Switch to vertical dock"
                 className="px-1.5 h-5 rounded border border-[var(--vm-border)] bg-[var(--vm-bg-app)] hover:border-sky-400 text-[9.5px] font-medium inline-flex items-center gap-1 whitespace-nowrap"
               >
                 <PanelLeftOpen className="w-3 h-3" />
                 <span>Dock</span>
               </button>
+              {onChangeDockPosition && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLayoutMode('vertical');
+                    onChangeDockPosition('float', { x: 96, y: 120 });
+                  }}
+                  title="Float / Undock Tools Panel"
+                  aria-label="Float Tools Panel"
+                  className="px-1.5 h-5 rounded border border-[var(--vm-border)] bg-[var(--vm-bg-app)] hover:border-sky-400 text-[9.5px] font-medium inline-flex items-center gap-1 whitespace-nowrap"
+                >
+                  <PictureInPicture2 className="w-3 h-3" />
+                  <span>Float</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -767,14 +898,96 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
 
   return (
     <>
+      {snapPreviewSide && (
+        <div
+          aria-hidden="true"
+          className={`fixed top-12 bottom-6 w-[72px] z-[115] pointer-events-none bg-sky-500/20 border-2 border-sky-400/90 ${
+            snapPreviewSide === 'left' ? 'left-0 rounded-r-md' : 'right-0 rounded-l-md'
+          }`}
+        />
+      )}
       <aside
         ref={sidebarRef}
+        data-tools-dock={dockPosition}
         onMouseLeave={clearHoverTooltip}
-        className={`relative z-30 shrink-0 h-full bg-[var(--vm-bg-panel)] border-r border-[var(--vm-border)] flex flex-col items-center justify-between select-none overflow-hidden vm-dock-panel ${dockWidthClass}`}
+        style={
+          isFloating
+            ? {
+                left: floatBox.x,
+                top: floatBox.y,
+                width: floatBox.width,
+                height: floatBox.height,
+                zIndex: 62,
+              }
+            : undefined
+        }
+        className={
+          isFloating
+            ? `fixed rounded-lg bg-[var(--vm-bg-panel)] border ${
+                isResizingTools ? 'border-sky-400/85' : 'border-[var(--vm-border-subtle)]/85'
+              } shadow-2xl flex flex-col items-center justify-between select-none overflow-visible`
+            : `relative z-30 shrink-0 h-full bg-[var(--vm-bg-panel)] ${
+                dockPosition === 'right' ? 'border-l' : 'border-r'
+              } border-[var(--vm-border)] flex flex-col items-center justify-between select-none overflow-hidden vm-dock-panel ${dockWidthClass}`
+        }
       >
-        {/* Top Grip, 1-Col / 2-Col Toggle, 2-Row Strip Toggle & Dock Collapse/Expand Button */}
-        <div className="w-full h-5 border-b border-[var(--vm-border)] bg-[var(--vm-bg-app)] flex items-center justify-between px-1 shrink-0">
-          {collapsed ? (
+        {/* Top Grip, Undock/Float, 1-Col / 2-Col Toggle, 2-Row Strip Toggle & Dock Collapse/Expand Button */}
+        <div
+          onPointerDown={startToolsFloatDrag}
+          onDoubleClick={() => {
+            if (isFloating && onChangeDockPosition) onChangeDockPosition('left');
+          }}
+          title={
+            isFloating
+              ? 'Drag to move or snap to Left/Right edge · Double-click to re-dock'
+              : 'Drag off edge to float Tools panel'
+          }
+          className={`w-full ${
+            isFloating ? 'h-6 px-1.5 rounded-t-lg cursor-grab active:cursor-grabbing' : 'h-5 px-1'
+          } border-b border-[var(--vm-border)] bg-[var(--vm-bg-app)] flex items-center justify-between shrink-0`}
+        >
+          {isFloating ? (
+            <>
+              <span className="text-[10px] font-semibold tracking-tight text-[var(--vm-text-primary)] truncate pr-1">
+                Tools
+              </span>
+              <div className="flex items-center gap-0.5 shrink-0">
+                {onChangeDockPosition && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => onChangeDockPosition('left')}
+                      title="Re-Dock Tools on Left"
+                      aria-label="Dock Tools Left"
+                      className="p-0.5 rounded-xs text-[var(--vm-text-muted)] hover:text-sky-400 hover:bg-[var(--vm-bg-elevated)]"
+                    >
+                      <PanelLeft className="w-3 h-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onChangeDockPosition('right')}
+                      title="Re-Dock Tools on Right"
+                      aria-label="Dock Tools Right"
+                      className="p-0.5 rounded-xs text-[var(--vm-text-muted)] hover:text-sky-400 hover:bg-[var(--vm-bg-elevated)]"
+                    >
+                      <PanelRight className="w-3 h-3" />
+                    </button>
+                  </>
+                )}
+                {onRestoreAllPanels && (
+                  <button
+                    type="button"
+                    onClick={onRestoreAllPanels}
+                    title="Restore All Panels to Default"
+                    aria-label="Restore All Panels"
+                    className="p-0.5 rounded-xs text-[var(--vm-text-muted)] hover:text-sky-400 hover:bg-[var(--vm-bg-elevated)]"
+                  >
+                    <RotateCcw className="w-2.5 h-2.5" />
+                  </button>
+                )}
+              </div>
+            </>
+          ) : collapsed ? (
             <button
               type="button"
               onClick={toggleCollapsed}
@@ -814,6 +1027,27 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
               >
                 {twoCol ? <ChevronsLeft className="w-3 h-3" /> : <ChevronsRight className="w-3 h-3" />}
               </button>
+              {onChangeDockPosition && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    clearHoverTooltip();
+                    onChangeDockPosition('float', { x: 96, y: 120 });
+                  }}
+                  onMouseEnter={(e) =>
+                    showHoverTooltip(e.currentTarget, {
+                      id: 'float-tools',
+                      name: 'Undock / Float Tools',
+                      description: 'Float, move, and resize the Tools panel freely over the canvas.',
+                    })
+                  }
+                  onMouseLeave={clearHoverTooltip}
+                  aria-label="Float Tools Panel"
+                  className="p-0.5 rounded-xs text-[var(--vm-text-muted)] hover:text-sky-400 hover:bg-[var(--vm-bg-elevated)] flex items-center vm-tool-btn"
+                >
+                  <PictureInPicture2 className="w-3 h-3" />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -908,10 +1142,16 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
 
           {/* Expanded Full Toolbar Drawer (slides cleanly out/in horizontally) */}
           <div
-            aria-hidden={collapsed}
+            aria-hidden={!isFloating && collapsed}
             className={`h-full min-h-0 flex flex-col items-center justify-between vm-spring-drawer ${
-              colCount === 3 ? 'w-[92px]' : twoCol ? 'w-[68px]' : 'w-[42px]'
-            } ${collapsed ? '-translate-x-6 scale-95 opacity-0 pointer-events-none' : 'translate-x-0 scale-100 opacity-100'}`}
+              isFloating
+                ? 'w-full'
+                : colCount === 3
+                  ? 'w-[92px]'
+                  : twoCol
+                    ? 'w-[68px]'
+                    : 'w-[42px]'
+            } ${!isFloating && collapsed ? '-translate-x-6 scale-95 opacity-0 pointer-events-none' : 'translate-x-0 scale-100 opacity-100'}`}
           >
             {/* Adaptive Fit-to-Screen Categorized Tool Grid */}
             <div ref={gridContainerRef} className="relative flex-1 w-full min-h-0 flex flex-col">
@@ -954,14 +1194,17 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
                   >
                     <div
                       className={`w-full ${
-                        colCount === 3
-                          ? 'grid grid-cols-3 gap-[2px]'
-                          : twoCol
-                            ? fitDensity === 'compact'
-                              ? 'grid grid-cols-2 gap-[2px]'
-                              : 'grid grid-cols-2 gap-[3px]'
-                            : 'flex flex-col items-center gap-[3px]'
+                        isFloating
+                          ? 'grid gap-[2px] px-0.5 justify-items-center'
+                          : colCount === 3
+                            ? 'grid grid-cols-3 gap-[2px]'
+                            : twoCol
+                              ? fitDensity === 'compact'
+                                ? 'grid grid-cols-2 gap-[2px]'
+                                : 'grid grid-cols-2 gap-[3px]'
+                              : 'flex flex-col items-center gap-[3px]'
                       }`}
+                      style={isFloating ? { gridTemplateColumns: `repeat(${colCount}, minmax(0, 1fr))` } : undefined}
                     >
                       {section.groups.map((group) => {
                         const primary = getPrimaryTool(group.id, group.tools);
@@ -1441,6 +1684,30 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
             </div>
           </div>
         </div>
+        {isFloating && (
+          <>
+            <div
+              onPointerDown={(e) => startToolsResize(e, 'e')}
+              title="Drag to resize width & columns"
+              className="absolute top-6 bottom-3 -right-1 w-2 cursor-ew-resize z-20"
+            />
+            <div
+              onPointerDown={(e) => startToolsResize(e, 's')}
+              title="Drag to resize height"
+              className="absolute left-3 right-3 -bottom-1 h-2 cursor-ns-resize z-20"
+            />
+            <div
+              data-tools-resize-handle="true"
+              onPointerDown={(e) => startToolsResize(e, 'se')}
+              title="Drag to resize floating Tools panel"
+              className="absolute -right-0.5 -bottom-0.5 w-4 h-4 cursor-nwse-resize z-30 flex items-end justify-end p-0.5 text-[var(--vm-text-muted)] hover:text-sky-400 transition-colors"
+            >
+              <svg viewBox="0 0 10 10" className="w-2.5 h-2.5" aria-hidden="true">
+                <path d="M9 1L1 9M9 5L5 9" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+              </svg>
+            </div>
+          </>
+        )}
       </aside>
 
       {/* Group Tools Dropdown Flyout (Portaled to document.body so overflow/transform never clips it) */}

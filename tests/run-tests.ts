@@ -7015,6 +7015,187 @@ test('Auto-Hide Vertical Panel Strip: Rotated Title Tab & Hover-to-Expand', () =
   );
 });
 
+test('Four-Side Dockable Panels System: Engine, Drop Zones, Multi-Floating & App Wiring', async () => {
+  const dl = await import('../src/engine/dockLayoutSchema');
+  const initial = dl.createDefaultFourSideDockState('right');
+  assert.equal(dl.getPanelDockZone(initial, 'layers'), 'right');
+  assert.equal(initial.order.left.length, 0);
+  assert.equal(initial.order.top.length, 0);
+  assert.equal(initial.order.bottom.length, 0);
+  assert.equal(initial.floating.length, 0);
+
+  // Move panels across all 4 sides and floating simultaneously
+  const s1 = dl.movePanelToDockZone(initial, 'layers', 'left');
+  assert.equal(dl.getPanelDockZone(s1, 'layers'), 'left');
+  assert.equal(s1.activeTab.left, 'layers');
+  assert.ok(!s1.order.right.includes('layers'));
+  assert.ok(s1.activeTab.right && s1.activeTab.right !== 'layers');
+
+  const s2 = dl.movePanelToDockZone(s1, 'color', 'top');
+  assert.equal(dl.getPanelDockZone(s2, 'color'), 'top');
+  assert.equal(s2.activeTab.top, 'color');
+
+  const s3 = dl.movePanelToDockZone(s2, 'history', 'bottom');
+  assert.equal(dl.getPanelDockZone(s3, 'history'), 'bottom');
+  assert.equal(s3.activeTab.bottom, 'history');
+
+  const s4 = dl.movePanelToDockZone(s3, 'properties', 'float', { x: 420, y: 180 });
+  assert.equal(dl.getPanelDockZone(s4, 'properties'), 'float');
+  assert.equal(s4.floating.length, 1);
+  assert.equal(s4.floating[0].panelId, 'properties');
+  assert.equal(s4.floating[0].x, 420);
+  assert.equal(s4.floating[0].y, 180);
+
+  // Re-dock floating panel back to right
+  const s5 = dl.movePanelToDockZone(s4, 'properties', 'right');
+  assert.equal(dl.getPanelDockZone(s5, 'properties'), 'right');
+  assert.equal(s5.floating.length, 0);
+
+  // Reorder inside a dock
+  const beforeIdx = s5.order.right.indexOf('swatches');
+  const targetId = s5.order.right[0];
+  if (beforeIdx > 0 && targetId) {
+    const s6 = dl.reorderPanelInDock(s5, 'right', 'swatches', targetId);
+    assert.equal(s6.order.right[0], 'swatches');
+  }
+
+  // Hit-testing all 4 edges, center float, and outside bounds
+  const rect = { left: 100, top: 80, width: 1000, height: 600 };
+  assert.equal(dl.detectDockDropZone(120, 380, rect), 'left');
+  assert.equal(dl.detectDockDropZone(1080, 380, rect), 'right');
+  assert.equal(dl.detectDockDropZone(600, 95, rect), 'top');
+  assert.equal(dl.detectDockDropZone(600, 665, rect), 'bottom');
+  assert.equal(dl.detectDockDropZone(600, 380, rect), 'float');
+  assert.equal(dl.detectDockDropZone(20, 380, rect), null);
+  assert.equal(dl.detectDockDropZone(600, 900, rect), null);
+
+  // Source wiring assertions
+  const overlaySrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/DockDropOverlay.tsx'), 'utf8');
+  assert.ok(
+    overlaySrc.includes('pointer-events-none') &&
+      overlaySrc.includes('left') &&
+      overlaySrc.includes('right') &&
+      overlaySrc.includes('top') &&
+      overlaySrc.includes('bottom') &&
+      overlaySrc.includes('float'),
+    'DockDropOverlay must render translucent previews for all 4 edges and center float'
+  );
+
+  const dockSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/panels/RightDockPanels.tsx'), 'utf8');
+  assert.ok(
+    dockSrc.includes('dockSlot') &&
+      dockSrc.includes('startPointerDragCandidate') &&
+      dockSrc.includes('renderDockZoneButtons') &&
+      dockSrc.includes('Dock to Top Side') &&
+      dockSrc.includes('Dock to Bottom Side') &&
+      dockSrc.includes('Dock to Left Side') &&
+      dockSrc.includes('Dock to Right Side'),
+    'RightDockPanels must support all 4 dock sides, drag handles, and dock zone menu actions'
+  );
+
+  const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+  assert.ok(
+    appSrc.includes('fourSideDock') &&
+      appSrc.includes('DockDropOverlay') &&
+      appSrc.includes('dockSlot="top"') &&
+      appSrc.includes('dockSlot="bottom"') &&
+      appSrc.includes('dockSlot="left"') &&
+      appSrc.includes('dockSlot="right"') &&
+      appSrc.includes('dockSlot="floating"'),
+    'App.tsx must mount all four dock slots, floating panel slot, and DockDropOverlay'
+  );
+});
+
+test('Floating, Resizable & Re-Dockable Tool Panels + Restore All Panels Default Arrangement', async () => {
+  const dl = await import('../src/engine/dockLayoutSchema');
+  let state = dl.createDefaultFourSideDockState('right');
+  state = dl.movePanelToDockZone(state, 'layers', 'float', { x: 200, y: 120 });
+  state = dl.movePanelToDockZone(state, 'color', 'float', { x: 260, y: 160 });
+
+  // Resize floating panel bounds with min/max clamps
+  const resized = dl.updateFloatingPanelBounds(state, 'layers', { x: 180, y: 140, width: 460, height: 520 });
+  const layersWin = resized.floating.find((f) => f.panelId === 'layers');
+  assert.ok(layersWin);
+  assert.equal(layersWin.width, 460);
+  assert.equal(layersWin.height, 520);
+  assert.equal(layersWin.x, 180);
+  assert.equal(layersWin.y, 140);
+
+  const clampedSmall = dl.updateFloatingPanelBounds(resized, 'layers', { x: -20, y: 5, width: 80, height: 40 });
+  const clampedWin = clampedSmall.floating.find((f) => f.panelId === 'layers');
+  assert.ok(clampedWin);
+  assert.equal(clampedWin.x, 8);
+  assert.equal(clampedWin.y, 40);
+  assert.equal(clampedWin.width, dl.MIN_FLOATING_PANEL_WIDTH);
+  assert.equal(clampedWin.height, dl.MIN_FLOATING_PANEL_HEIGHT);
+
+  const clampedBig = dl.updateFloatingPanelBounds(clampedSmall, 'layers', { width: 2000, height: 2000 });
+  const bigWin = clampedBig.floating.find((f) => f.panelId === 'layers');
+  assert.ok(bigWin);
+  assert.equal(bigWin.width, dl.MAX_FLOATING_PANEL_WIDTH);
+  assert.equal(bigWin.height, dl.MAX_FLOATING_PANEL_HEIGHT);
+
+  // Bring floating panel to front (end of list = highest z-index)
+  assert.equal(clampedBig.floating[clampedBig.floating.length - 1].panelId, 'color');
+  const fronted = dl.bringFloatingPanelToFront(clampedBig, 'layers');
+  assert.equal(fronted.floating[fronted.floating.length - 1].panelId, 'layers');
+
+  // Default Tools dock state
+  const defTools = dl.createDefaultToolsDockState();
+  assert.equal(defTools.dock, 'left');
+  assert.ok(defTools.width >= 48 && defTools.height >= 220);
+
+  // RightDockPanels resize handles & Restore All Panels
+  const dockSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/panels/RightDockPanels.tsx'), 'utf8');
+  assert.ok(
+    dockSrc.includes('startFloatingResize') &&
+      dockSrc.includes('data-float-resize-handle') &&
+      dockSrc.includes('onBringFloatingToFront') &&
+      dockSrc.includes('onRestoreAllPanels') &&
+      dockSrc.includes('Restore All Panels') &&
+      dockSrc.includes('Re-Dock to Main Workspace'),
+    'RightDockPanels must support resizable floating panels, bring-to-front, re-dock button, and Restore All Panels'
+  );
+
+  // ToolsSidebar floating, movable, resizable & snap re-docking
+  const toolsSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/ToolsSidebar.tsx'), 'utf8');
+  assert.ok(
+    toolsSrc.includes('data-tools-dock') &&
+      toolsSrc.includes('data-tools-resize-handle') &&
+      toolsSrc.includes('startToolsFloatDrag') &&
+      toolsSrc.includes('startToolsResize') &&
+      toolsSrc.includes('snapPreviewSide') &&
+      toolsSrc.includes('Float Tools Panel'),
+    'ToolsSidebar must support floating, moving, resizing, and snap re-docking'
+  );
+
+  // ModularToolbars resizable & snap re-docking
+  const modSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/ModularToolbars.tsx'), 'utf8');
+  assert.ok(
+    modSrc.includes('data-toolbar-resize-handle') &&
+      modSrc.includes('resizeRef') &&
+      modSrc.includes('snapEdge'),
+    'ModularToolbars must support resizing and snap re-docking when floating'
+  );
+
+  // Window menu & App.tsx Restore All Panels wiring
+  const menuSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/engine/menuRegistry.ts'), 'utf8');
+  assert.ok(
+    menuSrc.includes("id: 'dock:float-tools'") && menuSrc.includes("label: 'Restore All Panels'"),
+    'menuRegistry must expose Float Tools Panel and Restore All Panels under Window menu'
+  );
+
+  const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+  assert.ok(
+    appSrc.includes('handleRestoreAllPanels') &&
+      appSrc.includes('handleUpdateFloatingBounds') &&
+      appSrc.includes('handleBringFloatingToFront') &&
+      appSrc.includes('toolsDock.dock === \'float\'') &&
+      appSrc.includes('toolsDock.dock === \'right\''),
+    'App.tsx must wire handleRestoreAllPanels, floating resize/z-order handlers, and left/right/float ToolsSidebar slots'
+  );
+});
+
 async function runAll() {
   for (const t of queue) {
     try {
