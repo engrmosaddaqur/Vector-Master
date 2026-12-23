@@ -6,6 +6,7 @@ import {
   ChevronsRight,
   Home,
   Minus,
+  Pin,
   Plus,
   X,
 } from 'lucide-react';
@@ -24,6 +25,17 @@ import { SaveDialogExtraOptions, SaveFileDialog } from './components/SaveFileDia
 import { UnifiedExportDialog } from './components/UnifiedExportDialog';
 import { TemplateStudioModal, TemplateStudioTab } from './components/TemplateStudioModal';
 import { ContextRibbon } from './components/ContextRibbon';
+import { StudioRibbon } from './components/StudioRibbon';
+import {
+  ModularToolbarConfig,
+  ModularToolbarId,
+  ModularToolbarsDock,
+  ModularToolbarsState,
+  loadModularToolbarsState,
+  saveModularToolbarsState,
+} from './components/ModularToolbars';
+import { CommandAndLayoutBar, CommandSuggestion } from './components/CommandAndLayoutBar';
+import { renderDocumentThumbnailSvg } from './export/exportEngine';
 import { TitleMenuBar } from './components/TitleMenuBar';
 import { ToolsLayoutMode, ToolsSidebar } from './components/ToolsSidebar';
 import { ExactShapeCreateParams, UniversalToolDialog } from './components/UniversalToolDialog';
@@ -248,6 +260,7 @@ interface DocumentTab {
   selectedIds: string[];
   view: ViewSettings;
   isolatedGroupId: string | null;
+  pinned?: boolean;
 }
 
 export default function App() {
@@ -341,6 +354,83 @@ export default function App() {
   const [panelDockSide, setPanelDockSide] = useState<'left' | 'right'>('right');
   const [panelFloating, setPanelFloating] = useState<boolean>(false);
   const [ribbonCollapsed, setRibbonCollapsed] = useState<boolean>(false);
+  const [pdfRibbonCollapsed, setPdfRibbonCollapsed] = useState<boolean>(false);
+  const [showStandardToolbar, setShowStandardToolbar] = useState<boolean>(true);
+  const [transparencyGrid, setTransparencyGrid] = useState<boolean>(false);
+  const [layoutViewMode, setLayoutViewMode] = useState<'model' | 'layout'>('model');
+  const [cursorCoords, setCursorCoords] = useState<{ x: number; y: number } | null>(null);
+  const [notifications, setNotifications] = useState<Array<{ id: string; text: string; time: string }>>([]);
+  const [draggedTabId, setDraggedTabId] = useState<string | null>(null);
+  const [hoveredTabPreview, setHoveredTabPreview] = useState<{
+    tabId: string;
+    name: string;
+    svgUrl: string;
+    width: number;
+    height: number;
+    objCount: number;
+    colorMode: string;
+    left: number;
+    top: number;
+  } | null>(null);
+  const [modularToolbars, setModularToolbars] = useState<ModularToolbarsState>(() =>
+    typeof window !== 'undefined'
+      ? loadModularToolbarsState()
+      : {
+          drawing: { visible: false, dock: 'left', x: 96, y: 170, hiddenItems: [] },
+          modify: { visible: false, dock: 'left', x: 150, y: 170, hiddenItems: [] },
+          annotation: { visible: false, dock: 'left', x: 204, y: 170, hiddenItems: [] },
+        }
+  );
+  const handleChangeModularToolbar = useCallback(
+    (id: ModularToolbarId, next: Partial<ModularToolbarConfig>) => {
+      setModularToolbars((prev) => {
+        const updated: ModularToolbarsState = {
+          ...prev,
+          [id]: { ...prev[id], ...next },
+        };
+        saveModularToolbarsState(updated);
+        return updated;
+      });
+    },
+    []
+  );
+  const handleToggleModularToolbar = useCallback((id: ModularToolbarId) => {
+    setModularToolbars((prev) => {
+      const updated: ModularToolbarsState = {
+        ...prev,
+        [id]: { ...prev[id], visible: !prev[id].visible },
+      };
+      saveModularToolbarsState(updated);
+      return updated;
+    });
+  }, []);
+  const togglePinTab = useCallback((tabId: string) => {
+    setTabs((prev) => {
+      const next = prev.map((t) => (t.tabId === tabId ? { ...t, pinned: !t.pinned } : t));
+      return [...next.filter((t) => t.pinned), ...next.filter((t) => !t.pinned)];
+    });
+  }, []);
+  const reorderTabs = useCallback((sourceId: string, targetId: string) => {
+    if (sourceId === targetId) return;
+    setTabs((prev) => {
+      const srcIdx = prev.findIndex((t) => t.tabId === sourceId);
+      const tgtIdx = prev.findIndex((t) => t.tabId === targetId);
+      if (srcIdx === -1 || tgtIdx === -1) return prev;
+      const copy = [...prev];
+      const [moved] = copy.splice(srcIdx, 1);
+      copy.splice(tgtIdx, 0, moved);
+      return [...copy.filter((t) => t.pinned), ...copy.filter((t) => !t.pinned)];
+    });
+  }, []);
+  const lastNotifRef = useRef<string>('');
+  useEffect(() => {
+    const msg = editor.statusMessage?.trim();
+    if (!msg || msg === lastNotifRef.current) return;
+    lastNotifRef.current = msg;
+    const now = new Date();
+    const time = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    setNotifications((prev) => [{ id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, text: msg, time }, ...prev].slice(0, 25));
+  }, [editor.statusMessage]);
   const [customFontFamilies, setCustomFontFamilies] = useState<string[]>([]);
   const [activeEditingMode, setActiveEditingMode] = useState<EditingMode>(() => {
     try {
@@ -2870,6 +2960,70 @@ export default function App() {
         case 'pf:exclude':
           editor.applyPathfinder(actionId.slice(3) as PathfinderOp);
           break;
+        case 'pathfinder:unite':
+        case 'pathfinder:subtract':
+        case 'pathfinder:intersect':
+        case 'pathfinder:divide':
+          editor.applyPathfinder(actionId.split(':')[1] as PathfinderOp);
+          break;
+        case 'file:export-unified':
+          setUnifiedExportOpen(true);
+          setIsHomeView(false);
+          break;
+        case 'object:bring-front':
+          editor.arrangeSelected('front');
+          break;
+        case 'object:send-back':
+          editor.arrangeSelected('back');
+          break;
+        case 'object:group':
+          editor.groupSelected();
+          break;
+        case 'object:ungroup':
+          editor.ungroupSelected();
+          break;
+        case 'object:lock':
+          editor.commitDoc((d) => {
+            for (const id of editor.selectedIds) {
+              if (d.objects[id]) d.objects[id].locked = true;
+            }
+          }, 'Lock Selection');
+          break;
+        case 'object:unlock-all':
+          editor.commitDoc((d) => {
+            Object.values(d.objects).forEach((o) => {
+              o.locked = false;
+            });
+          }, 'Unlock All');
+          break;
+        case 'object:flip-h':
+          editor.flipSelected('horizontal');
+          break;
+        case 'object:flip-v':
+          editor.flipSelected('vertical');
+          break;
+        case 'object:offset-path':
+          editor.offsetSelectedPath(8);
+          break;
+        case 'object:simplify-path':
+          editor.simplifySelectedPath(2.5);
+          break;
+        case 'object:join-paths':
+          editor.joinSelectedPaths();
+          break;
+        case 'object:expand-appearance':
+          editor.expandSelectedAppearance();
+          break;
+        case 'object:release-compound':
+          editor.ungroupSelected();
+          break;
+        case 'view:fullscreen':
+          cycleScreenMode();
+          break;
+        case 'panel:comments':
+          editor.focusPanel('comments');
+          setIsHomeView(false);
+          break;
         case 'type:italic':
           editor.updateSelectedObjects(
             (o) => ({ fontStyle: o.fontStyle === 'italic' ? 'normal' : 'italic' }),
@@ -3663,6 +3817,69 @@ export default function App() {
               selectedAnchorsCount={editor.selectedAnchors.length || (editor.selectedAnchor ? 1 : 0)}
               onAlignKeyObject={editor.alignSelected}
               onDistributeSpacing={editor.distributeSelected}
+              isDirty={editor.historyIndex > 0}
+              notifications={notifications}
+              onClearNotifications={() => setNotifications([])}
+            />
+          )}
+
+          {/* PDF Complete UI Architecture: Collapsible 9-Tab Ribbon & Customizable Standard Toolbar */}
+          {!editor.view.presentationMode && !isHomeView && (
+            <StudioRibbon
+              doc={editor.doc}
+              selectedObjects={editor.selectedObjects}
+              activeTool={editor.activeTool}
+              view={editor.view}
+              setView={editor.setView}
+              transparencyGrid={transparencyGrid}
+              onToggleTransparencyGrid={() => setTransparencyGrid((v) => !v)}
+              collapsed={pdfRibbonCollapsed}
+              onToggleCollapse={() => setPdfRibbonCollapsed((v) => !v)}
+              showStandardToolbar={showStandardToolbar}
+              onToggleStandardToolbar={() => setShowStandardToolbar((v) => !v)}
+              canUndo={editor.historyIndex > 0}
+              canRedo={editor.historyIndex < editor.history.length - 1}
+              onUndo={editor.undo}
+              onRedo={editor.redo}
+              onSelectTool={(t) => {
+                editor.setActiveTool(t);
+                setIsHomeView(false);
+              }}
+              onAction={handleMenuAction}
+              onCommitDoc={editor.commitDoc}
+              onAlign={(mode, toArtboard) => editor.alignSelected(mode, Boolean(toArtboard))}
+              onDistribute={(mode) => editor.distributeSelected(mode)}
+              onFitArtboard={editor.zoomToFit}
+              onFitSelection={() => {
+                const b = getSelectionBounds(editor.selectedObjects);
+                if (!b) return;
+                const zoom = Math.max(0.2, Math.min(4, Math.min(800 / Math.max(40, b.width), 500 / Math.max(40, b.height))));
+                editor.setView((v) => ({ ...v, zoom }));
+                editor.setStatusMessage('Fit Selection');
+              }}
+              onOpenPanel={(pid) => editor.focusPanel(pid)}
+              onOpenQrModal={() => setQrModalState({ open: true, targetPosition: null })}
+              onToggleModularToolbar={handleToggleModularToolbar}
+              modularToolbarVisible={{
+                drawing: modularToolbars.drawing.visible,
+                modify: modularToolbars.modify.visible,
+                annotation: modularToolbars.annotation.visible,
+              }}
+              onAddArtboard={() => {
+                editor.addArtboard();
+                setLayoutViewMode('layout');
+              }}
+              onQuickSaveFormat={(fmt) => {
+                setSaveDialogState({
+                  open: true,
+                  mode: fmt === 'vmpack' ? 'export-vmpack' : 'save-as',
+                  initialName: editor.doc.name || 'Untitled',
+                  initialFormat: fmt,
+                });
+              }}
+              onApplyDistortEffect={(eff) => {
+                editor.applyPathDistortEffect(eff);
+              }}
             />
           )}
 
@@ -3928,11 +4145,29 @@ export default function App() {
                     {toolsLayout === 'horizontal-rows' && toolsSidebarNode}
                     <div className="flex-1 min-h-0 flex overflow-hidden">
                       {toolsLayout === 'vertical' && toolsSidebarNode}
+                      {!editor.view.presentationMode && (
+                        <ModularToolbarsDock
+                          dock="left"
+                          state={modularToolbars}
+                          activeTool={editor.activeTool}
+                          onSelectTool={editor.setActiveTool}
+                          onAction={handleMenuAction}
+                          onChangeConfig={handleChangeModularToolbar}
+                        />
+                      )}
 
                     {panelDockSide === 'left' && panelDockNode}
 
                     {/* Central Document Viewport: Tabs above Infinite Pasteboard Canvas */}
-                    <div className="flex-1 min-w-0 h-full relative flex flex-col">
+                    <div
+                      className="flex-1 min-w-0 h-full relative flex flex-col"
+                      onPointerMove={(e) => {
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const wx = Math.round((e.clientX - rect.left - editor.view.panX) / Math.max(0.05, editor.view.zoom));
+                        const wy = Math.round((e.clientY - rect.top - editor.view.panY) / Math.max(0.05, editor.view.zoom));
+                        setCursorCoords({ x: wx, y: wy });
+                      }}
+                    >
                       {!editor.view.presentationMode && (
                         <div className="h-[26px] px-1 bg-[var(--vm-bg-app)] border-b border-[var(--vm-border)] flex items-end gap-0.5 overflow-x-auto shrink-0 select-none">
                           <button
@@ -3947,30 +4182,82 @@ export default function App() {
                           {tabs.map((tab) => {
                             const isActive = tab.tabId === activeTabId;
                             const d = isActive ? editor.doc : tab.doc;
+                            const dirty = (isActive ? editor.historyIndex : tab.historyIndex) > 0;
                             return (
                               <div
                                 key={tab.tabId}
+                                draggable
+                                onDragStart={() => setDraggedTabId(tab.tabId)}
+                                onDragOver={(e) => {
+                                  if (draggedTabId && draggedTabId !== tab.tabId) e.preventDefault();
+                                }}
+                                onDrop={() => {
+                                  if (draggedTabId && draggedTabId !== tab.tabId) {
+                                    reorderTabs(draggedTabId, tab.tabId);
+                                  }
+                                  setDraggedTabId(null);
+                                }}
+                                onDragEnd={() => setDraggedTabId(null)}
+                                onMouseEnter={(e) => {
+                                  try {
+                                    const rect = e.currentTarget.getBoundingClientRect();
+                                    const rawSvg = renderDocumentThumbnailSvg(d);
+                                    const svgUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(rawSvg)}`;
+                                    setHoveredTabPreview({
+                                      tabId: tab.tabId,
+                                      name: d.name,
+                                      svgUrl,
+                                      width: d.artboards[0]?.width ?? 0,
+                                      height: d.artboards[0]?.height ?? 0,
+                                      objCount: Object.keys(d.objects).length,
+                                      colorMode: d.colorMode,
+                                      left: Math.max(8, Math.min(window.innerWidth - 220, rect.left)),
+                                      top: rect.bottom + 4,
+                                    });
+                                  } catch {
+                                    setHoveredTabPreview(null);
+                                  }
+                                }}
+                                onMouseLeave={() => setHoveredTabPreview(null)}
                                 onClick={() => switchToTab(tab.tabId)}
-                                className={`group flex items-center gap-2 px-2.5 h-[23px] rounded-t-xs text-[11px] cursor-pointer border-t border-x shrink-0 transition-colors ${
+                                className={`group flex items-center gap-1.5 px-2 h-[23px] rounded-t-xs text-[11px] cursor-pointer border-t border-x shrink-0 transition-colors ${
                                   isActive
                                     ? 'bg-[var(--vm-bg-canvas-void)] border-[var(--vm-border)] text-[var(--vm-text-primary)] font-medium'
                                     : 'bg-[var(--vm-bg-panel)] border-transparent text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]'
                                 }`}
                               >
-                                <span className="truncate max-w-[230px]">
-                                  {d.name} @ {Math.round((isActive ? editor.view.zoom : tab.view.zoom) * 100)}% ({d.colorMode}/GPU Preview)
-                                </span>
                                 <button
                                   type="button"
-                                  title="Close Tab"
+                                  title={tab.pinned ? 'Unpin Tab' : 'Pin Tab'}
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    closeTab(tab.tabId);
+                                    togglePinTab(tab.tabId);
                                   }}
-                                  className="p-0.5 rounded-xs opacity-60 group-hover:opacity-100 hover:bg-rose-500/20 hover:text-rose-400"
+                                  className={`p-0.5 rounded-xs transition-colors ${
+                                    tab.pinned
+                                      ? 'text-sky-400'
+                                      : 'opacity-0 group-hover:opacity-60 hover:!opacity-100 text-[var(--vm-text-muted)]'
+                                  }`}
                                 >
-                                  <X className="w-2.5 h-2.5" />
+                                  <Pin className="w-2.5 h-2.5" />
                                 </button>
+                                <span className="truncate max-w-[230px]">
+                                  {d.name}{dirty ? '*' : ''} @ {Math.round((isActive ? editor.view.zoom : tab.view.zoom) * 100)}% ({d.colorMode})
+                                </span>
+                                {!tab.pinned && (
+                                  <button
+                                    type="button"
+                                    title="Close Tab"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setHoveredTabPreview(null);
+                                      closeTab(tab.tabId);
+                                    }}
+                                    className="p-0.5 rounded-xs opacity-60 group-hover:opacity-100 hover:bg-rose-500/20 hover:text-rose-400"
+                                  >
+                                    <X className="w-2.5 h-2.5" />
+                                  </button>
+                                )}
                               </div>
                             );
                           })}
@@ -3983,6 +4270,27 @@ export default function App() {
                           >
                             <Plus className="w-3 h-3" />
                           </button>
+
+                          {hoveredTabPreview && (
+                            <div
+                              style={{ left: hoveredTabPreview.left, top: hoveredTabPreview.top }}
+                              className="fixed z-[95] w-52 rounded-lg border border-[var(--vm-border)] bg-[var(--vm-bg-panel)] shadow-2xl overflow-hidden pointer-events-none"
+                            >
+                              <div className="h-28 bg-white/95 p-2 flex items-center justify-center">
+                                <img
+                                  src={hoveredTabPreview.svgUrl}
+                                  alt={hoveredTabPreview.name}
+                                  className="max-w-full max-h-full object-contain"
+                                />
+                              </div>
+                              <div className="px-2.5 py-1.5 border-t border-[var(--vm-border)] text-[10px]">
+                                <div className="font-semibold text-[var(--vm-text-primary)] truncate">{hoveredTabPreview.name}</div>
+                                <div className="text-[var(--vm-text-muted)] font-mono-tabular">
+                                  {hoveredTabPreview.width}×{hoveredTabPreview.height} · {hoveredTabPreview.objCount} obj · {hoveredTabPreview.colorMode}
+                                </div>
+                              </div>
+                            </div>
+                          )}
                         </div>
                       )}
 
@@ -4008,10 +4316,108 @@ export default function App() {
                           </button>
                         </div>
                       )}
-                      {canvasElement}
+
+                      <div className={`flex-1 min-h-0 relative flex flex-col ${transparencyGrid ? 'bg-[repeating-conic-gradient(#d1d5db_0%_25%,#f3f4f6_0%_50%)] bg-[length:16px_16px]' : ''}`}>
+                        {canvasElement}
+                      </div>
+
+                      {!editor.view.presentationMode && (
+                        <CommandAndLayoutBar
+                          artboards={editor.doc.artboards}
+                          activeArtboardId={editor.doc.activeArtboardId}
+                          layoutViewMode={layoutViewMode}
+                          onSelectModel={() => {
+                            setLayoutViewMode('model');
+                            editor.setStatusMessage('Model Workspace View');
+                          }}
+                          onSelectLayout={(artboardId) => {
+                            setLayoutViewMode('layout');
+                            editor.mutateDocSilent((d) => {
+                              d.activeArtboardId = artboardId;
+                            });
+                            editor.zoomToFit();
+                            const idx = editor.doc.artboards.findIndex((a) => a.id === artboardId);
+                            editor.setStatusMessage(`Layout ${idx >= 0 ? idx + 1 : 1} View`);
+                          }}
+                          onAddLayout={() => {
+                            editor.addArtboard();
+                            setLayoutViewMode('layout');
+                          }}
+                          commands={[
+                            { id: 'align:center', label: 'Align Center', category: 'Arrange' },
+                            { id: 'align:left', label: 'Align Left', category: 'Arrange' },
+                            { id: 'align:right', label: 'Align Right', category: 'Arrange' },
+                            { id: 'align:middle', label: 'Align Middle', category: 'Arrange' },
+                            { id: 'type:create-outlines', label: 'Convert to Path', category: 'Text' },
+                            { id: 'artboard:add', label: 'Create Artboard', category: 'Layout' },
+                            { id: 'object:group', label: 'Group Selection', category: 'Object', shortcut: 'Ctrl+G' },
+                            { id: 'object:ungroup', label: 'Ungroup Selection', category: 'Object', shortcut: 'Ctrl+Shift+G' },
+                            { id: 'object:bring-front', label: 'Bring to Front', category: 'Arrange' },
+                            { id: 'object:send-back', label: 'Send to Back', category: 'Arrange' },
+                            { id: 'object:flip-h', label: 'Flip Horizontal', category: 'Transform' },
+                            { id: 'object:flip-v', label: 'Flip Vertical', category: 'Transform' },
+                            { id: 'pf:unite', label: 'Weld / Unite Paths', category: 'Path' },
+                            { id: 'pf:subtract', label: 'Subtract / Trim Front', category: 'Path' },
+                            { id: 'pf:intersect', label: 'Intersect Paths', category: 'Path' },
+                            { id: 'object:offset-path', label: 'Offset Path', category: 'Path' },
+                            { id: 'object:simplify-path', label: 'Simplify Path', category: 'Path' },
+                            { id: 'view:toggle-grid', label: 'Toggle Grid', category: 'View' },
+                            { id: 'view:toggle-snap', label: 'Toggle Snap', category: 'View' },
+                            { id: 'view:toggle-rulers', label: 'Toggle Rulers', category: 'View' },
+                            { id: 'view:fit', label: 'Fit Artboard', category: 'View', shortcut: 'Ctrl+0' },
+                            { id: 'file:new', label: 'New Document', category: 'File', shortcut: 'Ctrl+N' },
+                            { id: 'file:open', label: 'Open File', category: 'File', shortcut: 'Ctrl+O' },
+                            { id: 'file:save', label: 'Save Document', category: 'File', shortcut: 'Ctrl+S' },
+                            { id: 'file:export-unified', label: 'Export Document', category: 'File' },
+                            { id: 'file:print', label: 'Print Document', category: 'File', shortcut: 'Ctrl+P' },
+                            { id: 'toolbar:drawing', label: 'Toggle Drawing Toolbar', category: 'Toolbar' },
+                            { id: 'toolbar:modify', label: 'Toggle Modify Toolbar', category: 'Toolbar' },
+                            { id: 'toolbar:annotation', label: 'Toggle Annotation Toolbar', category: 'Toolbar' },
+                          ] as CommandSuggestion[]}
+                          onRunCommand={(cmdId, label) => {
+                            if (cmdId === 'align:center') editor.alignSelected('center', true);
+                            else if (cmdId === 'align:left') editor.alignSelected('left', true);
+                            else if (cmdId === 'align:right') editor.alignSelected('right', true);
+                            else if (cmdId === 'align:middle') editor.alignSelected('middle', true);
+                            else if (cmdId === 'artboard:add') {
+                              editor.addArtboard();
+                              setLayoutViewMode('layout');
+                            } else if (cmdId === 'view:toggle-grid') editor.setView((v) => ({ ...v, showGrid: !v.showGrid }));
+                            else if (cmdId === 'view:toggle-snap') editor.setView((v) => ({ ...v, snapToGrid: !v.snapToGrid }));
+                            else if (cmdId === 'view:toggle-rulers') editor.setView((v) => ({ ...v, showRulers: !v.showRulers }));
+                            else if (cmdId === 'view:fit') editor.zoomToFit();
+                            else if (cmdId === 'toolbar:drawing') handleToggleModularToolbar('drawing');
+                            else if (cmdId === 'toolbar:modify') handleToggleModularToolbar('modify');
+                            else if (cmdId === 'toolbar:annotation') handleToggleModularToolbar('annotation');
+                            else handleMenuAction(cmdId);
+                            editor.setStatusMessage(`Ran command: ${label}`);
+                            return true;
+                          }}
+                        />
+                      )}
                     </div>
 
+                      {!editor.view.presentationMode && (
+                        <ModularToolbarsDock
+                          dock="right"
+                          state={modularToolbars}
+                          activeTool={editor.activeTool}
+                          onSelectTool={editor.setActiveTool}
+                          onAction={handleMenuAction}
+                          onChangeConfig={handleChangeModularToolbar}
+                        />
+                      )}
                       {panelDockSide === 'right' && panelDockNode}
+                      {!editor.view.presentationMode && (
+                        <ModularToolbarsDock
+                          dock="float"
+                          state={modularToolbars}
+                          activeTool={editor.activeTool}
+                          onSelectTool={editor.setActiveTool}
+                          onAction={handleMenuAction}
+                          onChangeConfig={handleChangeModularToolbar}
+                        />
+                      )}
                     </div>
                   </div>
                 );
@@ -4350,7 +4756,17 @@ export default function App() {
 
                     <span className="hidden xl:inline text-[var(--vm-border)] mx-0.5">|</span>
 
-                    <div className="hidden xl:flex items-center gap-2 text-[11px] text-[var(--vm-text-muted)]">
+                    <div className="hidden xl:flex items-center gap-2 text-[10px] font-mono-tabular text-[var(--vm-text-muted)] whitespace-nowrap">
+                      <span>
+                        X:{cursorCoords ? cursorCoords.x : 0} Y:{cursorCoords ? cursorCoords.y : 0}
+                      </span>
+                      <span>·</span>
+                      <span>
+                        {editor.selectedObjects.length > 0
+                          ? `${editor.selectedObjects.length} sel (${Math.round(editor.selectedObjects[0].width)}×${Math.round(editor.selectedObjects[0].height)})`
+                          : `${editor.activeArtboard.width}×${editor.activeArtboard.height} ${editor.doc.units}`}
+                      </span>
+                      <span>·</span>
                       <button
                         type="button"
                         onClick={() => handleMenuAction('file:toggle-color-mode')}
@@ -4360,7 +4776,21 @@ export default function App() {
                         {editor.doc.colorMode}
                       </button>
                       <span>·</span>
-                      <span>v1.0</span>
+                      <span>SVG</span>
+                      {typeof performance !== 'undefined' &&
+                        'memory' in performance &&
+                        typeof (performance as unknown as { memory?: { usedJSHeapSize?: number } }).memory?.usedJSHeapSize === 'number' && (
+                          <>
+                            <span>·</span>
+                            <span>
+                              {Math.round(
+                                ((performance as unknown as { memory: { usedJSHeapSize: number } }).memory.usedJSHeapSize /
+                                  (1024 * 1024))
+                              )}{' '}
+                              MB
+                            </span>
+                          </>
+                        )}
                     </div>
                   </div>
                 </footer>

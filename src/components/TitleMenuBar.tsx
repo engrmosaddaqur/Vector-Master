@@ -11,6 +11,7 @@ import {
   AlignStartHorizontal,
   AlignStartVertical,
   Ban,
+  Bell,
   Bold,
   BringToFront,
   Check,
@@ -23,6 +24,7 @@ import {
   FlipHorizontal2,
   FlipVertical2,
   Group,
+  HelpCircle,
   Home,
   Italic,
   LayoutTemplate,
@@ -153,6 +155,9 @@ interface TitleMenuBarProps {
   hasLastSelection?: boolean;
   openTabsCount?: number;
   recentProjects?: ProjectSummary[];
+  isDirty?: boolean;
+  notifications?: Array<{ id: string; text: string; time: string }>;
+  onClearNotifications?: () => void;
 }
 
 export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
@@ -208,16 +213,32 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
   hasLastSelection = false,
   openTabsCount = 1,
   recentProjects = [],
+  isDirty = false,
+  notifications = [],
+  onClearNotifications,
 }) => {
   const [openMenu, setOpenMenu] = useState<{ name: string; top: number; left: number } | null>(null);
   const [openSubmenu, setOpenSubmenu] = useState<{ id: string; top: number; left: number; items: MenuItemSchema[] } | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
+  const [notifOpen, setNotifOpen] = useState(false);
+  const notifRef = useRef<HTMLDivElement>(null);
   const [aspectLocked, setAspectLocked] = useState(false);
   const [alignMenuOpen, setAlignMenuOpen] = useState(false);
   const [quickAlignTarget, setQuickAlignTarget] = useState<'selection' | 'artboard' | 'keyObject'>('selection');
   const [quickKeyId, setQuickKeyId] = useState('');
   const [quickSpacingPx, setQuickSpacingPx] = useState(16);
+
+  useEffect(() => {
+    if (!notifOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (notifRef.current && !notifRef.current.contains(e.target as Node)) {
+        setNotifOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onDown);
+    return () => window.removeEventListener('mousedown', onDown);
+  }, [notifOpen]);
   const menuContainerRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLDivElement>(null);
 
@@ -720,11 +741,11 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
           <button
             type="button"
             onClick={() => onAction('file:save')}
-            title="Save to PC / Device (Ctrl+S)"
+            title={isDirty ? 'Unsaved changes — Click to Save (Ctrl+S)' : 'All changes saved — Click to Save (Ctrl+S)'}
             className="px-2 py-0.5 rounded text-[11px] font-medium bg-[var(--vm-bg-elevated)] hover:bg-sky-500/20 border border-[var(--vm-border)] flex items-center gap-1 whitespace-nowrap"
           >
-            <Save className="w-3 h-3 text-sky-400" />
-            <span className="hidden sm:inline">Save</span>
+            <Save className={`w-3 h-3 ${isDirty ? 'text-amber-400' : 'text-sky-400'}`} />
+            <span className="hidden sm:inline">{isDirty ? 'Save*' : 'Saved'}</span>
           </button>
           {onToggleLiveSync && (
             <button
@@ -763,15 +784,15 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
             title="Workspace Mode & Layout"
             className="hidden md:block px-2 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] text-[11px] text-[var(--vm-text-secondary)] focus:outline-none"
           >
-            <option value="standard">Standard Workspace</option>
-            <option value="professional">Professional (All Tools)</option>
-            <option value="beginner">Beginner Guided</option>
+            <option value="standard">Classic Workspace</option>
+            <option value="professional">Advanced Designer</option>
+            <option value="beginner">Minimal Guided</option>
             {onApplyPresetWorkspace && (
               <>
-                <option value="essentials">Layout: Essentials</option>
-                <option value="illustration">Layout: Illustration</option>
-                <option value="typography">Layout: Typography</option>
-                <option value="printing">Layout: Printing &amp; Proofing</option>
+                <option value="essentials">Essentials</option>
+                <option value="illustration">Illustration Workspace</option>
+                <option value="typography">Typography Workspace</option>
+                <option value="printing">Printing &amp; Proofing</option>
               </>
             )}
             {customWorkspaces.length > 0 && (
@@ -855,6 +876,58 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
             className="p-1 rounded text-sky-400 hover:bg-sky-500/15"
           >
             <Sparkles className="w-3.5 h-3.5" />
+          </button>
+
+          <div ref={notifRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setNotifOpen((v) => !v)}
+              title="Notification Center"
+              aria-label="Notification Center"
+              className="p-1 rounded text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)] relative"
+            >
+              <Bell className="w-3.5 h-3.5" />
+            </button>
+            {notifOpen && (
+              <div className="fixed right-20 top-8 z-[95] w-72 rounded-lg border border-[var(--vm-border)] bg-[var(--vm-bg-panel)] shadow-2xl overflow-hidden">
+                <div className="px-3 py-2 border-b border-[var(--vm-border)] flex items-center justify-between">
+                  <span className="text-[11px] font-semibold">Notifications</span>
+                  {notifications.length > 0 && onClearNotifications && (
+                    <button
+                      type="button"
+                      onClick={onClearNotifications}
+                      className="text-[10px] text-sky-400 hover:underline"
+                    >
+                      Clear all
+                    </button>
+                  )}
+                </div>
+                <div className="max-h-56 overflow-y-auto divide-y divide-[var(--vm-border)]/50">
+                  {notifications.length === 0 ? (
+                    <div className="px-3 py-5 text-center text-[11px] text-[var(--vm-text-muted)]">
+                      No recent notifications.
+                    </div>
+                  ) : (
+                    notifications.map((n) => (
+                      <div key={n.id} className="px-3 py-2 text-[11px]">
+                        <div className="text-[var(--vm-text-primary)]">{n.text}</div>
+                        <div className="text-[10px] text-[var(--vm-text-muted)] font-mono-tabular mt-0.5">{n.time}</div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => onAction('help:docs')}
+            title="Help & Support"
+            aria-label="Help and Support"
+            className="p-1 rounded text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]"
+          >
+            <HelpCircle className="w-3.5 h-3.5" />
           </button>
 
           <button

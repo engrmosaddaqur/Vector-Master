@@ -6864,6 +6864,59 @@ test('Unified app icon and file icon (.vmp, .vm, .vmpack) across desktop, Androi
   }
 });
 
+test('PDF Complete UI Architecture: Ribbon, Standard Toolbar, Modular Toolbars, Layout Tabs, Command Bar & Enhanced Title/Tabs/Status', () => {
+  const ribbonSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/StudioRibbon.tsx'), 'utf8');
+  for (const tab of ['home', 'insert', 'design', 'arrange', 'transform', 'typography', 'effects', 'view', 'export']) {
+    assert.ok(ribbonSrc.includes(`id: '${tab}'`), `StudioRibbon must include ${tab} tab`);
+  }
+  assert.ok(
+    ribbonSrc.includes('vm_standard_toolbar_v1') && ribbonSrc.includes('Customize') && ribbonSrc.includes('Collapse'),
+    'StudioRibbon must provide collapsible ribbon and customizable persisted Standard Toolbar'
+  );
+
+  const modSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/ModularToolbars.tsx'), 'utf8');
+  assert.ok(
+    modSrc.includes("drawing:") &&
+      modSrc.includes("modify:") &&
+      modSrc.includes("annotation:") &&
+      modSrc.includes('vm_modular_toolbars_v1') &&
+      modSrc.includes("'float'") &&
+      modSrc.includes("'right'"),
+    'ModularToolbars must provide Drawing, Modify, and Annotation toolbars with left/right/float docking and customization'
+  );
+
+  const cmdSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/CommandAndLayoutBar.tsx'), 'utf8');
+  assert.ok(
+    cmdSrc.includes('Model') &&
+      cmdSrc.includes('Layout {idx + 1}') &&
+      cmdSrc.includes('vm_command_history_v1') &&
+      cmdSrc.includes('Recent Commands'),
+    'CommandAndLayoutBar must provide Model/Layout tabs, + Add Layout, autocomplete, and command history'
+  );
+
+  const titleSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/TitleMenuBar.tsx'), 'utf8');
+  assert.ok(
+    titleSrc.includes('Notification Center') &&
+      titleSrc.includes('Help & Support') &&
+      titleSrc.includes('Classic Workspace') &&
+      titleSrc.includes('Advanced Designer'),
+    'TitleMenuBar must expose Notification Center, Help & Support, Quick Save status, and PDF workspace presets'
+  );
+
+  const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+  assert.ok(
+    appSrc.includes('<StudioRibbon') &&
+      appSrc.includes('<ModularToolbarsDock') &&
+      appSrc.includes('<CommandAndLayoutBar') &&
+      appSrc.includes('togglePinTab') &&
+      appSrc.includes('reorderTabs') &&
+      appSrc.includes('hoveredTabPreview') &&
+      appSrc.includes('transparencyGrid') &&
+      appSrc.includes('cursorCoords'),
+    'App.tsx must wire Ribbon, Modular Toolbars, Command/Layout Bar, Tab Pin/Reorder/Preview, Transparency Grid, and live cursor coordinates'
+  );
+});
+
 async function runAll() {
   for (const t of queue) {
     try {
