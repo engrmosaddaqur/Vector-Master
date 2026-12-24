@@ -347,8 +347,8 @@ export function detectDockDropZone(
     return null;
   }
 
-  const edgeX = Math.max(72, Math.min(180, rect.width * 0.2));
-  const edgeY = Math.max(64, Math.min(150, rect.height * 0.22));
+  const edgeX = Math.max(32, Math.min(48, rect.width * 0.08));
+  const edgeY = Math.max(28, Math.min(42, rect.height * 0.08));
 
   const distLeft = relX;
   const distRight = rect.width - relX;

@@ -6973,9 +6973,13 @@ test('Smooth & Comfortable Panel Animations: Zero Overshoot, Content Cross-Fade 
 test('Stationary Vertical Icon Strip: Zero Shift During Panel Expand/Collapse', () => {
   const dockSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/panels/RightDockPanels.tsx'), 'utf8');
   assert.ok(
-    dockSrc.includes('relative z-20 w-[42px] shrink-0 h-full') &&
+    dockSrc.includes("railTwoCol ? 'w-[76px]' : 'w-[42px]'") &&
+      dockSrc.includes('vm_dock_rail_twocol_v1') &&
+      dockSrc.includes('grid grid-cols-2') &&
+      dockSrc.includes('ChevronsLeft') &&
+      dockSrc.includes('ChevronsRight') &&
       !dockSrc.includes("isRailOnly ? '' : dockSide === 'right' ? 'border-l' : 'border-r'"),
-    'railStrip must keep a fixed 42px width and constant border regardless of panel expand/collapse state'
+    'railStrip must keep fixed 42px/76px widths, support double-column chevron toggle, and keep a constant border regardless of panel expand/collapse state'
   );
   assert.ok(
     dockSrc.includes('style={{ width: isRailOnly ? 0 : drawerWidth }}') &&
@@ -7069,16 +7073,15 @@ test('Four-Side Dockable Panels System: Engine, Drop Zones, Multi-Floating & App
   assert.equal(dl.detectDockDropZone(20, 380, rect), null);
   assert.equal(dl.detectDockDropZone(600, 900, rect), null);
 
-  // Source wiring assertions
+  // Source wiring assertions (silent docking: no distracting pills, chips, or colored drop boxes)
   const overlaySrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/DockDropOverlay.tsx'), 'utf8');
   assert.ok(
-    overlaySrc.includes('pointer-events-none') &&
-      overlaySrc.includes('left') &&
-      overlaySrc.includes('right') &&
-      overlaySrc.includes('top') &&
-      overlaySrc.includes('bottom') &&
-      overlaySrc.includes('float'),
-    'DockDropOverlay must render translucent previews for all 4 edges and center float'
+    overlaySrc.includes('=> null') &&
+      !overlaySrc.includes('Dock Left') &&
+      !overlaySrc.includes('Dock Right') &&
+      !overlaySrc.includes('Dock Top') &&
+      !overlaySrc.includes('Dock Bottom'),
+    'DockDropOverlay must stay silent with no distracting dock labels or boxes'
   );
 
   const dockSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/panels/RightDockPanels.tsx'), 'utf8');
@@ -7157,25 +7160,25 @@ test('Floating, Resizable & Re-Dockable Tool Panels + Restore All Panels Default
     'RightDockPanels must support resizable floating panels, bring-to-front, re-dock button, and Restore All Panels'
   );
 
-  // ToolsSidebar floating, movable, resizable & snap re-docking
+  // ToolsSidebar floating, movable, resizable & silent snap re-docking
   const toolsSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/ToolsSidebar.tsx'), 'utf8');
   assert.ok(
     toolsSrc.includes('data-tools-dock') &&
       toolsSrc.includes('data-tools-resize-handle') &&
       toolsSrc.includes('startToolsFloatDrag') &&
       toolsSrc.includes('startToolsResize') &&
-      toolsSrc.includes('snapPreviewSide') &&
+      !toolsSrc.includes('snapPreviewSide') &&
       toolsSrc.includes('Float Tools Panel'),
-    'ToolsSidebar must support floating, moving, resizing, and snap re-docking'
+    'ToolsSidebar must support floating, moving, resizing, and silent snap re-docking'
   );
 
-  // ModularToolbars resizable & snap re-docking
+  // ModularToolbars resizable & silent snap re-docking
   const modSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/ModularToolbars.tsx'), 'utf8');
   assert.ok(
     modSrc.includes('data-toolbar-resize-handle') &&
       modSrc.includes('resizeRef') &&
-      modSrc.includes('snapEdge'),
-    'ModularToolbars must support resizing and snap re-docking when floating'
+      !modSrc.includes('snapEdge'),
+    'ModularToolbars must support resizing and silent snap re-docking when floating'
   );
 
   // Window menu & App.tsx Restore All Panels wiring

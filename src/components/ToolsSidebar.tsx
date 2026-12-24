@@ -117,7 +117,6 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
 }) => {
   const isFloating = dockPosition === 'float';
   const floatBox = floatingBounds ?? { x: 92, y: 120, width: 84, height: 520 };
-  const [snapPreviewSide, setSnapPreviewSide] = useState<'left' | 'right' | null>(null);
   const [isResizingTools, setIsResizingTools] = useState(false);
   // Default to classic 2-column Illustrator toolbar layout matching the reference layout
   const [twoCol, setTwoCol] = useState(true);
@@ -352,49 +351,49 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
     if (e.button !== 0 || (e.target as HTMLElement).closest('button')) return;
     if (!onChangeDockPosition) return;
     e.stopPropagation();
+    e.preventDefault();
     const startX = e.clientX;
     const startY = e.clientY;
-    const origX = floatBox.x;
-    const origY = floatBox.y;
+    let nowFloating = isFloating;
+    let grabOffsetX = isFloating ? e.clientX - floatBox.x : Math.round(floatBox.width * 0.5);
+    let grabOffsetY = isFloating ? e.clientY - floatBox.y : 12;
     let moved = false;
 
     const onMove = (ev: PointerEvent) => {
       const dx = ev.clientX - startX;
       const dy = ev.clientY - startY;
-      if (!moved && Math.hypot(dx, dy) < 6) return;
-      moved = true;
-
-      if (!isFloating) {
-        const nextX = Math.max(12, Math.min(window.innerWidth - 100, ev.clientX - 40));
-        const nextY = Math.max(48, Math.min(window.innerHeight - 160, ev.clientY - 12));
+      if (!nowFloating) {
+        if (Math.hypot(dx, dy) < 6) return;
+        nowFloating = true;
+        moved = true;
+        const nextX = Math.max(8, Math.min(window.innerWidth - Math.max(48, floatBox.width), ev.clientX - grabOffsetX));
+        const nextY = Math.max(44, Math.min(window.innerHeight - 80, ev.clientY - grabOffsetY));
         onChangeDockPosition('float', { x: nextX, y: nextY });
         return;
       }
 
-      const nextX = Math.max(8, Math.min(window.innerWidth - Math.max(48, floatBox.width), origX + dx));
-      const nextY = Math.max(44, Math.min(window.innerHeight - 80, origY + dy));
+      if (!moved && Math.hypot(dx, dy) >= 2) moved = true;
+      const nextX = Math.max(8, Math.min(window.innerWidth - Math.max(48, floatBox.width), ev.clientX - grabOffsetX));
+      const nextY = Math.max(44, Math.min(window.innerHeight - 80, ev.clientY - grabOffsetY));
       onChangeFloatingBounds?.({ x: nextX, y: nextY });
-
-      if (ev.clientX <= 46) setSnapPreviewSide('left');
-      else if (ev.clientX >= window.innerWidth - 46) setSnapPreviewSide('right');
-      else setSnapPreviewSide(null);
     };
 
     const onUp = (ev: PointerEvent) => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
-      if (moved && isFloating) {
-        if (ev.clientX <= 46) {
+      window.removeEventListener('pointercancel', onUp);
+      if (moved && nowFloating) {
+        if (ev.clientX <= 32) {
           onChangeDockPosition('left');
-        } else if (ev.clientX >= window.innerWidth - 46) {
+        } else if (ev.clientX >= window.innerWidth - 32) {
           onChangeDockPosition('right');
         }
       }
-      setSnapPreviewSide(null);
     };
 
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   };
 
   const startToolsResize = (e: React.PointerEvent, dir: 'e' | 's' | 'se') => {
@@ -898,14 +897,6 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
 
   return (
     <>
-      {snapPreviewSide && (
-        <div
-          aria-hidden="true"
-          className={`fixed top-12 bottom-6 w-[72px] z-[115] pointer-events-none bg-sky-500/20 border-2 border-sky-400/90 ${
-            snapPreviewSide === 'left' ? 'left-0 rounded-r-md' : 'right-0 rounded-l-md'
-          }`}
-        />
-      )}
       <aside
         ref={sidebarRef}
         data-tools-dock={dockPosition}

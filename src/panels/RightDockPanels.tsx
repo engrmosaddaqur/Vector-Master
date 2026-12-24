@@ -5,6 +5,8 @@ import {
   Check,
   ChevronDown,
   ChevronsDownUp,
+  ChevronsLeft,
+  ChevronsRight,
   ChevronsUpDown,
   Clock,
   Columns2,
@@ -400,6 +402,14 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
       return true;
     }
   });
+  const [railTwoCol, setRailTwoCol] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return window.localStorage.getItem('vm_dock_rail_twocol_v1') === 'true';
+    } catch {
+      return false;
+    }
+  });
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [floatMenuOpen, setFloatMenuOpen] = useState(false);
   const [openFloatMenuId, setOpenFloatMenuId] = useState<PanelId | null>(null);
@@ -424,6 +434,14 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
   ) => {
     if (e.button !== 0 || !props.onStartPanelDrag) return;
     if ((e.target as HTMLElement).closest('button[data-no-drag="true"]')) return;
+    // Floating panels move immediately and smoothly with the left mouse button
+    if (kind === 'floating') {
+      e.preventDefault();
+      justDraggedRef.current = Date.now();
+      clearHoverTimers();
+      props.onStartPanelDrag(pid, PANEL_META[pid].label, e.clientX, e.clientY, kind, originPos);
+      return;
+    }
     const startX = e.clientX;
     const startY = e.clientY;
     let started = false;
@@ -433,6 +451,7 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
         justDraggedRef.current = Date.now();
         window.removeEventListener('pointermove', onMove);
         window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
         clearHoverTimers();
         props.onStartPanelDrag?.(pid, PANEL_META[pid].label, ev.clientX, ev.clientY, kind, originPos);
       }
@@ -440,9 +459,11 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
     const onUp = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   };
 
   const clearHoverTimers = () => {
@@ -465,6 +486,14 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
       // ignore storage quota errors
     }
   }, [pinned]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('vm_dock_rail_twocol_v1', String(railTwoCol));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [railTwoCol]);
 
   useEffect(() => {
     if (!moreMenuOpen && !floatMenuOpen && !openFloatMenuId) return;
@@ -579,13 +608,15 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
   };
 
   const startFloatingDrag = (e: React.MouseEvent) => {
+    if (e.button !== 0) return;
     if ((e.target as HTMLElement).closest('button')) return;
+    e.preventDefault();
     const startX = e.clientX;
     const startY = e.clientY;
     const orig = floatingPos;
     const onMove = (ev: MouseEvent) => {
       setFloatingPos({
-        x: Math.max(12, Math.min(window.innerWidth - 280, orig.x + (ev.clientX - startX))),
+        x: Math.max(8, Math.min(window.innerWidth - 120, orig.x + (ev.clientX - startX))),
         y: Math.max(40, Math.min(window.innerHeight - 60, orig.y + (ev.clientY - startY))),
       });
     };
@@ -767,6 +798,7 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
     }
     setWidth(296);
     setEffectivePinned(true);
+    setRailTwoCol(false);
     setStackedMode(false);
     setDockSide('right');
     setLocalFloating(false);
@@ -801,6 +833,7 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
     lastHandledRestoreNonceRef.current = nonce;
     setWidth(296);
     setPinned(true);
+    setRailTwoCol(false);
     setStackedMode(false);
     setLocalFloating(false);
     setFloatingShaded(false);
@@ -1736,63 +1769,87 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
     </section>
   );
 
-  // Outer Vertical Icon Rail (always fixed width & border so icons never shift during expand/collapse)
+  // Outer Vertical Icon Rail (always fixed width per column mode & constant border so icons never shift during expand/collapse)
   const railStrip = (
     <div
-      className={`relative z-20 w-[42px] shrink-0 h-full ${
+      className={`relative z-20 ${railTwoCol ? 'w-[76px]' : 'w-[42px]'} shrink-0 h-full transition-[width] duration-[220ms] ease-[var(--vm-spring-ease)] ${
         dockSide === 'right' ? 'border-l' : 'border-r'
-      } border-[var(--vm-border-subtle)]/50 bg-[var(--vm-bg-app)] flex flex-col items-center py-1.5 gap-1 overflow-y-auto`}
+      } border-[var(--vm-border-subtle)]/50 bg-[var(--vm-bg-app)] flex flex-col overflow-hidden`}
     >
-      {visibleRailPanels.map((pid) => {
-        const isCurrent = stackedMode && !isRailOnly
-          ? (topExpanded && topTab === pid) ||
-            (midExpanded && midTab === pid) ||
-            (botExpanded && botTab === pid) ||
-            (footerExpanded && footerTab === pid)
-          : !floating && activePid === pid;
-        return (
-          <button
-            key={pid}
-            type="button"
-            title={`${PANEL_META[pid].label} (Drag to dock on Left, Right, Top, Bottom, or Float)`}
-            aria-label={PANEL_META[pid].label}
-            aria-pressed={isCurrent}
-            onPointerDown={(e) => startPointerDragCandidate(e, pid, 'docked')}
-            onClick={() => {
-              if (Date.now() - justDraggedRef.current < 250) return;
-              if (floating) {
-                props.setActiveRightPanel(pid);
-                setFloatingShaded(false);
-              } else if (!isRailOnly && !stackedMode && activePid === pid) {
-                hidePanelNow();
-              } else if (!effectivePinned && collapsed) {
-                clearHoverTimers();
-                const resolved: PanelId = pid === 'paragraph' ? 'character' : pid;
-                if (!props.openPanels.includes(resolved)) props.onTogglePanel(resolved);
-                if (slotSide && props.onSetDockActiveTab) props.onSetDockActiveTab(slotSide, resolved);
-                props.setActiveRightPanel(resolved);
-                if (STACK_TOP_TABS.includes(resolved)) { setTopTab(resolved); setTopExpanded(true); }
-                else if (STACK_MID_TABS.includes(resolved)) { setMidTab(resolved); setMidExpanded(true); }
-                else if (STACK_BOT_TABS.includes(resolved)) { setBotTab(resolved); setBotExpanded(true); }
-                else if (STACK_FOOTER_TABS.includes(resolved)) { setFooterTab(resolved); setFooterExpanded(true); }
-                setHoverExpanded(true);
-              } else {
-                clearHoverTimers();
-                setHoverExpanded(false);
-                if (slotSide && props.onSetDockActiveTab) props.onSetDockActiveTab(slotSide, pid);
-                selectRailPanel(pid);
-              }
-            }}
-            className={`w-8 h-8 rounded-md flex items-center justify-center transition-colors shrink-0 ${
-              isCurrent
-                ? 'bg-sky-500/20 text-sky-400'
-                : 'text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]/70'
-            }`}
-          >
-            {PANEL_META[pid].icon}
-          </button>
-        );
-      })}
+      <div className="w-full shrink-0 flex items-center justify-center px-1 pt-1 pb-1 border-b border-[var(--vm-border-subtle)]/40">
+        <button
+          type="button"
+          onClick={() => setRailTwoCol((v) => !v)}
+          title={railTwoCol ? 'Single-Column Panel Strip' : 'Double-Column Panel Strip'}
+          aria-label={railTwoCol ? 'Switch to Single-Column Panel Strip' : 'Switch to Double-Column Panel Strip'}
+          aria-expanded={railTwoCol}
+          className="w-full h-5 rounded-xs flex items-center justify-center text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)] transition-colors cursor-pointer"
+        >
+          {dockSide === 'right' ? (
+            railTwoCol ? <ChevronsRight className="w-3 h-3" /> : <ChevronsLeft className="w-3 h-3" />
+          ) : (
+            railTwoCol ? <ChevronsLeft className="w-3 h-3" /> : <ChevronsRight className="w-3 h-3" />
+          )}
+        </button>
+      </div>
+      <div
+        className={`flex-1 min-h-0 w-full overflow-y-auto overflow-x-hidden py-1.5 [scrollbar-width:thin] [scrollbar-color:var(--vm-border-subtle)_transparent] ${
+          railTwoCol
+            ? 'grid grid-cols-2 content-start justify-items-center gap-1 px-1'
+            : 'flex flex-col items-center gap-1'
+        }`}
+      >
+        {visibleRailPanels.map((pid) => {
+          const isCurrent = stackedMode && !isRailOnly
+            ? (topExpanded && topTab === pid) ||
+              (midExpanded && midTab === pid) ||
+              (botExpanded && botTab === pid) ||
+              (footerExpanded && footerTab === pid)
+            : !floating && activePid === pid;
+          return (
+            <button
+              key={pid}
+              type="button"
+              title={`${PANEL_META[pid].label} (Drag to dock on Left, Right, Top, Bottom, or Float)`}
+              aria-label={PANEL_META[pid].label}
+              aria-pressed={isCurrent}
+              onPointerDown={(e) => startPointerDragCandidate(e, pid, 'docked')}
+              onClick={() => {
+                if (Date.now() - justDraggedRef.current < 250) return;
+                if (floating) {
+                  props.setActiveRightPanel(pid);
+                  setFloatingShaded(false);
+                } else if (!isRailOnly && !stackedMode && activePid === pid) {
+                  hidePanelNow();
+                } else if (!effectivePinned && collapsed) {
+                  clearHoverTimers();
+                  const resolved: PanelId = pid === 'paragraph' ? 'character' : pid;
+                  if (!props.openPanels.includes(resolved)) props.onTogglePanel(resolved);
+                  if (slotSide && props.onSetDockActiveTab) props.onSetDockActiveTab(slotSide, resolved);
+                  props.setActiveRightPanel(resolved);
+                  if (STACK_TOP_TABS.includes(resolved)) { setTopTab(resolved); setTopExpanded(true); }
+                  else if (STACK_MID_TABS.includes(resolved)) { setMidTab(resolved); setMidExpanded(true); }
+                  else if (STACK_BOT_TABS.includes(resolved)) { setBotTab(resolved); setBotExpanded(true); }
+                  else if (STACK_FOOTER_TABS.includes(resolved)) { setFooterTab(resolved); setFooterExpanded(true); }
+                  setHoverExpanded(true);
+                } else {
+                  clearHoverTimers();
+                  setHoverExpanded(false);
+                  if (slotSide && props.onSetDockActiveTab) props.onSetDockActiveTab(slotSide, pid);
+                  selectRailPanel(pid);
+                }
+              }}
+              className={`w-8 h-8 rounded-md flex items-center justify-center transition-colors shrink-0 ${
+                isCurrent
+                  ? 'bg-sky-500/20 text-sky-400'
+                  : 'text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]/70'
+              }`}
+            >
+              {PANEL_META[pid].icon}
+            </button>
+          );
+        })}
+      </div>
     </div>
   );
 

@@ -384,7 +384,11 @@ export default function App() {
     cursorY: number;
     hoveredZone: DockDropZone | null;
     originPos?: { x: number; y: number };
+    grabOffsetX: number;
+    grabOffsetY: number;
   } | null>(null);
+  const activePanelDragRef = useRef(activePanelDrag);
+  activePanelDragRef.current = activePanelDrag;
 
   useEffect(() => {
     saveFourSideDockState(fourSideDock);
@@ -394,30 +398,44 @@ export default function App() {
     saveToolsDockState(toolsDock);
   }, [toolsDock]);
 
+  const isDraggingPanel = Boolean(activePanelDrag);
   useEffect(() => {
-    if (!activePanelDrag) return;
-    const onMove = (ev: PointerEvent) => {
-      const rect = workspaceContainerRef.current?.getBoundingClientRect();
-      const zone = rect
-        ? detectDockDropZone(ev.clientX, ev.clientY, {
-            left: rect.left,
-            top: rect.top,
-            width: rect.width,
-            height: rect.height,
-          })
-        : 'float';
-      setActivePanelDrag((prev) =>
-        prev
-          ? {
-              ...prev,
-              cursorX: ev.clientX,
-              cursorY: ev.clientY,
-              hoveredZone: zone,
-            }
-          : null
+    if (!isDraggingPanel) return;
+    let rafId: number | null = null;
+    let latestX = 0;
+    let latestY = 0;
+
+    const flushMove = () => {
+      rafId = null;
+      const drag = activePanelDragRef.current;
+      if (!drag) return;
+      const nextX = Math.max(8, Math.min(window.innerWidth - 120, latestX - drag.grabOffsetX));
+      const nextY = Math.max(40, Math.min(window.innerHeight - 60, latestY - drag.grabOffsetY));
+      setFourSideDock((prev) =>
+        updateFloatingPanelBounds(prev, drag.panelId, { x: nextX, y: nextY })
       );
     };
+
+    const onMove = (ev: PointerEvent) => {
+      const drag = activePanelDragRef.current;
+      if (!drag) return;
+      latestX = ev.clientX;
+      latestY = ev.clientY;
+      if (rafId === null) {
+        rafId = window.requestAnimationFrame(flushMove);
+      }
+    };
+
     const onUp = (ev: PointerEvent) => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      const drag = activePanelDragRef.current;
+      if (!drag) {
+        setActivePanelDrag(null);
+        return;
+      }
       const rect = workspaceContainerRef.current?.getBoundingClientRect();
       const dropZone: DockDropZone =
         (rect
@@ -428,32 +446,53 @@ export default function App() {
               height: rect.height,
             })
           : null) ?? 'float';
-      const floatX = Math.max(12, Math.min(window.innerWidth - 328, ev.clientX - 140));
-      const floatY = Math.max(48, Math.min(window.innerHeight - 120, ev.clientY - 20));
-      setFourSideDock((prev) => movePanelToDockZone(prev, activePanelDrag.panelId, dropZone, { x: floatX, y: floatY }));
-      if (dropZone === 'left' || dropZone === 'right') {
-        setPanelDockSide(dropZone);
+
+      if (dropZone !== 'float') {
+        setFourSideDock((prev) => movePanelToDockZone(prev, drag.panelId, dropZone));
+        if (dropZone === 'left' || dropZone === 'right') {
+          setPanelDockSide(dropZone);
+        }
+        editor.setActiveRightPanel(drag.panelId);
+      } else {
+        const finalX = Math.max(8, Math.min(window.innerWidth - 120, ev.clientX - drag.grabOffsetX));
+        const finalY = Math.max(40, Math.min(window.innerHeight - 60, ev.clientY - drag.grabOffsetY));
+        setFourSideDock((prev) =>
+          updateFloatingPanelBounds(prev, drag.panelId, { x: finalX, y: finalY })
+        );
       }
-      editor.setActiveRightPanel(activePanelDrag.panelId);
-      editor.setStatusMessage(
-        dropZone === 'float'
-          ? `${activePanelDrag.label} floating`
-          : `${activePanelDrag.label} docked to ${dropZone.charAt(0).toUpperCase() + dropZone.slice(1)}`
-      );
       setActivePanelDrag(null);
     };
+
     const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') setActivePanelDrag(null);
+      if (ev.key === 'Escape') {
+        if (rafId !== null) {
+          window.cancelAnimationFrame(rafId);
+          rafId = null;
+        }
+        const drag = activePanelDragRef.current;
+        if (drag?.kind === 'floating' && drag.originPos) {
+          const ox = drag.originPos.x;
+          const oy = drag.originPos.y;
+          setFourSideDock((prev) =>
+            updateFloatingPanelBounds(prev, drag.panelId, { x: ox, y: oy })
+          );
+        }
+        setActivePanelDrag(null);
+      }
     };
+
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
     window.addEventListener('keydown', onKey);
     return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
       window.removeEventListener('keydown', onKey);
     };
-  }, [activePanelDrag, editor]);
+  }, [isDraggingPanel, editor]);
 
   const handleMovePanelToZone = useCallback(
     (panelId: PanelId, zone: DockDropZone, floatPos?: { x: number; y: number }) => {
@@ -475,23 +514,32 @@ export default function App() {
       kind: 'docked' | 'floating' = 'docked',
       originPos?: { x: number; y: number }
     ) => {
-      const rect = workspaceContainerRef.current?.getBoundingClientRect();
-      const zone = rect
-        ? detectDockDropZone(clientX, clientY, {
-            left: rect.left,
-            top: rect.top,
-            width: rect.width,
-            height: rect.height,
-          })
-        : 'float';
+      const grabOffsetX = kind === 'floating' && originPos ? clientX - originPos.x : 140;
+      const grabOffsetY = kind === 'floating' && originPos ? clientY - originPos.y : 20;
+      const startX = Math.max(8, Math.min(window.innerWidth - 120, clientX - grabOffsetX));
+      const startY = Math.max(40, Math.min(window.innerHeight - 60, clientY - grabOffsetY));
+
+      if (kind === 'docked') {
+        setFourSideDock((prev) =>
+          bringFloatingPanelToFront(
+            movePanelToDockZone(prev, panelId, 'float', { x: startX, y: startY }),
+            panelId
+          )
+        );
+      } else {
+        setFourSideDock((prev) => bringFloatingPanelToFront(prev, panelId));
+      }
+
       setActivePanelDrag({
         panelId,
         label,
         kind,
         cursorX: clientX,
         cursorY: clientY,
-        hoveredZone: zone,
+        hoveredZone: null,
         originPos,
+        grabOffsetX,
+        grabOffsetY,
       });
     },
     []
@@ -519,6 +567,7 @@ export default function App() {
       window.localStorage.setItem('vm_tools_layout_v1', 'vertical');
       window.localStorage.removeItem('vm_dock_layout_v1');
       window.localStorage.setItem('vm_dock_pinned_v1', 'true');
+      window.localStorage.setItem('vm_dock_rail_twocol_v1', 'false');
     } catch {
       // ignore storage errors
     }

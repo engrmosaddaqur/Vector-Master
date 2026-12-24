@@ -177,7 +177,6 @@ const ModularToolbarStrip: React.FC<ModularToolbarStripProps> = ({
   const [customizeOpen, setCustomizeOpen] = useState(false);
   const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
   const resizeRef = useRef<{ startX: number; startY: number; origW: number; origH: number } | null>(null);
-  const [snapEdge, setSnapEdge] = useState<'left' | 'right' | null>(null);
   const [isResizing, setIsResizing] = useState(false);
 
   useEffect(() => {
@@ -190,27 +189,25 @@ const ModularToolbarStrip: React.FC<ModularToolbarStripProps> = ({
       }
       if (!dragRef.current) return;
       const nx = Math.max(8, Math.min(window.innerWidth - 68, dragRef.current.origX + (e.clientX - dragRef.current.startX)));
-      const ny = Math.max(60, Math.min(window.innerHeight - 120, dragRef.current.origY + (e.clientY - dragRef.current.startY)));
+      const ny = Math.max(48, Math.min(window.innerHeight - 80, dragRef.current.origY + (e.clientY - dragRef.current.startY)));
       onChangeConfig(id, { x: nx, y: ny });
-      if (e.clientX <= 42) setSnapEdge('left');
-      else if (e.clientX >= window.innerWidth - 42) setSnapEdge('right');
-      else setSnapEdge(null);
     };
     const onUp = (e: PointerEvent) => {
       if (dragRef.current) {
-        if (e.clientX <= 42) onChangeConfig(id, { dock: 'left' });
-        else if (e.clientX >= window.innerWidth - 42) onChangeConfig(id, { dock: 'right' });
+        if (e.clientX <= 32) onChangeConfig(id, { dock: 'left' });
+        else if (e.clientX >= window.innerWidth - 32) onChangeConfig(id, { dock: 'right' });
       }
       dragRef.current = null;
       resizeRef.current = null;
-      setSnapEdge(null);
       setIsResizing(false);
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
     return () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
     };
   }, [id, onChangeConfig]);
 
@@ -230,14 +227,6 @@ const ModularToolbarStrip: React.FC<ModularToolbarStripProps> = ({
 
   return (
     <>
-      {snapEdge && (
-        <div
-          aria-hidden="true"
-          className={`fixed top-12 bottom-6 w-12 z-[115] pointer-events-none bg-sky-500/20 border-2 border-sky-400/85 ${
-            snapEdge === 'left' ? 'left-0 rounded-r-md' : 'right-0 rounded-l-md'
-          }`}
-        />
-      )}
       <aside
         aria-label={`${def.title} Toolbar`}
         data-modular-toolbar={id}
@@ -257,7 +246,8 @@ const ModularToolbarStrip: React.FC<ModularToolbarStripProps> = ({
       {/* Header / Drag Handle */}
       <div
         onPointerDown={(e) => {
-          if (!isFloating) return;
+          if (!isFloating || e.button !== 0 || (e.target as HTMLElement).closest('button')) return;
+          e.preventDefault();
           dragRef.current = { startX: e.clientX, startY: e.clientY, origX: config.x, origY: config.y };
         }}
         title={`${def.title} Toolbar${isFloating ? ' (Drag to move)' : ''}`}
