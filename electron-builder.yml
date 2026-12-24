@@ -2,6 +2,9 @@ appId: com.mosaddaq.vectormaster
 productName: VECTOR MASTER
 copyright: Copyright © 2026 Mosaddaq
 asar: true
+asarUnpack:
+  - desktop/icon.ico
+  - desktop/icon.png
 npmRebuild: false
 nodeGypRebuild: false
 forceCodeSigning: false
@@ -15,7 +18,7 @@ files:
   - "!node_modules/**"
 win:
   icon: desktop/icon.ico
-  signAndEditExecutable: false
+  signAndEditExecutable: true
   target:
     - target: nsis
       arch:
@@ -27,6 +30,8 @@ nsis:
   artifactName: VECTOR-MASTER-Setup.exe
   installerIcon: desktop/icon.ico
   uninstallerIcon: desktop/icon.ico
+  installerHeaderIcon: desktop/icon.ico
+  shortcutName: VECTOR MASTER
   oneClick: false
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true

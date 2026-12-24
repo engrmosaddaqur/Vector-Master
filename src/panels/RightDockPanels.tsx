@@ -1381,8 +1381,10 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
       <div
         style={{ height: showHiddenTab ? 26 : 0 }}
         aria-hidden={!showHiddenTab}
-        className={`relative z-15 shrink-0 w-full overflow-hidden transition-[height,opacity] duration-[240ms] ease-[var(--vm-spring-ease)] ${
-          showHiddenTab ? 'opacity-100' : 'opacity-0 pointer-events-none'
+        className={`absolute left-0 right-0 z-15 ${
+          hSide === 'top' ? 'top-full' : 'bottom-full'
+        } overflow-hidden transition-[height,opacity] duration-[240ms] ease-[var(--vm-spring-ease)] ${
+          showHiddenTab ? 'opacity-100 shadow-md' : 'opacity-0 pointer-events-none'
         }`}
       >
         <button
@@ -1405,10 +1407,15 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
     const hResizeHandle = (
       <div
         onMouseDown={isRailOnly ? undefined : startHResize}
+        style={
+          hSide === 'top'
+            ? { top: 36 + hContentHeight - 3 }
+            : { bottom: 36 + hContentHeight - 3 }
+        }
         title="Drag to Resize Panel Height"
         className={`absolute left-0 right-0 z-30 h-1.5 cursor-ns-resize hover:bg-sky-500/50 transition-colors ${
-          hSide === 'bottom' ? 'top-0' : 'bottom-0'
-        } ${isRailOnly ? 'pointer-events-none opacity-0' : 'opacity-100'}`}
+          isRailOnly ? 'pointer-events-none opacity-0' : 'opacity-100'
+        }`}
       />
     );
 
@@ -1416,8 +1423,10 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
       <div
         aria-hidden={isRailOnly}
         style={{ height: isRailOnly ? 0 : hContentHeight }}
-        className={`relative z-10 w-full shrink-0 overflow-hidden transition-[height,opacity] duration-[280ms] ease-[var(--vm-spring-ease)] ${
-          isRailOnly ? 'opacity-0 pointer-events-none' : 'opacity-100'
+        className={`absolute left-0 right-0 z-20 ${
+          hSide === 'top' ? 'top-full' : 'bottom-full'
+        } overflow-hidden transition-[height,opacity] duration-[280ms] ease-[var(--vm-spring-ease)] ${
+          isRailOnly ? 'opacity-0 pointer-events-none' : 'opacity-100 shadow-2xl'
         }`}
       >
         <div
@@ -1515,7 +1524,7 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
             scheduleHoverCollapse();
           }
         }}
-        className="relative shrink-0 w-full bg-[var(--vm-bg-app)] flex flex-col select-none overflow-visible"
+        className="relative z-30 shrink-0 w-full h-9 bg-[var(--vm-bg-app)] flex flex-col select-none overflow-visible"
       >
         {hSide === 'top' ? (
           <>
@@ -1769,12 +1778,16 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
     </section>
   );
 
-  // Outer Vertical Icon Rail (always fixed width per column mode & constant border so icons never shift during expand/collapse)
+  const railOffset = railTwoCol ? 76 : 42;
+
+  // Outer Vertical Icon Rail (always fixed width per column mode & constant border; overlays inward when double-column so canvas stays 100% stable)
   const railStrip = (
     <div
-      className={`relative z-20 ${railTwoCol ? 'w-[76px]' : 'w-[42px]'} shrink-0 h-full transition-[width] duration-[220ms] ease-[var(--vm-spring-ease)] ${
-        dockSide === 'right' ? 'border-l' : 'border-r'
-      } border-[var(--vm-border-subtle)]/50 bg-[var(--vm-bg-app)] flex flex-col overflow-hidden`}
+      className={`absolute top-0 bottom-0 z-[25] ${railTwoCol ? 'w-[76px]' : 'w-[42px]'} h-full transition-[width] duration-[220ms] ease-[var(--vm-spring-ease)] ${
+        dockSide === 'right' ? 'right-0 border-l' : 'left-0 border-r'
+      } border-[var(--vm-border-subtle)]/50 bg-[var(--vm-bg-app)] flex flex-col overflow-hidden ${
+        railTwoCol ? 'shadow-xl' : ''
+      }`}
     >
       <div className="w-full shrink-0 flex items-center justify-center px-1 pt-1 pb-1 border-b border-[var(--vm-border-subtle)]/40">
         <button
@@ -1853,13 +1866,16 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
     </div>
   );
 
-  // Slim vertical title tab shown in hide mode (matches reference image); hovering expands the panel
+  // Slim vertical title tab shown in hide mode (overlays canvas edge cleanly so workspace stays completely stable)
   const autoHideTab = (
     <div
-      style={{ width: showHiddenTab ? 30 : 0 }}
+      style={{
+        width: showHiddenTab ? 30 : 0,
+        ...(dockSide === 'right' ? { right: railOffset } : { left: railOffset }),
+      }}
       aria-hidden={!showHiddenTab}
-      className={`relative z-15 shrink-0 h-full overflow-hidden transition-[width,opacity] duration-[240ms] ease-[var(--vm-spring-ease)] ${
-        showHiddenTab ? 'opacity-100' : 'opacity-0 pointer-events-none'
+      className={`absolute top-0 bottom-0 z-15 h-full overflow-hidden transition-[width,opacity,right,left] duration-[240ms] ease-[var(--vm-spring-ease)] ${
+        showHiddenTab ? 'opacity-100 shadow-lg' : 'opacity-0 pointer-events-none'
       }`}
     >
       <button
@@ -1887,25 +1903,34 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
 
   const drawerWidth = Math.max(228, width - 42);
 
-  // Zero-layout-flow resize handle so toggling panel open/closed never shifts the icon strip
+  // Zero-layout-flow resize handle glued to the inner edge of the overlay drawer
   const resizeHandle = (
     <div
       onMouseDown={isRailOnly ? undefined : startResize}
+      style={
+        dockSide === 'right'
+          ? { right: railOffset + drawerWidth - 3 }
+          : { left: railOffset + drawerWidth - 3 }
+      }
       title="Drag to Resize Dock Width"
       aria-hidden={isRailOnly}
       className={`absolute top-0 bottom-0 z-30 w-1.5 cursor-ew-resize hover:bg-sky-500/50 transition-colors ${
-        dockSide === 'right' ? 'left-0' : 'right-0'
-      } ${isRailOnly ? 'pointer-events-none opacity-0' : 'opacity-100'}`}
+        isRailOnly ? 'pointer-events-none opacity-0' : 'opacity-100'
+      }`}
     />
   );
 
+  // Overlay drawer anchored right beside the stationary icon rail so expand/collapse never shifts the workspace or canvas
   const mainColumn = (
     <div
       aria-hidden={isRailOnly}
-      style={{ width: isRailOnly ? 0 : drawerWidth }}
-      className={`relative z-10 min-w-0 h-full shrink-0 overflow-hidden ${
+      style={{
+        width: isRailOnly ? 0 : drawerWidth,
+        ...(dockSide === 'right' ? { right: railOffset } : { left: railOffset }),
+      }}
+      className={`absolute top-0 bottom-0 z-20 min-w-0 h-full overflow-hidden ${
         isResizing ? '' : 'vm-dock-panel'
-      } ${isRailOnly ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}
+      } ${isRailOnly ? 'opacity-0 pointer-events-none' : 'opacity-100 shadow-2xl'}`}
     >
       <div
         style={{ width: drawerWidth }}
@@ -2163,7 +2188,7 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
             scheduleHoverCollapse();
           }
         }}
-        className={`relative shrink-0 h-full bg-[var(--vm-bg-app)] flex select-none overflow-visible ${
+        className={`relative z-30 shrink-0 w-[42px] h-full bg-[var(--vm-bg-app)] select-none overflow-visible ${
           !isRailOnly
             ? `max-[900px]:fixed max-[900px]:top-0 max-[900px]:bottom-0 max-[900px]:z-40 max-[900px]:shadow-2xl ${
                 dockSide === 'right' ? 'max-[900px]:right-0' : 'max-[900px]:left-0'

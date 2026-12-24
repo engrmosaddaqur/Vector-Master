@@ -81,6 +81,24 @@ if (!gotSingleInstanceLock) {
   });
 }
 
+if (process.platform === 'win32') {
+  app.setAppUserModelId('com.mosaddaq.vectormaster');
+}
+
+function resolveAppIconPath() {
+  const preferredFile = process.platform === 'win32' ? 'icon.ico' : 'icon.png';
+  const unpackedDir = __dirname.includes('app.asar')
+    ? __dirname.replace('app.asar', 'app.asar.unpacked')
+    : null;
+  if (unpackedDir) {
+    const unpackedIcon = path.join(unpackedDir, preferredFile);
+    if (fs.existsSync(unpackedIcon)) return unpackedIcon;
+  }
+  const localIcon = path.join(__dirname, preferredFile);
+  if (fs.existsSync(localIcon)) return localIcon;
+  return path.join(__dirname, 'icon.png');
+}
+
 function createWindow(initialFilePath) {
   mainWindow = new BrowserWindow({
     width: 1440,
@@ -90,10 +108,7 @@ function createWindow(initialFilePath) {
     frame: false,
     backgroundColor: '#121417',
     title: 'VECTOR MASTER',
-    icon: path.join(
-      __dirname,
-      process.platform === 'win32' && fs.existsSync(path.join(__dirname, 'icon.ico')) ? 'icon.ico' : 'icon.png'
-    ),
+    icon: resolveAppIconPath(),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       nodeIntegration: false,

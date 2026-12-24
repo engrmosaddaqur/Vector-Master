@@ -1050,7 +1050,7 @@ test('Interactive Guide Lines, Resize Smart Guides & Ruler Units (px/mm/in) + CI
   const ebPath = path.resolve(process.cwd(), 'electron-builder.yml');
   assert.ok(fs.existsSync(ebPath), 'electron-builder.yml must exist');
   const ebText = fs.readFileSync(ebPath, 'utf8');
-  assert.ok(ebText.includes('signAndEditExecutable: false'), 'signAndEditExecutable: false avoids winCodeSign symlink failure on Windows CI');
+  assert.ok(ebText.includes('signAndEditExecutable: true'), 'signAndEditExecutable: true is required so rcedit embeds desktop/icon.ico into the installed Windows EXE');
 });
 
 test('Studio Wiring Regression Checks: Style Presets, Shortcuts Modal, Panel Focus, Docking & Menu Controls', () => {
@@ -2950,7 +2950,7 @@ test('PresetTemplateModal Interactive Preview, Use Template Action & Category Fi
 test('CI APK/EXE Hardening, Offline Fonts, Template Fill, Brand Kit, Photo Crop, CSV Merge & Print Imposition', async () => {
   const root = process.cwd();
   const ebYml = fs.readFileSync(path.resolve(root, 'electron-builder.yml'), 'utf8');
-  assert.ok(ebYml.includes('signAndEditExecutable: false'), 'electron-builder.yml must use valid signAndEditExecutable: false');
+  assert.ok(ebYml.includes('signAndEditExecutable: true'), 'electron-builder.yml must enable signAndEditExecutable: true so the installed EXE keeps its custom icon');
   assert.ok(!ebYml.includes('signExecutable:'), 'electron-builder.yml must not contain invalid win.signExecutable key');
 
   const wfText = fs.readFileSync(path.resolve(root, '.github/workflows/build-apk-and-exe.yml'), 'utf8');
@@ -6821,13 +6821,18 @@ test('Unified app icon and file icon (.vmp, .vm, .vmpack) across desktop, Androi
       `electron-builder.yml must associate .${ext} files with icon: desktop/icon.ico`
     );
   }
-  assert.ok(ebYml.includes('signAndEditExecutable: false'), 'electron-builder.yml must keep signAndEditExecutable: false');
+  assert.ok(ebYml.includes('signAndEditExecutable: true'), 'electron-builder.yml must keep signAndEditExecutable: true so the installed EXE keeps its brand icon');
+  assert.ok(ebYml.includes('asarUnpack:') && ebYml.includes('desktop/icon.ico'), 'electron-builder.yml must unpack desktop/icon.ico for Windows shell/window loading');
+  assert.ok(ebYml.includes('installerHeaderIcon: desktop/icon.ico') && ebYml.includes('shortcutName: VECTOR MASTER'), 'electron-builder.yml must configure installerHeaderIcon and shortcutName');
 
-  // Electron main process must prefer icon.ico on Windows and recognize .vm alongside .vmp and .vmpack
+  // Electron main process must prefer icon.ico on Windows, set AppUserModelId, and recognize .vm alongside .vmp and .vmpack
   const mainCjs = fs.readFileSync(path.resolve(process.cwd(), 'desktop/main.cjs'), 'utf8');
   assert.ok(
-    mainCjs.includes("'icon.ico'") && mainCjs.includes("vm: 'VECTOR MASTER Package'"),
-    'desktop/main.cjs must use icon.ico on Windows and register .vm format metadata'
+    mainCjs.includes("'icon.ico'") &&
+      mainCjs.includes("app.setAppUserModelId('com.mosaddaq.vectormaster')") &&
+      mainCjs.includes('app.asar.unpacked') &&
+      mainCjs.includes("vm: 'VECTOR MASTER Package'"),
+    'desktop/main.cjs must use unpacked icon.ico on Windows, set AppUserModelId, and register .vm format metadata'
   );
 
   // Android configuration must register .vmp, .vmpack, and .vm intent filters and brand navy background
@@ -6982,9 +6987,15 @@ test('Stationary Vertical Icon Strip: Zero Shift During Panel Expand/Collapse', 
     'railStrip must keep fixed 42px/76px widths, support double-column chevron toggle, and keep a constant border regardless of panel expand/collapse state'
   );
   assert.ok(
-    dockSrc.includes('style={{ width: isRailOnly ? 0 : drawerWidth }}') &&
+    dockSrc.includes('width: isRailOnly ? 0 : drawerWidth,') &&
+      dockSrc.includes("dockSide === 'right' ? { right: railOffset } : { left: railOffset }") &&
       dockSrc.includes("isResizing ? '' : 'vm-dock-panel'"),
-    'mainColumn must independently animate width from 0 to drawerWidth with vm-dock-panel'
+    'mainColumn must independently animate width from 0 to drawerWidth as an overlay anchored beside railOffset'
+  );
+  assert.ok(
+    dockSrc.includes('relative z-30 shrink-0 w-[42px] h-full') &&
+      dockSrc.includes('relative z-30 shrink-0 w-full h-9'),
+    'outer vertical and horizontal dock asides must keep fixed layout footprints so expanding/collapsing never shifts the workspace'
   );
   assert.ok(
     dockSrc.includes('absolute top-0 bottom-0 z-30 w-1.5 cursor-ew-resize'),
@@ -6993,6 +7004,11 @@ test('Stationary Vertical Icon Strip: Zero Shift During Panel Expand/Collapse', 
   assert.ok(
     !dockSrc.includes('style={{ width: isRailOnly ? 42 : width }}'),
     'outer aside must not animate width together with mainColumn'
+  );
+  const canvasSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/canvas/VectorCanvas.tsx'), 'utf8');
+  assert.ok(
+    canvasSrc.includes('panX: v.panX - dCenterX') && canvasSrc.includes('panY: v.panY - dCenterY'),
+    'VectorCanvas ResizeObserver must compensate panX/panY when surrounding toolbars or ribbons resize without a window resize'
   );
 });
 

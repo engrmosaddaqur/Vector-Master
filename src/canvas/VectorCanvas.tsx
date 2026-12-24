@@ -1314,10 +1314,27 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
+    let prevRect: { left: number; top: number; width: number; height: number; winW: number; winH: number } | null = null;
     const measure = () => {
       const r = el.getBoundingClientRect();
       const nextW = Math.max(100, r.width);
       const nextH = Math.max(100, r.height);
+      const winW = window.innerWidth;
+      const winH = window.innerHeight;
+      if (!prevRect || Math.abs(winW - prevRect.winW) >= 1 || Math.abs(winH - prevRect.winH) >= 1) {
+        prevRect = { left: r.left, top: r.top, width: r.width, height: r.height, winW, winH };
+      } else {
+        const dCenterX = r.left + r.width / 2 - (prevRect.left + prevRect.width / 2);
+        const dCenterY = r.top + r.height / 2 - (prevRect.top + prevRect.height / 2);
+        if (Math.abs(dCenterX) >= 0.05 || Math.abs(dCenterY) >= 0.05) {
+          setView((v) => ({
+            ...v,
+            panX: v.panX - dCenterX,
+            panY: v.panY - dCenterY,
+          }));
+          prevRect = { left: r.left, top: r.top, width: r.width, height: r.height, winW, winH };
+        }
+      }
       setViewportSize((prev) =>
         Math.abs(prev.width - nextW) < 0.01 && Math.abs(prev.height - nextH) < 0.01
           ? prev
@@ -1328,7 +1345,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [setView]);
 
   const clientToWorld = useCallback(
     (clientX: number, clientY: number): Point2D => {
