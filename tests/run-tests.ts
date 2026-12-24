@@ -7160,7 +7160,7 @@ test('Floating, Resizable & Re-Dockable Tool Panels + Restore All Panels Default
     'RightDockPanels must support resizable floating panels, bring-to-front, re-dock button, and Restore All Panels'
   );
 
-  // ToolsSidebar floating, movable, resizable & silent snap re-docking
+  // ToolsSidebar floating, movable, resizable, 3-dot all-side dock menu & silent snap re-docking
   const toolsSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/ToolsSidebar.tsx'), 'utf8');
   assert.ok(
     toolsSrc.includes('data-tools-dock') &&
@@ -7168,8 +7168,16 @@ test('Floating, Resizable & Re-Dockable Tool Panels + Restore All Panels Default
       toolsSrc.includes('startToolsFloatDrag') &&
       toolsSrc.includes('startToolsResize') &&
       !toolsSrc.includes('snapPreviewSide') &&
+      !toolsSrc.includes('aria-label="Dock Tools Left"') &&
+      !toolsSrc.includes('aria-label="Dock Tools Right"') &&
+      toolsSrc.includes('aria-label="Tools Panel Options"') &&
+      toolsSrc.includes('Dock Left') &&
+      toolsSrc.includes('Dock Right') &&
+      toolsSrc.includes('Dock Top') &&
+      toolsSrc.includes('Dock Bottom') &&
+      toolsSrc.includes('Restore All Panels') &&
       toolsSrc.includes('Float Tools Panel'),
-    'ToolsSidebar must support floating, moving, resizing, and silent snap re-docking'
+    'ToolsSidebar must support floating, moving, resizing, a 3-dot all-side dock menu, and silent snap re-docking'
   );
 
   // ModularToolbars resizable & silent snap re-docking

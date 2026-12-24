@@ -464,7 +464,7 @@ export function bringFloatingPanelToFront(
   };
 }
 
-export type ToolsDockSide = 'left' | 'right' | 'float';
+export type ToolsDockSide = 'left' | 'right' | 'top' | 'bottom' | 'float';
 export const TOOLS_DOCK_STORAGE_KEY = 'vm_tools_dock_v1';
 
 export interface ToolsDockState {
@@ -493,7 +493,11 @@ export function loadToolsDockState(): ToolsDockState {
       if (raw) {
         const parsed = JSON.parse(raw) as Partial<ToolsDockState>;
         const dock: ToolsDockSide =
-          parsed.dock === 'left' || parsed.dock === 'right' || parsed.dock === 'float'
+          parsed.dock === 'left' ||
+          parsed.dock === 'right' ||
+          parsed.dock === 'top' ||
+          parsed.dock === 'bottom' ||
+          parsed.dock === 'float'
             ? parsed.dock
             : 'left';
         return {

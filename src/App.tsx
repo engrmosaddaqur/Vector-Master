@@ -583,7 +583,23 @@ export default function App() {
         dock,
         ...(pos ? { x: Math.max(8, Math.round(pos.x)), y: Math.max(40, Math.round(pos.y)) } : {}),
       }));
-      if (dock === 'float') setToolsCollapsed(false);
+      if (dock === 'top' || dock === 'bottom') {
+        setToolsLayout('horizontal-rows');
+        try {
+          window.localStorage.setItem('vm_tools_layout_v1', 'horizontal-rows');
+        } catch {
+          // ignore storage errors
+        }
+      } else if (dock === 'left' || dock === 'right') {
+        setToolsLayout('vertical');
+        try {
+          window.localStorage.setItem('vm_tools_layout_v1', 'vertical');
+        } catch {
+          // ignore storage errors
+        }
+      } else if (dock === 'float') {
+        setToolsCollapsed(false);
+      }
       editor.setStatusMessage(
         dock === 'float'
           ? 'Tools panel floating (drag edge to resize or snap back to dock)'
@@ -4484,7 +4500,10 @@ export default function App() {
 
                 return (
                   <div ref={workspaceContainerRef} className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
-                    {toolsLayout === 'horizontal-rows' && toolsDock.dock !== 'float' && toolsSidebarNode}
+                    {(toolsLayout === 'horizontal-rows' || toolsDock.dock === 'top') &&
+                      toolsDock.dock !== 'bottom' &&
+                      toolsDock.dock !== 'float' &&
+                      toolsSidebarNode}
                     {!editor.view.presentationMode && topDockPanels.length > 0 && (
                       <RightDockPanels {...dockSharedProps} dockSlot="top" dockPanels={topDockPanels} />
                     )}
@@ -4774,6 +4793,7 @@ export default function App() {
                     {!editor.view.presentationMode && bottomDockPanels.length > 0 && (
                       <RightDockPanels {...dockSharedProps} dockSlot="bottom" dockPanels={bottomDockPanels} />
                     )}
+                    {toolsDock.dock === 'bottom' && toolsSidebarNode}
                     {toolsDock.dock === 'float' && toolsSidebarNode}
                     {!editor.view.presentationMode && fourSideDock.floating.length > 0 && (
                       <RightDockPanels {...dockSharedProps} dockSlot="floating" />
