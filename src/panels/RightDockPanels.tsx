@@ -616,8 +616,8 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
     const orig = floatingPos;
     const onMove = (ev: MouseEvent) => {
       setFloatingPos({
-        x: Math.max(8, Math.min(window.innerWidth - 120, orig.x + (ev.clientX - startX))),
-        y: Math.max(40, Math.min(window.innerHeight - 60, orig.y + (ev.clientY - startY))),
+        x: Math.max(0, Math.min(window.innerWidth - 64, orig.x + (ev.clientX - startX))),
+        y: Math.max(0, Math.min(window.innerHeight - 36, orig.y + (ev.clientY - startY))),
       });
     };
     const onUp = () => {
@@ -1152,7 +1152,7 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
                 left: fp.x,
                 top: fp.y,
                 width: winWidth,
-                zIndex: 45 + idx,
+                zIndex: 70 + idx,
               }}
               className={`fixed rounded-lg bg-[var(--vm-bg-panel)] border ${
                 isThisResizing

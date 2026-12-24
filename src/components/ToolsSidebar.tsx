@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { DrawMode } from '../app/useVectorEditor';
 import { normalizeHex } from '../engine/colorEngine';
+import { DockSide, computeMagneticEdgeSnap } from '../engine/dockLayoutSchema';
 import {
   LONG_PRESS_FLYOUT_MS,
   ScreenMode,
@@ -71,6 +72,7 @@ interface ToolsSidebarProps {
   floatingBounds?: { x: number; y: number; width: number; height: number };
   onChangeDockPosition?: (dock: 'left' | 'right' | 'top' | 'bottom' | 'float', pos?: { x: number; y: number }) => void;
   onChangeFloatingBounds?: (patch: { x?: number; y?: number; width?: number; height?: number }) => void;
+  onSnapZoneChange?: (zone: DockSide | null) => void;
   onRestoreAllPanels?: () => void;
 }
 
@@ -116,6 +118,7 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
   floatingBounds,
   onChangeDockPosition,
   onChangeFloatingBounds,
+  onSnapZoneChange,
   onRestoreAllPanels,
 }) => {
   const isFloating = dockPosition === 'float';
@@ -167,10 +170,25 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
   const measureRafRef = useRef<number | null>(null);
 
   useEffect(() => {
-    if (!isFloating && floatMenuOpen) {
+    if ((collapsed || layoutMode === 'horizontal-rows') && floatMenuOpen) {
       setFloatMenuOpen(false);
     }
-  }, [isFloating, floatMenuOpen]);
+  }, [collapsed, layoutMode, floatMenuOpen]);
+
+  const toggleToolsOptionsMenu = () => {
+    clearHoverTooltip();
+    if (!floatMenuOpen && floatMenuBtnRef.current) {
+      const rect = floatMenuBtnRef.current.getBoundingClientRect();
+      const menuWidth = 208;
+      const menuHeight = 350;
+      const rawLeft = dockPosition === 'left' ? rect.left : rect.right - menuWidth;
+      setFloatMenuPos({
+        top: Math.max(8, Math.min(window.innerHeight - menuHeight, rect.bottom + 4)),
+        left: Math.max(8, Math.min(window.innerWidth - menuWidth - 8, rawLeft)),
+      });
+    }
+    setFloatMenuOpen((v) => !v);
+  };
 
   useEffect(() => {
     if (!floatMenuOpen) return;
@@ -390,6 +408,15 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
     let grabOffsetX = isFloating ? e.clientX - floatBox.x : Math.round(floatBox.width * 0.5);
     let grabOffsetY = isFloating ? e.clientY - floatBox.y : 12;
     let moved = false;
+    let snappedZone: DockSide | null = null;
+    const detachOrigin = { x: e.clientX, y: e.clientY };
+
+    const getViewportRect = () => ({
+      left: 0,
+      top: 0,
+      width: window.innerWidth,
+      height: window.innerHeight,
+    });
 
     const onMove = (ev: PointerEvent) => {
       const dx = ev.clientX - startX;
@@ -398,28 +425,51 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
         if (Math.hypot(dx, dy) < 6) return;
         nowFloating = true;
         moved = true;
-        const nextX = Math.max(8, Math.min(window.innerWidth - Math.max(48, floatBox.width), ev.clientX - grabOffsetX));
-        const nextY = Math.max(44, Math.min(window.innerHeight - 80, ev.clientY - grabOffsetY));
+        snappedZone = null;
+        const nextX = Math.max(0, Math.min(window.innerWidth - 48, ev.clientX - grabOffsetX));
+        const nextY = Math.max(0, Math.min(window.innerHeight - 36, ev.clientY - grabOffsetY));
         onChangeDockPosition('float', { x: nextX, y: nextY });
         return;
       }
 
       if (!moved && Math.hypot(dx, dy) >= 2) moved = true;
-      const nextX = Math.max(8, Math.min(window.innerWidth - Math.max(48, floatBox.width), ev.clientX - grabOffsetX));
-      const nextY = Math.max(44, Math.min(window.innerHeight - 80, ev.clientY - grabOffsetY));
-      onChangeFloatingBounds?.({ x: nextX, y: nextY });
+      const rawX = ev.clientX - grabOffsetX;
+      const rawY = ev.clientY - grabOffsetY;
+      const canSnap = isFloating || Math.hypot(ev.clientX - detachOrigin.x, ev.clientY - detachOrigin.y) >= 32;
+      if (canSnap) {
+        const snap = computeMagneticEdgeSnap(
+          rawX,
+          rawY,
+          Math.max(48, floatBox.width),
+          Math.max(220, floatBox.height),
+          getViewportRect(),
+          ev.clientX,
+          ev.clientY,
+          snappedZone
+        );
+        if (snap.snappedZone !== snappedZone) {
+          snappedZone = snap.snappedZone;
+          onSnapZoneChange?.(snappedZone);
+        }
+        onChangeFloatingBounds?.({ x: snap.x, y: snap.y });
+      } else {
+        const nextX = Math.max(0, Math.min(window.innerWidth - 48, rawX));
+        const nextY = Math.max(0, Math.min(window.innerHeight - 36, rawY));
+        if (snappedZone !== null) {
+          snappedZone = null;
+          onSnapZoneChange?.(null);
+        }
+        onChangeFloatingBounds?.({ x: nextX, y: nextY });
+      }
     };
 
-    const onUp = (ev: PointerEvent) => {
+    const onUp = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
-      if (moved && nowFloating) {
-        if (ev.clientX <= 32) {
-          onChangeDockPosition('left');
-        } else if (ev.clientX >= window.innerWidth - 32) {
-          onChangeDockPosition('right');
-        }
+      onSnapZoneChange?.(null);
+      if (moved && nowFloating && snappedZone) {
+        onChangeDockPosition(snappedZone);
       }
     };
 
@@ -947,7 +997,7 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
                 top: floatBox.y,
                 width: floatBox.width,
                 height: floatBox.height,
-                zIndex: 62,
+                zIndex: 82,
               }
             : undefined
         }
@@ -973,7 +1023,7 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
               : 'Drag off edge to float Tools panel'
           }
           className={`w-full ${
-            isFloating ? 'h-6 px-1.5 rounded-t-lg cursor-grab active:cursor-grabbing' : 'h-5 px-1'
+            isFloating ? 'h-6 px-1.5 rounded-t-lg cursor-grab active:cursor-grabbing' : twoCol ? 'h-5 px-1' : 'h-5 px-0.5'
           } border-b border-[var(--vm-border)] bg-[var(--vm-bg-app)] flex items-center justify-between shrink-0`}
         >
           {isFloating ? (
@@ -981,19 +1031,7 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
               <button
                 ref={floatMenuBtnRef}
                 type="button"
-                onClick={() => {
-                  clearHoverTooltip();
-                  if (!floatMenuOpen && floatMenuBtnRef.current) {
-                    const rect = floatMenuBtnRef.current.getBoundingClientRect();
-                    const menuWidth = 200;
-                    const menuHeight = 290;
-                    setFloatMenuPos({
-                      top: Math.max(8, Math.min(window.innerHeight - menuHeight, rect.bottom + 4)),
-                      left: Math.max(8, Math.min(window.innerWidth - menuWidth - 8, rect.right - menuWidth)),
-                    });
-                  }
-                  setFloatMenuOpen((v) => !v);
-                }}
+                onClick={toggleToolsOptionsMenu}
                 title="Tools Panel Options"
                 aria-label="Tools Panel Options"
                 aria-expanded={floatMenuOpen}
@@ -1046,61 +1084,20 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
               >
                 {twoCol ? <ChevronsLeft className="w-3 h-3" /> : <ChevronsRight className="w-3 h-3" />}
               </button>
-              {onChangeDockPosition && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    clearHoverTooltip();
-                    onChangeDockPosition('float', { x: 96, y: 120 });
-                  }}
-                  onMouseEnter={(e) =>
-                    showHoverTooltip(e.currentTarget, {
-                      id: 'float-tools',
-                      name: 'Undock / Float Tools',
-                      description: 'Float, move, and resize the Tools panel freely over the canvas.',
-                    })
-                  }
-                  onMouseLeave={clearHoverTooltip}
-                  aria-label="Float Tools Panel"
-                  className="p-0.5 rounded-xs text-[var(--vm-text-muted)] hover:text-sky-400 hover:bg-[var(--vm-bg-elevated)] flex items-center vm-tool-btn"
-                >
-                  <PictureInPicture2 className="w-3 h-3" />
-                </button>
-              )}
               <button
+                ref={floatMenuBtnRef}
                 type="button"
-                onClick={() => {
-                  clearHoverTooltip();
-                  setLayoutMode('horizontal-rows');
-                }}
-                onMouseEnter={(e) =>
-                  showHoverTooltip(e.currentTarget, {
-                    id: 'toggle-rows',
-                    name: 'Two-Row Category Bar',
-                    description: 'Arrange all standard tools across two horizontal rows grouped by category.',
-                  })
-                }
-                onMouseLeave={clearHoverTooltip}
-                aria-label="Switch to Two-Row Category Toolbar"
-                className="p-0.5 rounded-xs text-[var(--vm-text-muted)] hover:text-sky-400 hover:bg-[var(--vm-bg-elevated)] flex items-center vm-tool-btn"
+                onClick={toggleToolsOptionsMenu}
+                title="Tools Panel Options"
+                aria-label="Tools Panel Options"
+                aria-expanded={floatMenuOpen}
+                className={`p-0.5 rounded-xs flex items-center justify-center transition-colors vm-tool-btn cursor-pointer ${
+                  floatMenuOpen
+                    ? 'bg-[var(--vm-bg-elevated)] text-[var(--vm-text-primary)]'
+                    : 'text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]'
+                }`}
               >
-                <Rows3 className="w-3 h-3" />
-              </button>
-              <button
-                type="button"
-                onClick={toggleCollapsed}
-                onMouseEnter={(e) =>
-                  showHoverTooltip(e.currentTarget, {
-                    id: 'collapse-dock',
-                    name: 'Collapse Tools Sidebar',
-                    description: 'Minimize sidebar to a compact indicator strip.',
-                  })
-                }
-                onMouseLeave={clearHoverTooltip}
-                aria-label="Collapse Tools Dock"
-                className="p-0.5 rounded-xs text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)] flex items-center vm-tool-btn"
-              >
-                <PanelLeftClose className="w-3 h-3" />
+                <MoreHorizontal className="w-3.5 h-3.5" />
               </button>
             </>
           )}
@@ -1964,8 +1961,7 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
           document.body
         )}
 
-      {isFloating &&
-        floatMenuOpen &&
+      {floatMenuOpen &&
         typeof document !== 'undefined' &&
         createPortal(
           <div
@@ -1973,7 +1969,7 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
             role="menu"
             aria-label="Tools Panel Options"
             style={{ top: floatMenuPos.top, left: floatMenuPos.left }}
-            className="fixed z-[96] w-50 rounded-md bg-[var(--vm-bg-app)] border border-[var(--vm-border-subtle)] shadow-2xl py-1 text-[12px] text-[var(--vm-text-primary)] vm-menu-pop select-none"
+            className="fixed z-[96] w-52 rounded-md bg-[var(--vm-bg-app)] border border-[var(--vm-border-subtle)] shadow-2xl py-1 text-[12px] text-[var(--vm-text-primary)] vm-menu-pop select-none"
           >
             {onChangeDockPosition && (
               <>
@@ -1987,9 +1983,10 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
                   className="w-full px-3 py-1.5 flex items-center justify-between gap-2 hover:bg-[var(--vm-bg-elevated)] text-left"
                 >
                   <span className="flex items-center gap-2">
-                    <PanelLeft className="w-3.5 h-3.5 text-[var(--vm-text-secondary)]" />
+                    <PanelLeft className={`w-3.5 h-3.5 ${dockPosition === 'left' ? 'text-sky-400' : 'text-[var(--vm-text-secondary)]'}`} />
                     <span>Dock Left</span>
                   </span>
+                  {dockPosition === 'left' && <Check className="w-3.5 h-3.5 text-sky-400" />}
                 </button>
                 <button
                   type="button"
@@ -2001,9 +1998,10 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
                   className="w-full px-3 py-1.5 flex items-center justify-between gap-2 hover:bg-[var(--vm-bg-elevated)] text-left"
                 >
                   <span className="flex items-center gap-2">
-                    <PanelRight className="w-3.5 h-3.5 text-[var(--vm-text-secondary)]" />
+                    <PanelRight className={`w-3.5 h-3.5 ${dockPosition === 'right' ? 'text-sky-400' : 'text-[var(--vm-text-secondary)]'}`} />
                     <span>Dock Right</span>
                   </span>
+                  {dockPosition === 'right' && <Check className="w-3.5 h-3.5 text-sky-400" />}
                 </button>
                 <button
                   type="button"
@@ -2015,9 +2013,10 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
                   className="w-full px-3 py-1.5 flex items-center justify-between gap-2 hover:bg-[var(--vm-bg-elevated)] text-left"
                 >
                   <span className="flex items-center gap-2">
-                    <PanelTop className="w-3.5 h-3.5 text-[var(--vm-text-secondary)]" />
+                    <PanelTop className={`w-3.5 h-3.5 ${dockPosition === 'top' ? 'text-sky-400' : 'text-[var(--vm-text-secondary)]'}`} />
                     <span>Dock Top</span>
                   </span>
+                  {dockPosition === 'top' && <Check className="w-3.5 h-3.5 text-sky-400" />}
                 </button>
                 <button
                   type="button"
@@ -2029,21 +2028,27 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
                   className="w-full px-3 py-1.5 flex items-center justify-between gap-2 hover:bg-[var(--vm-bg-elevated)] text-left"
                 >
                   <span className="flex items-center gap-2">
-                    <PanelBottom className="w-3.5 h-3.5 text-[var(--vm-text-secondary)]" />
+                    <PanelBottom className={`w-3.5 h-3.5 ${dockPosition === 'bottom' ? 'text-sky-400' : 'text-[var(--vm-text-secondary)]'}`} />
                     <span>Dock Bottom</span>
                   </span>
+                  {dockPosition === 'bottom' && <Check className="w-3.5 h-3.5 text-sky-400" />}
                 </button>
                 <button
                   type="button"
                   role="menuitem"
-                  onClick={() => setFloatMenuOpen(false)}
+                  onClick={() => {
+                    setFloatMenuOpen(false);
+                    if (!isFloating) {
+                      onChangeDockPosition('float', { x: 96, y: 120 });
+                    }
+                  }}
                   className="w-full px-3 py-1.5 flex items-center justify-between gap-2 hover:bg-[var(--vm-bg-elevated)] text-left"
                 >
                   <span className="flex items-center gap-2">
-                    <PictureInPicture2 className="w-3.5 h-3.5 text-sky-400" />
+                    <PictureInPicture2 className={`w-3.5 h-3.5 ${isFloating ? 'text-sky-400' : 'text-[var(--vm-text-secondary)]'}`} />
                     <span>Float</span>
                   </span>
-                  <Check className="w-3.5 h-3.5 text-sky-400" />
+                  {isFloating && <Check className="w-3.5 h-3.5 text-sky-400" />}
                 </button>
                 <div className="my-1 h-px bg-[var(--vm-border-subtle)]/60" />
               </>
@@ -2053,22 +2058,58 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
               type="button"
               role="menuitem"
               onClick={() => {
-                const nextSingle = floatBox.width >= 68;
-                setTwoCol(!nextSingle);
-                onChangeFloatingBounds?.({ width: nextSingle ? 52 : 84 });
+                if (isFloating) {
+                  const nextSingle = floatBox.width >= 68;
+                  setTwoCol(!nextSingle);
+                  onChangeFloatingBounds?.({ width: nextSingle ? 52 : 84 });
+                } else {
+                  setTwoCol((v) => !v);
+                }
                 setFloatMenuOpen(false);
               }}
               className="w-full px-3 py-1.5 flex items-center justify-between gap-2 hover:bg-[var(--vm-bg-elevated)] text-left"
             >
               <span className="flex items-center gap-2">
-                {floatBox.width >= 68 ? (
+                {(isFloating ? floatBox.width >= 68 : twoCol) ? (
                   <ChevronsLeft className="w-3.5 h-3.5 text-[var(--vm-text-secondary)]" />
                 ) : (
                   <ChevronsRight className="w-3.5 h-3.5 text-[var(--vm-text-secondary)]" />
                 )}
-                <span>{floatBox.width >= 68 ? 'Single-Column Tools' : 'Double-Column Tools'}</span>
+                <span>{(isFloating ? floatBox.width >= 68 : twoCol) ? 'Single-Column Tools' : 'Double-Column Tools'}</span>
               </span>
             </button>
+
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setFloatMenuOpen(false);
+                setLayoutMode('horizontal-rows');
+              }}
+              className="w-full px-3 py-1.5 flex items-center justify-between gap-2 hover:bg-[var(--vm-bg-elevated)] text-left"
+            >
+              <span className="flex items-center gap-2">
+                <Rows3 className="w-3.5 h-3.5 text-[var(--vm-text-secondary)]" />
+                <span>Two-Row Category Bar</span>
+              </span>
+            </button>
+
+            {!isFloating && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setFloatMenuOpen(false);
+                  toggleCollapsed();
+                }}
+                className="w-full px-3 py-1.5 flex items-center justify-between gap-2 hover:bg-[var(--vm-bg-elevated)] text-left"
+              >
+                <span className="flex items-center gap-2">
+                  <PanelLeftClose className="w-3.5 h-3.5 text-[var(--vm-text-secondary)]" />
+                  <span>Collapse Tools Sidebar</span>
+                </span>
+              </button>
+            )}
 
             <button
               type="button"

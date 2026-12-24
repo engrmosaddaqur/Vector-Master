@@ -335,6 +335,8 @@ export function reorderPanelInDock(
  * Pure magnetic drop-zone hit tester for the 4 edges of the main workspace container.
  * Returns 'left', 'right', 'top', 'bottom' near edges, or 'float' inside the center area.
  */
+export const EDGE_DOCK_THRESHOLD_PX = 18;
+
 export function detectDockDropZone(
   clientX: number,
   clientY: number,
@@ -347,27 +349,134 @@ export function detectDockDropZone(
     return null;
   }
 
-  const edgeX = Math.max(32, Math.min(48, rect.width * 0.08));
-  const edgeY = Math.max(28, Math.min(42, rect.height * 0.08));
-
   const distLeft = relX;
   const distRight = rect.width - relX;
   const distTop = relY;
   const distBottom = rect.height - relY;
 
-  const candidates: Array<{ zone: DockSide; dist: number; limit: number }> = [
-    { zone: 'left', dist: distLeft, limit: edgeX },
-    { zone: 'right', dist: distRight, limit: edgeX },
-    { zone: 'top', dist: distTop, limit: edgeY },
-    { zone: 'bottom', dist: distBottom, limit: edgeY },
+  const candidates: Array<{ zone: DockSide; dist: number }> = [
+    { zone: 'left', dist: distLeft },
+    { zone: 'right', dist: distRight },
+    { zone: 'top', dist: distTop },
+    { zone: 'bottom', dist: distBottom },
   ];
 
   const inside = candidates
-    .filter((c) => c.dist <= c.limit)
+    .filter((c) => c.dist <= EDGE_DOCK_THRESHOLD_PX)
     .sort((a, b) => a.dist - b.dist);
 
   if (inside.length > 0) return inside[0].zone;
   return 'float';
+}
+
+export interface MagneticSnapResult {
+  x: number;
+  y: number;
+  snappedZone: DockSide | null;
+}
+
+export interface MagneticSnapOptions {
+  pullX?: number;
+  pullY?: number;
+  hysteresis?: number;
+  minX?: number;
+  minY?: number;
+  maxX?: number;
+  maxY?: number;
+  allowedZones?: readonly DockSide[];
+}
+
+/**
+ * Pure cursor-only magnetic edge-snap calculator.
+ * Never snaps from panel/toolbar box edges or far away — ONLY when the mouse cursor itself
+ * moves very close to a viewport edge (<= 18px by default), allowing full-screen free overlay movement.
+ */
+export function computeMagneticEdgeSnap(
+  rawX: number,
+  rawY: number,
+  boxWidth: number,
+  boxHeight: number,
+  viewportRect: { left: number; top: number; width: number; height: number },
+  pointerX: number,
+  pointerY: number,
+  currentSnappedZone: DockSide | null = null,
+  options?: MagneticSnapOptions
+): MagneticSnapResult {
+  const safeW = Math.max(40, Math.min(boxWidth, Math.max(40, viewportRect.width)));
+  const safeH = Math.max(40, Math.min(boxHeight, Math.max(40, viewportRect.height)));
+  const minX = options?.minX ?? viewportRect.left;
+  const maxX = options?.maxX ?? Math.max(minX, viewportRect.left + viewportRect.width - 64);
+  const minY = options?.minY ?? viewportRect.top;
+  const maxY = options?.maxY ?? Math.max(minY, viewportRect.top + viewportRect.height - 36);
+
+  const clampedX = Math.max(minX, Math.min(maxX, rawX));
+  const clampedY = Math.max(minY, Math.min(maxY, rawY));
+
+  if (viewportRect.width <= 0 || viewportRect.height <= 0) {
+    return { x: Math.round(clampedX), y: Math.round(clampedY), snappedZone: null };
+  }
+
+  const allowed = options?.allowedZones ?? ALL_DOCK_SIDES;
+  const pullX = options?.pullX ?? EDGE_DOCK_THRESHOLD_PX;
+  const pullY = options?.pullY ?? EDGE_DOCK_THRESHOLD_PX;
+  const hysteresis = options?.hysteresis ?? 8;
+
+  const rightEdge = viewportRect.left + viewportRect.width;
+  const bottomEdge = viewportRect.top + viewportRect.height;
+
+  // Strictly measure MOUSE CURSOR distance to the edge — never panel/toolbar box edges
+  const distBySide: Record<DockSide, number> = {
+    left: pointerX - viewportRect.left,
+    right: rightEdge - pointerX,
+    top: pointerY - viewportRect.top,
+    bottom: bottomEdge - pointerY,
+  };
+
+  const baseLimitBySide: Record<DockSide, number> = {
+    left: pullX,
+    right: pullX,
+    top: pullY,
+    bottom: pullY,
+  };
+
+  const candidates: Array<{ zone: DockSide; dist: number }> = [];
+  for (const zone of allowed) {
+    const baseLimit = baseLimitBySide[zone];
+    const effectiveLimit = currentSnappedZone === zone ? baseLimit + hysteresis : baseLimit;
+    const dist = distBySide[zone];
+    if (dist <= effectiveLimit) {
+      candidates.push({ zone, dist });
+    }
+  }
+
+  if (candidates.length === 0) {
+    return { x: Math.round(clampedX), y: Math.round(clampedY), snappedZone: null };
+  }
+
+  const winner = candidates.sort((a, b) => a.dist - b.dist)[0].zone;
+
+  let snapX = clampedX;
+  let snapY = clampedY;
+  switch (winner) {
+    case 'left':
+      snapX = viewportRect.left;
+      break;
+    case 'right':
+      snapX = Math.max(viewportRect.left, rightEdge - safeW);
+      break;
+    case 'top':
+      snapY = viewportRect.top;
+      break;
+    case 'bottom':
+      snapY = Math.max(viewportRect.top, bottomEdge - safeH);
+      break;
+  }
+
+  return {
+    x: Math.round(snapX),
+    y: Math.round(snapY),
+    snappedZone: winner,
+  };
 }
 
 export function loadFourSideDockState(): FourSideDockState {
@@ -437,8 +546,8 @@ export function updateFloatingPanelBounds(
         patch.height !== undefined
           ? Math.max(MIN_FLOATING_PANEL_HEIGHT, Math.min(MAX_FLOATING_PANEL_HEIGHT, Math.round(patch.height)))
           : f.height;
-      const nextX = patch.x !== undefined ? Math.max(8, Math.round(patch.x)) : f.x;
-      const nextY = patch.y !== undefined ? Math.max(40, Math.round(patch.y)) : f.y;
+      const nextX = patch.x !== undefined ? Math.max(0, Math.round(patch.x)) : f.x;
+      const nextY = patch.y !== undefined ? Math.max(0, Math.round(patch.y)) : f.y;
       return {
         ...f,
         x: nextX,

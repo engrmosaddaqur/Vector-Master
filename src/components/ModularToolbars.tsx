@@ -37,6 +37,7 @@ import {
   Target,
   Unlink,
 } from 'lucide-react';
+import { DockSide, computeMagneticEdgeSnap } from '../engine/dockLayoutSchema';
 import { ToolId } from '../engine/types';
 
 export type ModularToolbarId = 'drawing' | 'modify' | 'annotation';
@@ -163,6 +164,7 @@ interface ModularToolbarStripProps {
   onSelectTool: (tool: ToolId) => void;
   onAction: (actionId: string) => void;
   onChangeConfig: (id: ModularToolbarId, next: Partial<ModularToolbarConfig>) => void;
+  onSnapZoneChange?: (zone: DockSide | null) => void;
 }
 
 const ModularToolbarStrip: React.FC<ModularToolbarStripProps> = ({
@@ -172,10 +174,12 @@ const ModularToolbarStrip: React.FC<ModularToolbarStripProps> = ({
   onSelectTool,
   onAction,
   onChangeConfig,
+  onSnapZoneChange,
 }) => {
   const def = TOOLBAR_DEFS[id];
   const [customizeOpen, setCustomizeOpen] = useState(false);
   const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
+  const snappedZoneRef = useRef<DockSide | null>(null);
   const resizeRef = useRef<{ startX: number; startY: number; origW: number; origH: number } | null>(null);
   const [isResizing, setIsResizing] = useState(false);
 
@@ -188,14 +192,34 @@ const ModularToolbarStrip: React.FC<ModularToolbarStripProps> = ({
         return;
       }
       if (!dragRef.current) return;
-      const nx = Math.max(8, Math.min(window.innerWidth - 68, dragRef.current.origX + (e.clientX - dragRef.current.startX)));
-      const ny = Math.max(48, Math.min(window.innerHeight - 80, dragRef.current.origY + (e.clientY - dragRef.current.startY)));
-      onChangeConfig(id, { x: nx, y: ny });
+      const rawX = dragRef.current.origX + (e.clientX - dragRef.current.startX);
+      const rawY = dragRef.current.origY + (e.clientY - dragRef.current.startY);
+      const boxW = Math.max(46, Math.min(220, config.width ?? 48));
+      const boxH = config.height ? Math.max(120, Math.min(760, config.height)) : 240;
+      const snap = computeMagneticEdgeSnap(
+        rawX,
+        rawY,
+        boxW,
+        boxH,
+        { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight },
+        e.clientX,
+        e.clientY,
+        snappedZoneRef.current,
+        { allowedZones: ['left', 'right'], minX: 0, minY: 0 }
+      );
+      if (snap.snappedZone !== snappedZoneRef.current) {
+        snappedZoneRef.current = snap.snappedZone;
+        onSnapZoneChange?.(snap.snappedZone);
+      }
+      onChangeConfig(id, { x: snap.x, y: snap.y });
     };
-    const onUp = (e: PointerEvent) => {
-      if (dragRef.current) {
-        if (e.clientX <= 32) onChangeConfig(id, { dock: 'left' });
-        else if (e.clientX >= window.innerWidth - 32) onChangeConfig(id, { dock: 'right' });
+    const onUp = () => {
+      if (dragRef.current && (snappedZoneRef.current === 'left' || snappedZoneRef.current === 'right')) {
+        onChangeConfig(id, { dock: snappedZoneRef.current });
+      }
+      if (snappedZoneRef.current !== null) {
+        snappedZoneRef.current = null;
+        onSnapZoneChange?.(null);
       }
       dragRef.current = null;
       resizeRef.current = null;
@@ -209,7 +233,7 @@ const ModularToolbarStrip: React.FC<ModularToolbarStripProps> = ({
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
     };
-  }, [id, onChangeConfig]);
+  }, [id, config.width, config.height, onChangeConfig, onSnapZoneChange]);
 
   if (!config.visible) return null;
 
@@ -220,7 +244,7 @@ const ModularToolbarStrip: React.FC<ModularToolbarStripProps> = ({
   const visibleItems = def.items.filter((it) => !config.hiddenItems.includes(it.id));
 
   const wrapperClass = isFloating
-    ? `fixed z-[75] rounded-lg border ${
+    ? `fixed z-[80] rounded-lg border ${
         isResizing ? 'border-sky-400/80' : 'border-[var(--vm-border)]'
       } bg-[var(--vm-bg-panel)] shadow-2xl flex flex-col items-center py-1 select-none vm-menu-pop`
     : 'w-10 shrink-0 bg-[var(--vm-bg-panel)] border-x border-[var(--vm-border)]/70 flex flex-col items-center py-1 select-none overflow-y-auto no-scrollbar vm-panel-content-enter';
@@ -404,6 +428,7 @@ interface ModularToolbarsDockProps {
   onSelectTool: (tool: ToolId) => void;
   onAction: (actionId: string) => void;
   onChangeConfig: (id: ModularToolbarId, next: Partial<ModularToolbarConfig>) => void;
+  onSnapZoneChange?: (zone: DockSide | null) => void;
 }
 
 export const ModularToolbarsDock: React.FC<ModularToolbarsDockProps> = ({
@@ -413,6 +438,7 @@ export const ModularToolbarsDock: React.FC<ModularToolbarsDockProps> = ({
   onSelectTool,
   onAction,
   onChangeConfig,
+  onSnapZoneChange,
 }) => {
   const ids = (['drawing', 'modify', 'annotation'] as const).filter(
     (id) => state[id].visible && state[id].dock === dock
@@ -431,6 +457,7 @@ export const ModularToolbarsDock: React.FC<ModularToolbarsDockProps> = ({
             onSelectTool={onSelectTool}
             onAction={onAction}
             onChangeConfig={onChangeConfig}
+            onSnapZoneChange={onSnapZoneChange}
           />
         ))}
       </>
@@ -448,6 +475,7 @@ export const ModularToolbarsDock: React.FC<ModularToolbarsDockProps> = ({
           onSelectTool={onSelectTool}
           onAction={onAction}
           onChangeConfig={onChangeConfig}
+          onSnapZoneChange={onSnapZoneChange}
         />
       ))}
     </div>

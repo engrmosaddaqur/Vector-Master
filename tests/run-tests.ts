@@ -7065,23 +7065,27 @@ test('Four-Side Dockable Panels System: Engine, Drop Zones, Multi-Floating & App
 
   // Hit-testing all 4 edges, center float, and outside bounds
   const rect = { left: 100, top: 80, width: 1000, height: 600 };
-  assert.equal(dl.detectDockDropZone(120, 380, rect), 'left');
-  assert.equal(dl.detectDockDropZone(1080, 380, rect), 'right');
+  assert.equal(dl.detectDockDropZone(114, 380, rect), 'left');
+  assert.equal(dl.detectDockDropZone(120, 380, rect), 'float');
+  assert.equal(dl.detectDockDropZone(1086, 380, rect), 'right');
   assert.equal(dl.detectDockDropZone(600, 95, rect), 'top');
   assert.equal(dl.detectDockDropZone(600, 665, rect), 'bottom');
   assert.equal(dl.detectDockDropZone(600, 380, rect), 'float');
   assert.equal(dl.detectDockDropZone(20, 380, rect), null);
   assert.equal(dl.detectDockDropZone(600, 900, rect), null);
 
-  // Source wiring assertions (silent docking: no distracting pills, chips, or colored drop boxes)
+  // Source wiring assertions (minimal subtle edge highlight only — no distracting dock labels or boxes)
   const overlaySrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/DockDropOverlay.tsx'), 'utf8');
   assert.ok(
-    overlaySrc.includes('=> null') &&
+    overlaySrc.includes('data-snap-highlight="left"') &&
+      overlaySrc.includes('data-snap-highlight="right"') &&
+      overlaySrc.includes('data-snap-highlight="top"') &&
+      overlaySrc.includes('data-snap-highlight="bottom"') &&
       !overlaySrc.includes('Dock Left') &&
       !overlaySrc.includes('Dock Right') &&
       !overlaySrc.includes('Dock Top') &&
       !overlaySrc.includes('Dock Bottom'),
-    'DockDropOverlay must stay silent with no distracting dock labels or boxes'
+    'DockDropOverlay must show only subtle text-free edge snap highlights with no distracting labels'
   );
 
   const dockSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/panels/RightDockPanels.tsx'), 'utf8');
@@ -7127,8 +7131,8 @@ test('Floating, Resizable & Re-Dockable Tool Panels + Restore All Panels Default
   const clampedSmall = dl.updateFloatingPanelBounds(resized, 'layers', { x: -20, y: 5, width: 80, height: 40 });
   const clampedWin = clampedSmall.floating.find((f) => f.panelId === 'layers');
   assert.ok(clampedWin);
-  assert.equal(clampedWin.x, 8);
-  assert.equal(clampedWin.y, 40);
+  assert.equal(clampedWin.x, 0);
+  assert.equal(clampedWin.y, 5);
   assert.equal(clampedWin.width, dl.MIN_FLOATING_PANEL_WIDTH);
   assert.equal(clampedWin.height, dl.MIN_FLOATING_PANEL_HEIGHT);
 
@@ -7170,7 +7174,11 @@ test('Floating, Resizable & Re-Dockable Tool Panels + Restore All Panels Default
       !toolsSrc.includes('snapPreviewSide') &&
       !toolsSrc.includes('aria-label="Dock Tools Left"') &&
       !toolsSrc.includes('aria-label="Dock Tools Right"') &&
+      !toolsSrc.includes('aria-label="Switch to Two-Row Category Toolbar"') &&
+      !toolsSrc.includes('aria-label="Collapse Tools Dock"') &&
       toolsSrc.includes('aria-label="Tools Panel Options"') &&
+      toolsSrc.includes('Two-Row Category Bar') &&
+      toolsSrc.includes('Collapse Tools Sidebar') &&
       toolsSrc.includes('Dock Left') &&
       toolsSrc.includes('Dock Right') &&
       toolsSrc.includes('Dock Top') &&
@@ -7204,6 +7212,69 @@ test('Floating, Resizable & Re-Dockable Tool Panels + Restore All Panels Default
       appSrc.includes('toolsDock.dock === \'float\'') &&
       appSrc.includes('toolsDock.dock === \'right\''),
     'App.tsx must wire handleRestoreAllPanels, floating resize/z-order handlers, and left/right/float ToolsSidebar slots'
+  );
+});
+
+test('Silent Magnetic Edge Snap: 4-Side Pull, Breakaway Hysteresis & Zero Visual Overlays', async () => {
+  const dl = await import('../src/engine/dockLayoutSchema');
+  const vp = { left: 0, top: 0, width: 1200, height: 800 };
+
+  // Middle of screen -> free movement, no snap
+  const free = dl.computeMagneticEdgeSnap(420, 260, 300, 380, vp, 500, 280, null);
+  assert.equal(free.snappedZone, null);
+  assert.equal(free.x, 420);
+  assert.equal(free.y, 260);
+
+  // Even if the panel box edge touches the right/bottom edge, if the CURSOR is far away -> NO snap!
+  const boxNearEdgeButCursorFar = dl.computeMagneticEdgeSnap(895, 415, 300, 380, vp, 940, 440, null);
+  assert.equal(boxNearEdgeButCursorFar.snappedZone, null);
+  assert.equal(boxNearEdgeButCursorFar.x, 895);
+  assert.equal(boxNearEdgeButCursorFar.y, 415);
+
+  // Cursor pulled very close to left edge (<= 18px) -> snaps flush to left (0)
+  const leftSnap = dl.computeMagneticEdgeSnap(2, 260, 300, 380, vp, 14, 280, null);
+  assert.equal(leftSnap.snappedZone, 'left');
+  assert.equal(leftSnap.x, 0);
+
+  // Small hysteresis holds briefly (<= 26px), then cleanly releases (> 26px)
+  const sticky = dl.computeMagneticEdgeSnap(10, 260, 300, 380, vp, 24, 280, 'left');
+  assert.equal(sticky.snappedZone, 'left');
+  assert.equal(sticky.x, 0);
+  const released = dl.computeMagneticEdgeSnap(25, 260, 300, 380, vp, 40, 280, 'left');
+  assert.equal(released.snappedZone, null);
+  assert.equal(released.x, 25);
+
+  // Right, Top, Bottom snap ONLY when cursor is within 18px of that edge
+  const rightSnap = dl.computeMagneticEdgeSnap(870, 260, 300, 380, vp, 1188, 280, null);
+  assert.equal(rightSnap.snappedZone, 'right');
+  assert.equal(rightSnap.x, 900);
+
+  const topSnap = dl.computeMagneticEdgeSnap(420, 12, 300, 380, vp, 460, 10, null);
+  assert.equal(topSnap.snappedZone, 'top');
+  assert.equal(topSnap.y, 0);
+
+  const bottomSnap = dl.computeMagneticEdgeSnap(420, 410, 300, 380, vp, 460, 790, null);
+  assert.equal(bottomSnap.snappedZone, 'bottom');
+  assert.equal(bottomSnap.y, 420);
+
+  // allowedZones restricts modular toolbars to left/right only
+  const topBlocked = dl.computeMagneticEdgeSnap(420, 6, 48, 220, vp, 440, 8, null, {
+    allowedZones: ['left', 'right'],
+  });
+  assert.equal(topBlocked.snappedZone, null);
+
+  // All 3 drag pipelines use computeMagneticEdgeSnap and overlay remains strictly null
+  const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+  const toolsSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/ToolsSidebar.tsx'), 'utf8');
+  const modSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/ModularToolbars.tsx'), 'utf8');
+  const overlaySrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/DockDropOverlay.tsx'), 'utf8');
+
+  assert.ok(appSrc.includes('computeMagneticEdgeSnap'), 'App.tsx must use computeMagneticEdgeSnap for floating panels');
+  assert.ok(toolsSrc.includes('computeMagneticEdgeSnap') && toolsSrc.includes('onSnapZoneChange'), 'ToolsSidebar.tsx must use computeMagneticEdgeSnap and report snap zone');
+  assert.ok(modSrc.includes('computeMagneticEdgeSnap') && modSrc.includes('onSnapZoneChange'), 'ModularToolbars.tsx must use computeMagneticEdgeSnap and report snap zone');
+  assert.ok(
+    overlaySrc.includes('data-snap-highlight') && !overlaySrc.includes('Dock Left'),
+    'DockDropOverlay must render only a subtle text-free edge snap highlight'
   );
 });
 

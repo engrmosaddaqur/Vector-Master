@@ -178,12 +178,15 @@ import {
 import { RightDockPanels } from './panels/RightDockPanels';
 import { DockDropOverlay } from './components/DockDropOverlay';
 import {
+  DEFAULT_FLOATING_PANEL_HEIGHT,
+  DEFAULT_FLOATING_PANEL_WIDTH,
   DockDropZone,
   DockSide,
   FourSideDockState,
   ToolsDockSide,
   ToolsDockState,
   bringFloatingPanelToFront,
+  computeMagneticEdgeSnap,
   createDefaultFourSideDockState,
   createDefaultToolsDockState,
   detectDockDropZone,
@@ -387,8 +390,11 @@ export default function App() {
     grabOffsetX: number;
     grabOffsetY: number;
   } | null>(null);
+  const [toolbarSnapZone, setToolbarSnapZone] = useState<DockSide | null>(null);
   const activePanelDragRef = useRef(activePanelDrag);
   activePanelDragRef.current = activePanelDrag;
+  const fourSideDockRef = useRef(fourSideDock);
+  fourSideDockRef.current = fourSideDock;
 
   useEffect(() => {
     saveFourSideDockState(fourSideDock);
@@ -404,21 +410,54 @@ export default function App() {
     let rafId: number | null = null;
     let latestX = 0;
     let latestY = 0;
+    let snappedZone: DockSide | null = null;
+    let didMove = false;
+    const startDragState = activePanelDragRef.current;
+    const startX = startDragState?.cursorX ?? 0;
+    const startY = startDragState?.cursorY ?? 0;
+
+    const getViewportRect = () => ({
+      left: 0,
+      top: 0,
+      width: window.innerWidth,
+      height: window.innerHeight,
+    });
 
     const flushMove = () => {
       rafId = null;
       const drag = activePanelDragRef.current;
       if (!drag) return;
-      const nextX = Math.max(8, Math.min(window.innerWidth - 120, latestX - drag.grabOffsetX));
-      const nextY = Math.max(40, Math.min(window.innerHeight - 60, latestY - drag.grabOffsetY));
+      const win = fourSideDockRef.current.floating.find((f) => f.panelId === drag.panelId);
+      const boxW = win?.width ?? DEFAULT_FLOATING_PANEL_WIDTH;
+      const boxH = win?.shaded ? 36 : win?.height ?? DEFAULT_FLOATING_PANEL_HEIGHT;
+      const rawX = latestX - drag.grabOffsetX;
+      const rawY = latestY - drag.grabOffsetY;
+      const vpRect = getViewportRect();
+      const canSnap = drag.kind === 'floating' || Math.hypot(latestX - startX, latestY - startY) >= 24;
+      const nextPos = canSnap
+        ? computeMagneticEdgeSnap(rawX, rawY, boxW, boxH, vpRect, latestX, latestY, snappedZone)
+        : {
+            x: Math.max(0, Math.min(window.innerWidth - 64, rawX)),
+            y: Math.max(0, Math.min(window.innerHeight - 36, rawY)),
+            snappedZone: null as DockSide | null,
+          };
+      if (nextPos.snappedZone !== snappedZone) {
+        snappedZone = nextPos.snappedZone;
+        setActivePanelDrag((prev) =>
+          prev ? { ...prev, hoveredZone: nextPos.snappedZone } : null
+        );
+      }
       setFourSideDock((prev) =>
-        updateFloatingPanelBounds(prev, drag.panelId, { x: nextX, y: nextY })
+        updateFloatingPanelBounds(prev, drag.panelId, { x: nextPos.x, y: nextPos.y })
       );
     };
 
     const onMove = (ev: PointerEvent) => {
       const drag = activePanelDragRef.current;
       if (!drag) return;
+      if (!didMove && Math.hypot(ev.clientX - startX, ev.clientY - startY) >= 2) {
+        didMove = true;
+      }
       latestX = ev.clientX;
       latestY = ev.clientY;
       if (rafId === null) {
@@ -436,16 +475,12 @@ export default function App() {
         setActivePanelDrag(null);
         return;
       }
-      const rect = workspaceContainerRef.current?.getBoundingClientRect();
-      const dropZone: DockDropZone =
-        (rect
-          ? detectDockDropZone(ev.clientX, ev.clientY, {
-              left: rect.left,
-              top: rect.top,
-              width: rect.width,
-              height: rect.height,
-            })
-          : null) ?? 'float';
+      const vpRect = getViewportRect();
+      const detected: DockDropZone =
+        snappedZone ??
+        detectDockDropZone(ev.clientX, ev.clientY, vpRect) ??
+        'float';
+      const dropZone: DockDropZone = didMove ? detected : 'float';
 
       if (dropZone !== 'float') {
         setFourSideDock((prev) => movePanelToDockZone(prev, drag.panelId, dropZone));
@@ -453,11 +488,11 @@ export default function App() {
           setPanelDockSide(dropZone);
         }
         editor.setActiveRightPanel(drag.panelId);
-      } else {
-        const finalX = Math.max(8, Math.min(window.innerWidth - 120, ev.clientX - drag.grabOffsetX));
-        const finalY = Math.max(40, Math.min(window.innerHeight - 60, ev.clientY - drag.grabOffsetY));
+      } else if (didMove) {
+        const rawX = Math.max(0, Math.min(window.innerWidth - 64, ev.clientX - drag.grabOffsetX));
+        const rawY = Math.max(0, Math.min(window.innerHeight - 36, ev.clientY - drag.grabOffsetY));
         setFourSideDock((prev) =>
-          updateFloatingPanelBounds(prev, drag.panelId, { x: finalX, y: finalY })
+          updateFloatingPanelBounds(prev, drag.panelId, { x: rawX, y: rawY })
         );
       }
       setActivePanelDrag(null);
@@ -581,7 +616,7 @@ export default function App() {
       setToolsDock((prev) => ({
         ...prev,
         dock,
-        ...(pos ? { x: Math.max(8, Math.round(pos.x)), y: Math.max(40, Math.round(pos.y)) } : {}),
+        ...(pos ? { x: Math.max(0, Math.round(pos.x)), y: Math.max(0, Math.round(pos.y)) } : {}),
       }));
       if (dock === 'top' || dock === 'bottom') {
         setToolsLayout('horizontal-rows');
@@ -613,8 +648,8 @@ export default function App() {
     (patch: { x?: number; y?: number; width?: number; height?: number }) => {
       setToolsDock((prev) => ({
         ...prev,
-        ...(patch.x !== undefined ? { x: Math.max(8, Math.round(patch.x)) } : {}),
-        ...(patch.y !== undefined ? { y: Math.max(40, Math.round(patch.y)) } : {}),
+        ...(patch.x !== undefined ? { x: Math.max(0, Math.round(patch.x)) } : {}),
+        ...(patch.y !== undefined ? { y: Math.max(0, Math.round(patch.y)) } : {}),
         ...(patch.width !== undefined ? { width: Math.max(48, Math.min(280, Math.round(patch.width))) } : {}),
         ...(patch.height !== undefined ? { height: Math.max(220, Math.min(920, Math.round(patch.height))) } : {}),
       }));
@@ -4494,6 +4529,7 @@ export default function App() {
                     }}
                     onChangeDockPosition={handleChangeToolsDockPosition}
                     onChangeFloatingBounds={handleChangeToolsFloatingBounds}
+                    onSnapZoneChange={setToolbarSnapZone}
                     onRestoreAllPanels={handleRestoreAllPanels}
                   />
                 ) : null;
@@ -4787,6 +4823,7 @@ export default function App() {
                           onSelectTool={editor.setActiveTool}
                           onAction={handleMenuAction}
                           onChangeConfig={handleChangeModularToolbar}
+                          onSnapZoneChange={setToolbarSnapZone}
                         />
                       )}
                     </div>
@@ -4799,8 +4836,8 @@ export default function App() {
                       <RightDockPanels {...dockSharedProps} dockSlot="floating" />
                     )}
                     <DockDropOverlay
-                      active={Boolean(activePanelDrag)}
-                      hoveredZone={activePanelDrag?.hoveredZone ?? null}
+                      active={Boolean(activePanelDrag) || Boolean(toolbarSnapZone)}
+                      hoveredZone={activePanelDrag?.hoveredZone ?? toolbarSnapZone}
                       dragLabel={activePanelDrag?.label ?? ''}
                       cursorX={activePanelDrag?.cursorX ?? 0}
                       cursorY={activePanelDrag?.cursorY ?? 0}
