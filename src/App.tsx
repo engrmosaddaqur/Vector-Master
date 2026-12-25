@@ -58,7 +58,9 @@ import {
   rememberLastTransform,
 } from './tools/universalToolSystem';
 import { registerCustomFontBuffer } from './engine/fontOutlineEngine';
-import { nextId, shapeToPathData } from './engine/pathEngine';
+import { nextId, normalizePathToOrigin, shapeToPathData } from './engine/pathEngine';
+import { freeDistortQuadToPath } from './engine/illustratorToolsEngine';
+import { FreeDistortPresetId, buildFreeDistortPresetQuad } from './engine/dynamicWidgetsEngine';
 import { DEFAULT_PERSPECTIVE_SETTINGS } from './engine/perspectiveEngine';
 import { generateVectorQrObjects } from './engine/qrEngine';
 import { generateVectorGridObjects } from './engine/vectorGridEngine';
@@ -83,6 +85,7 @@ import {
   ToolId,
   UnitType,
   VectorDocument,
+  VectorObject,
   ViewSettings,
 } from './engine/types';
 import {
@@ -4179,6 +4182,76 @@ export default function App() {
               selectedAnchorsCount={editor.selectedAnchors.length || (editor.selectedAnchor ? 1 : 0)}
               onAlignKeyObject={editor.alignSelected}
               onDistributeSpacing={editor.distributeSelected}
+              onUpdateSelectedObjects={editor.updateSelectedObjects}
+              onApplyFreeDistortPreset={(preset: FreeDistortPresetId) => {
+                const bounds = getSelectionBounds(editor.selectedObjects);
+                if (!bounds) {
+                  editor.setStatusMessage('Select a vector shape or path first to apply Free Distort.');
+                  return;
+                }
+                const quad = buildFreeDistortPresetQuad(bounds, preset);
+                let count = 0;
+                editor.commitDoc((draft) => {
+                  const warpOne = (obj: VectorObject) => {
+                    if (obj.locked || obj.type === 'group' || obj.type === 'image' || obj.type === 'text') return;
+                    const pd = obj.pathData ?? shapeToPathData(obj);
+                    const rad = ((obj.rotation || 0) * Math.PI) / 180;
+                    const cos = Math.cos(rad);
+                    const sin = Math.sin(rad);
+                    const cx = obj.x + obj.width / 2;
+                    const cy = obj.y + obj.height / 2;
+                    const toW = (lx: number, ly: number) => {
+                      const rx = obj.x + lx - cx;
+                      const ry = obj.y + ly - cy;
+                      return { x: cx + rx * cos - ry * sin, y: cy + rx * sin + ry * cos };
+                    };
+                    const origWorld = {
+                      closed: pd.closed,
+                      points: pd.points.map((p) => {
+                        const wp = toW(p.x, p.y);
+                        const inW = p.inHandle ? toW(p.x + p.inHandle.dx, p.y + p.inHandle.dy) : null;
+                        const outW = p.outHandle ? toW(p.x + p.outHandle.dx, p.y + p.outHandle.dy) : null;
+                        return {
+                          ...p,
+                          x: wp.x,
+                          y: wp.y,
+                          inHandle: inW ? { dx: inW.x - wp.x, dy: inW.y - wp.y } : undefined,
+                          outHandle: outW ? { dx: outW.x - wp.x, dy: outW.y - wp.y } : undefined,
+                        };
+                      }),
+                    };
+                    const warpedWorld = freeDistortQuadToPath(origWorld, bounds, quad);
+                    const norm = normalizePathToOrigin(warpedWorld);
+                    obj.type = 'path';
+                    obj.rotation = 0;
+                    obj.skewX = 0;
+                    obj.skewY = 0;
+                    obj.x = norm.offsetX;
+                    obj.y = norm.offsetY;
+                    obj.width = Math.max(2, norm.width);
+                    obj.height = Math.max(2, norm.height);
+                    obj.pathData = norm.normalized;
+                    count += 1;
+                  };
+                  editor.selectedIds.forEach((id) => {
+                    const obj = draft.objects[id];
+                    if (!obj) return;
+                    if (obj.type === 'group' && obj.childrenIds) {
+                      obj.childrenIds.forEach((cid) => {
+                        const c = draft.objects[cid];
+                        if (c) warpOne(c);
+                      });
+                    } else {
+                      warpOne(obj);
+                    }
+                  });
+                }, `Free Distort (${preset})`);
+                editor.setStatusMessage(
+                  count > 0
+                    ? `Applied Free Distort preset (${preset.replace('-', ' ')}) to ${count} object${count === 1 ? '' : 's'}.`
+                    : 'Select a vector shape or path to apply Free Distort.'
+                );
+              }}
               isDirty={editor.historyIndex > 0}
               notifications={notifications}
               onClearNotifications={() => setNotifications([])}

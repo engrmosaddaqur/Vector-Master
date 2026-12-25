@@ -89,6 +89,17 @@ export type ToolId =
   | 'print-tiling'
   | 'puppet-warp'
   | 'liquify'
+  | 'warp'
+  | 'free-distort'
+  | 'objects-on-path'
+  | 'stacked-column-graph'
+  | 'bar-graph'
+  | 'stacked-bar-graph'
+  | 'line-graph'
+  | 'area-graph'
+  | 'scatter-graph'
+  | 'pie-graph'
+  | 'radar-graph'
   | 'dimension';
 
 export type PanelId =
@@ -464,8 +475,20 @@ export interface ActionMacroDef {
 export type IccProfileId = 'srgb' | 'swop-v2' | 'fogra39' | 'japan-2001';
 
 export type WarpPresetId = 'arc' | 'arch' | 'bulge' | 'flag' | 'wave' | 'fisheye';
-export type LiquifyMode = 'twirl' | 'pucker' | 'bloat' | 'scallop' | 'crystallize' | 'wrinkle';
-export type GraphChartType = 'bar' | 'stacked-bar' | 'line' | 'area' | 'donut' | 'pie' | 'scatter';
+export type LiquifyMode = 'warp' | 'twirl' | 'pucker' | 'bloat' | 'scallop' | 'crystallize' | 'wrinkle';
+export type GraphChartType =
+  | 'bar'
+  | 'column'
+  | 'stacked-column'
+  | 'stacked-bar'
+  | 'h-bar'
+  | 'h-stacked-bar'
+  | 'line'
+  | 'area'
+  | 'donut'
+  | 'pie'
+  | 'scatter'
+  | 'radar';
 export type SymbolStampPreset = 'star' | 'sparkle' | 'heart' | 'badge' | 'hexagon' | 'bolt';
 
 export interface OpacityMaskConfig {

@@ -400,13 +400,18 @@ const GraphDataInlineEditor: React.FC<{
           }}
           className="px-1.5 py-0.5 rounded-xs bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] text-[10px]"
         >
-          <option value="bar">Bar</option>
-          <option value="stacked-bar">Stacked Bar</option>
+          <option value="column">Column</option>
+          <option value="stacked-column">Stacked Column</option>
+          <option value="h-bar">Horizontal Bar</option>
+          <option value="h-stacked-bar">Horizontal Stacked</option>
+          <option value="bar">Bar (Vertical)</option>
+          <option value="stacked-bar">Stacked Bar (Vertical)</option>
           <option value="line">Line</option>
           <option value="area">Area</option>
           <option value="donut">Donut</option>
           <option value="pie">Pie</option>
           <option value="scatter">Scatter</option>
+          <option value="radar">Radar</option>
         </select>
       </div>
       <textarea

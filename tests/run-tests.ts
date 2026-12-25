@@ -1936,8 +1936,8 @@ test('Tools Sidebar Hover Tooltips & CSS Transitions + Automatic Canvas Alignmen
 });
 
 test('All Tools, Group Flyout System, Contextual Controls & Canvas Tool Handlers', () => {
-  // 1. All 86 tools in TOOL_GROUPS / ALL_TOOLS exist cleanly & toolIcons gives distinct icons
-  assert.equal(ALL_TOOLS.length, 86, 'Expected 86 studio tools across TOOL_GROUPS');
+  // 1. All 97 universal tools in TOOL_GROUPS / ALL_TOOLS exist cleanly & toolIcons gives distinct icons
+  assert.equal(ALL_TOOLS.length, 97, 'Expected 97 studio tools across TOOL_GROUPS');
   const iconText = fs.readFileSync(path.resolve(process.cwd(), 'src/components/toolIcons.tsx'), 'utf8');
   for (const tool of ALL_TOOLS) {
     const keyMatch = iconText.includes(`'${tool.id}':`) || iconText.includes(`${tool.id}:`);
@@ -6355,8 +6355,8 @@ test('Phase 24: Tool Grid Accessibility, Keyboard Navigation & Complete Tool Dou
     'ToolsSidebar flyout caret must be keyboard-focusable with variant count label'
   );
 
-  // 2. Complete double-click action & icon coverage for all 86 tools
-  assert.equal(ALL_TOOLS.length, 86);
+  // 2. Complete double-click action & icon coverage for all 97 tools
+  assert.equal(ALL_TOOLS.length, 97);
   for (const tool of ALL_TOOLS) {
     const act = uts.getToolDoubleClickAction(tool.id);
     const label = uts.getToolDoubleClickLabel(tool.id);
@@ -7292,6 +7292,186 @@ test('Silent Magnetic Edge Snap: 4-Side Pull, Breakaway Hysteresis & Zero Visual
     overlaySrc.includes('data-snap-highlight') && !overlaySrc.includes('Dock Left'),
     'DockDropOverlay must render only a subtle text-free edge snap highlight'
   );
+});
+
+test('Universal Adobe Illustrator Complete Toolset (97 Tools: Warp, Free Distort, Objects on Path, All 9 Graphs)', async () => {
+  const { ALL_TOOLS, TOOL_GROUPS } = await import('../src/tools/toolDefinitions');
+  const {
+    TOOL_ID_TO_LIQUIFY_MODE,
+    TOOL_ID_TO_GRAPH_TYPE,
+    bilinearMapPoint,
+    freeDistortQuadToPath,
+    arrangeObjectsAlongPath,
+    isGraphTool,
+    isLiquifyVariantTool,
+  } = await import('../src/engine/illustratorToolsEngine');
+
+  assert.ok(ALL_TOOLS.length >= 97, `Expected >= 97 Adobe Illustrator universal tools, got ${ALL_TOOLS.length}`);
+
+  // All tool IDs must be unique across all groups
+  const ids = ALL_TOOLS.map((t) => t.id);
+  assert.equal(new Set(ids).size, ids.length, 'Every tool ID in TOOL_GROUPS must be unique');
+
+  // Verify K shortcut conflict between corner-radius and live-paint is resolved
+  const cornerDef = ALL_TOOLS.find((t) => t.id === 'corner-radius');
+  const livePaintDef = ALL_TOOLS.find((t) => t.id === 'live-paint');
+  assert.equal(cornerDef?.shortcut, 'Alt+K');
+  assert.equal(livePaintDef?.shortcut, 'K');
+
+  // Verify all 9 official Illustrator Graph tools exist in the Column Graph group
+  const graphGroup = TOOL_GROUPS.find((g) => g.id === 'graph');
+  assert.ok(graphGroup && graphGroup.tools.length === 9, 'Column Graph group must expose all 9 Illustrator graph tools');
+  for (const tid of [
+    'graph',
+    'stacked-column-graph',
+    'bar-graph',
+    'stacked-bar-graph',
+    'line-graph',
+    'area-graph',
+    'scatter-graph',
+    'pie-graph',
+    'radar-graph',
+  ] as const) {
+    assert.ok(isGraphTool(tid), `${tid} must be registered in TOOL_ID_TO_GRAPH_TYPE`);
+  }
+
+  // Verify all new graph chart types generate valid groups + vector geometry
+  for (const chartType of ['column', 'stacked-column', 'h-bar', 'h-stacked-bar', 'radar'] as const) {
+    const objs = createRichDataGraphObjects(
+      { chartType, labels: ['A', 'B', 'C', 'D'], values: [25, 60, 45, 90], multiSeries: [[25, 60, 45, 90], [15, 30, 25, 40]] },
+      'l1',
+      { x: 50, y: 50, width: 240, height: 180 }
+    );
+    assert.ok(objs.length >= 4 && objs[0].type === 'group', `Chart type ${chartType} must generate a group with vector children`);
+  }
+
+  // Verify Warp brush mode pushes path anchors in drag direction
+  assert.equal(TOOL_ID_TO_LIQUIFY_MODE.warp, 'warp');
+  assert.ok(isLiquifyVariantTool('warp'));
+  const rectPath = {
+    closed: true,
+    points: Array.from({ length: 16 }, (_, i) => ({
+      id: `p${i}`,
+      x: i * 10,
+      y: 50,
+      pointType: 'corner' as const,
+    })),
+  };
+  const warped = applyLiquifyBrushToPath(rectPath, { x: 80, y: 50 }, 50, 'warp', 0.6, { x: 0, y: -20 });
+  assert.ok(warped.points[8].y < 50, 'Warp brush must push points upward when dragged upward');
+
+  // Verify Free Distort 4-corner bilinear mapping
+  const quad = { tl: { x: 20, y: 10 }, tr: { x: 180, y: 30 }, br: { x: 200, y: 120 }, bl: { x: 0, y: 100 } };
+  assert.deepEqual(bilinearMapPoint(0, 0, quad), quad.tl);
+  assert.deepEqual(bilinearMapPoint(1, 1, quad), quad.br);
+  const fdOut = freeDistortQuadToPath(
+    { closed: true, points: [{ id: 'a', x: 0, y: 0, pointType: 'corner' }, { id: 'b', x: 100, y: 100, pointType: 'corner' }] },
+    { x: 0, y: 0, width: 100, height: 100 },
+    quad
+  );
+  assert.equal(fdOut.points[0].x, 20);
+  assert.equal(fdOut.points[0].y, 10);
+  assert.equal(fdOut.points[1].x, 200);
+  assert.equal(fdOut.points[1].y, 120);
+
+  // Verify Objects on Path distributes items evenly along a horizontal target line
+  const doc = createNewDocument({ name: 'ObjectsOnPathTest' });
+  const layerId = doc.layers[0].id;
+  const line = createVectorObject('path', layerId, {
+    name: 'Curve',
+    x: 0,
+    y: 100,
+    width: 400,
+    height: 10,
+    pathData: {
+      closed: false,
+      points: [
+        { id: 's', x: 0, y: 0, pointType: 'corner' },
+        { id: 'e', x: 400, y: 0, pointType: 'corner' },
+      ],
+    },
+  });
+  const o1 = createVectorObject('rect', layerId, { x: 0, y: 0, width: 20, height: 20 });
+  const o2 = createVectorObject('rect', layerId, { x: 0, y: 0, width: 20, height: 20 });
+  const o3 = createVectorObject('rect', layerId, { x: 0, y: 0, width: 20, height: 20 });
+  doc.objects[line.id] = line;
+  doc.objects[o1.id] = o1;
+  doc.objects[o2.id] = o2;
+  doc.objects[o3.id] = o3;
+  const placed = arrangeObjectsAlongPath(doc, line.id, [o1.id, o2.id, o3.id], true);
+  assert.equal(placed, 3);
+  assert.ok(Math.abs(o1.x + o1.width / 2 - 0) <= 2);
+  assert.ok(Math.abs(o2.x + o2.width / 2 - 200) <= 2);
+  assert.ok(Math.abs(o3.x + o3.width / 2 - 400) <= 2);
+  assert.equal(TOOL_ID_TO_GRAPH_TYPE['radar-graph'], 'radar');
+});
+
+test('Phase 28: Dynamic Live Shape Widgets, Free Distort Presets & Contextual Toolbars', async () => {
+  const dw = await import('../src/engine/dynamicWidgetsEngine');
+  const titleSrc = fs.readFileSync(path.resolve('src/components/TitleMenuBar.tsx'), 'utf8');
+  const mobileSrc = fs.readFileSync(path.resolve('src/components/MobileWorkspace.tsx'), 'utf8');
+  const canvasSrc = fs.readFileSync(path.resolve('src/canvas/VectorCanvas.tsx'), 'utf8');
+
+  // 1. Live Rectangle Corner widgets & drag radius math
+  const rect = { x: 100, y: 100, width: 200, height: 100, rx: 10, ry: 10, rotation: 0 };
+  const corners = dw.getLiveCornerWidgetPositions(rect, 1);
+  assert.equal(corners.length, 4);
+  assert.equal(dw.computeLiveCornerRadiusFromDrag(rect, 'tl', { x: 125, y: 125 }), 25);
+  assert.equal(dw.computeLiveCornerRadiusFromDrag(rect, 'tl', { x: 90, y: 90 }), 0);
+  assert.equal(dw.computeLiveCornerRadiusFromDrag(rect, 'br', { x: 200, y: 150 }), 50);
+
+  // 2. Live Polygon Sides widget & drag calculation
+  const poly = { x: 0, y: 0, width: 100, height: 100, rotation: 0 };
+  const polyHandle = dw.getPolygonSidesWidgetPosition(poly, 1);
+  assert.ok(polyHandle.y < 0);
+  assert.equal(dw.computePolygonSidesFromDrag(6, 28, 1), 8);
+  assert.equal(dw.computePolygonSidesFromDrag(4, -100, 1), 3);
+  assert.equal(dw.computePolygonSidesFromDrag(20, 200, 1), 24);
+
+  // 3. Live Star Inner Radius & Points widgets
+  const star = { x: 0, y: 0, width: 200, height: 200, rotation: 0, spikes: 5, innerRadiusRatio: 0.45 };
+  const innerPos = dw.getStarInnerRadiusWidgetPosition(star);
+  assert.ok(Number.isFinite(innerPos.x) && Number.isFinite(innerPos.y));
+  const spikesPos = dw.getStarSpikesWidgetPosition(star, 1);
+  assert.ok(spikesPos.y < 0);
+  assert.equal(dw.computeStarInnerRatioFromDrag(star, { x: 150, y: 100 }), 0.5);
+  assert.equal(dw.computeStarInnerRatioFromDrag(star, { x: 100, y: 100 }), 0.12);
+  assert.equal(dw.computeStarInnerRatioFromDrag(star, { x: 250, y: 100 }), 0.92);
+  assert.equal(dw.computeStarSpikesFromDrag(5, 24, 1), 7);
+  assert.equal(dw.computeStarSpikesFromDrag(3, -100, 1), 3);
+  assert.equal(dw.computeStarSpikesFromDrag(30, 100, 1), 32);
+
+  // 4. Live Radial Repeat Radius widget
+  const rep = { x: 100, y: 100, width: 100, height: 100, repeatRadius: 80 };
+  const repHandle = dw.getRepeatRadiusWidgetPosition(rep);
+  assert.deepEqual(repHandle, { x: 230, y: 150 });
+  assert.equal(dw.computeRepeatRadiusFromDrag(rep, { x: 270, y: 150 }), 120);
+  assert.equal(dw.computeRepeatRadiusFromDrag(rep, { x: 150, y: 150 }), 16);
+
+  // 5. All 5 Free Distort perspective presets
+  const bounds = { x: 100, y: 100, width: 200, height: 100 };
+  for (const preset of ['taper-top', 'taper-bottom', 'tilt-left', 'tilt-right', 'keystone'] as const) {
+    const q = dw.buildFreeDistortPresetQuad(bounds, preset);
+    assert.ok(q.tl && q.tr && q.br && q.bl);
+  }
+  const taperTop = dw.buildFreeDistortPresetQuad(bounds, 'taper-top');
+  assert.ok(taperTop.tl.x > bounds.x && taperTop.tr.x < bounds.x + bounds.width);
+  const taperBot = dw.buildFreeDistortPresetQuad(bounds, 'taper-bottom');
+  assert.ok(taperBot.bl.x > bounds.x && taperBot.br.x < bounds.x + bounds.width);
+
+  // 6. Contextual toolbar & live canvas widget wiring assertions
+  for (const src of [titleSrc, mobileSrc]) {
+    assert.ok(src.includes('isGraphTool(activeTool)'), 'Contextual toolbar must cover all graph tools');
+    assert.ok(src.includes('isLiquifyVariantTool(activeTool)'), 'Contextual toolbar must cover all liquify/warp tools');
+    assert.ok(src.includes('isSymbolismTool(activeTool)'), 'Contextual toolbar must cover all symbolism tools');
+    assert.ok(src.includes("activeTool === 'objects-on-path'"), 'Contextual toolbar must cover objects-on-path');
+    assert.ok(src.includes("activeTool === 'free-distort'"), 'Contextual toolbar must cover free-distort');
+  }
+  assert.ok(titleSrc.includes('onApplyFreeDistortPreset'), 'Desktop contextual bar must expose Free Distort presets');
+  assert.ok(titleSrc.includes('onUpdateSelectedObjects'), 'Desktop contextual bar must expose live shape numeric controls');
+  assert.ok(canvasSrc.includes("kind: 'live-widget'"), 'VectorCanvas must handle live shape widget drags');
+  assert.ok(canvasSrc.includes('getLiveCornerWidgetPositions'), 'VectorCanvas must render live corner widgets');
+  assert.ok(canvasSrc.includes('getRepeatRadiusWidgetPosition'), 'VectorCanvas must render radial repeat radius widget');
 });
 
 async function runAll() {

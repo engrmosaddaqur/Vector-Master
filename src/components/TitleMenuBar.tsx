@@ -98,6 +98,14 @@ import {
   SMOOTH_TENSION_PRESETS,
 } from '../presets/presetsData';
 import { ALL_TOOLS, getToolById } from '../tools/toolDefinitions';
+import { FreeDistortPresetId } from '../engine/dynamicWidgetsEngine';
+import {
+  TOOL_ID_TO_GRAPH_TYPE,
+  TOOL_ID_TO_LIQUIFY_MODE,
+  isGraphTool,
+  isLiquifyVariantTool,
+  isSymbolismTool,
+} from '../engine/illustratorToolsEngine';
 
 const FLATTENED_MENU_COMMANDS = flattenMenuRegistry(MENU_REGISTRY);
 
@@ -158,6 +166,11 @@ interface TitleMenuBarProps {
   isDirty?: boolean;
   notifications?: Array<{ id: string; text: string; time: string }>;
   onClearNotifications?: () => void;
+  onUpdateSelectedObjects?: (
+    patch: Partial<VectorObject> | ((obj: VectorObject) => Partial<VectorObject>),
+    label?: string
+  ) => void;
+  onApplyFreeDistortPreset?: (preset: FreeDistortPresetId) => void;
 }
 
 export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
@@ -216,6 +229,8 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
   isDirty = false,
   notifications = [],
   onClearNotifications,
+  onUpdateSelectedObjects,
+  onApplyFreeDistortPreset,
 }) => {
   const [openMenu, setOpenMenu] = useState<{ name: string; top: number; left: number } | null>(null);
   const [openSubmenu, setOpenSubmenu] = useState<{ id: string; top: number; left: number; items: MenuItemSchema[] } | null>(null);
@@ -2129,9 +2144,11 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
               </div>
             )}
 
-            {activeTool === 'symbol' && (
+            {(activeTool === 'symbol' || isSymbolismTool(activeTool)) && (
               <div className="flex items-center gap-1.5 border-l border-[var(--vm-border)] pl-2">
-                <span className="text-[11px] text-sky-300 whitespace-nowrap">Stamp:</span>
+                <span className="text-[11px] text-sky-300 whitespace-nowrap">
+                  {activeTool === 'symbol' ? 'Stamp:' : 'Symbol Brush:'}
+                </span>
                 <select
                   value={toolOptions.symbolPreset}
                   onChange={(e) => setToolOptions((p) => ({ ...p, symbolPreset: e.target.value as SymbolStampPreset }))}
@@ -2155,79 +2172,250 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
                   }
                   className="w-12 px-1 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-center"
                 />
+                {isSymbolismTool(activeTool) && (
+                  <>
+                    <span className="text-[11px] text-[var(--vm-text-muted)]">Brush R:</span>
+                    <input
+                      type="number"
+                      min={16}
+                      max={180}
+                      value={toolOptions.liquifyRadius}
+                      onChange={(e) =>
+                        setToolOptions((p) => ({ ...p, liquifyRadius: Math.max(16, Math.min(180, Number(e.target.value) || 64)) }))
+                      }
+                      className="w-12 px-1 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-center"
+                    />
+                  </>
+                )}
               </div>
             )}
 
-            {activeTool === 'graph' && (
-              <div className="flex items-center gap-1.5 border-l border-[var(--vm-border)] pl-2">
-                <span className="text-[11px] text-sky-300 whitespace-nowrap">Chart:</span>
-                <select
-                  value={toolOptions.graphType}
-                  onChange={(e) => setToolOptions((p) => ({ ...p, graphType: e.target.value as GraphChartType }))}
-                  className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-[11px]"
-                >
-                  <option value="bar">Bar Chart</option>
-                  <option value="stacked-bar">Stacked Bar</option>
-                  <option value="line">Line Chart</option>
-                  <option value="area">Area Chart</option>
-                  <option value="donut">Donut Chart</option>
-                  <option value="pie">Pie Chart</option>
-                  <option value="scatter">Scatter Plot</option>
-                </select>
-                <span className="text-[11px] text-[var(--vm-text-muted)]">Data:</span>
-                <input
-                  type="text"
-                  value={toolOptions.graphValues}
-                  onChange={(e) => setToolOptions((p) => ({ ...p, graphValues: e.target.value }))}
-                  placeholder="42, 72, 56, 94"
-                  className="w-36 px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-[11px]"
-                />
+            {isGraphTool(activeTool) && (() => {
+              const activeChartType =
+                activeTool === 'graph'
+                  ? toolOptions.graphType
+                  : (TOOL_ID_TO_GRAPH_TYPE[activeTool] ?? toolOptions.graphType);
+              return (
+                <div className="flex items-center gap-1.5 border-l border-[var(--vm-border)] pl-2">
+                  <span className="text-[11px] text-sky-300 whitespace-nowrap">Chart:</span>
+                  <select
+                    value={activeChartType}
+                    onChange={(e) => {
+                      setToolOptions((p) => ({ ...p, graphType: e.target.value as GraphChartType }));
+                      if (activeTool !== 'graph') onSelectTool('graph');
+                    }}
+                    className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-[11px]"
+                  >
+                    <option value="column">Column Chart</option>
+                    <option value="stacked-column">Stacked Column</option>
+                    <option value="h-bar">Horizontal Bar</option>
+                    <option value="h-stacked-bar">Horizontal Stacked</option>
+                    <option value="bar">Bar Chart (Vertical)</option>
+                    <option value="stacked-bar">Stacked Bar (Vertical)</option>
+                    <option value="line">Line Chart</option>
+                    <option value="area">Area Chart</option>
+                    <option value="donut">Donut Chart</option>
+                    <option value="pie">Pie Chart</option>
+                    <option value="scatter">Scatter Plot</option>
+                    <option value="radar">Radar Chart</option>
+                  </select>
+                  <span className="text-[11px] text-[var(--vm-text-muted)]">Data:</span>
+                  <input
+                    type="text"
+                    value={toolOptions.graphValues}
+                    onChange={(e) => setToolOptions((p) => ({ ...p, graphValues: e.target.value }))}
+                    placeholder="42, 72, 56, 94"
+                    className="w-36 px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-[11px]"
+                  />
+                </div>
+              );
+            })()}
+
+            {(activeTool === 'liquify' || isLiquifyVariantTool(activeTool)) && (() => {
+              const resolvedMode = TOOL_ID_TO_LIQUIFY_MODE[activeTool] ?? toolOptions.liquifyMode;
+              return (
+                <div className="flex items-center gap-1.5 border-l border-[var(--vm-border)] pl-2">
+                  <span className="text-[11px] text-sky-300 whitespace-nowrap capitalize">
+                    {activeTool === 'liquify' ? 'Liquify:' : `${resolvedMode}:`}
+                  </span>
+                  {activeTool === 'liquify' && (
+                    <select
+                      aria-label="Liquify Brush Mode"
+                      value={toolOptions.liquifyMode}
+                      onChange={(e) => setToolOptions((p) => ({ ...p, liquifyMode: e.target.value as LiquifyMode }))}
+                      className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-[11px]"
+                    >
+                      <option value="warp">Warp</option>
+                      <option value="twirl">Twirl</option>
+                      <option value="pucker">Pucker</option>
+                      <option value="bloat">Bloat</option>
+                      <option value="scallop">Scallop</option>
+                      <option value="crystallize">Crystallize</option>
+                      <option value="wrinkle">Wrinkle</option>
+                    </select>
+                  )}
+                  <span className="text-[11px] text-[var(--vm-text-muted)]">Radius</span>
+                  <input
+                    type="number"
+                    min={16}
+                    max={180}
+                    value={toolOptions.liquifyRadius}
+                    onChange={(e) =>
+                      setToolOptions((p) => ({ ...p, liquifyRadius: Math.max(16, Math.min(180, Number(e.target.value) || 64)) }))
+                    }
+                    className="w-12 px-1 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-center"
+                  />
+                  <span className="text-[11px] text-[var(--vm-text-muted)]">Power</span>
+                  <input
+                    type="number"
+                    min={0.1}
+                    max={1}
+                    step={0.1}
+                    value={toolOptions.liquifyStrength}
+                    onChange={(e) =>
+                      setToolOptions((p) => ({
+                        ...p,
+                        liquifyStrength: Math.max(0.1, Math.min(1, Number(e.target.value) || 0.45)),
+                      }))
+                    }
+                    className="w-12 px-1 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-center"
+                  />
+                </div>
+              );
+            })()}
+
+            {activeTool === 'objects-on-path' && (
+              <div className="flex items-center gap-1.5 border-l border-[var(--vm-border)] pl-2 text-[10px] text-[var(--vm-text-secondary)]">
+                <span className="text-sky-300 font-medium whitespace-nowrap">Objects on Path:</span>
+                <span className="whitespace-nowrap">Select objects, then click target path (Shift keeps upright)</span>
               </div>
             )}
 
-            {activeTool === 'liquify' && (
-              <div className="flex items-center gap-1.5 border-l border-[var(--vm-border)] pl-2">
-                <span className="text-[11px] text-sky-300 whitespace-nowrap">Liquify:</span>
-                <select
-                  aria-label="Liquify Brush Mode"
-                  value={toolOptions.liquifyMode}
-                  onChange={(e) => setToolOptions((p) => ({ ...p, liquifyMode: e.target.value as LiquifyMode }))}
-                  className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-[11px]"
-                >
-                  <option value="twirl">Twirl</option>
-                  <option value="pucker">Pucker</option>
-                  <option value="bloat">Bloat</option>
-                  <option value="scallop">Scallop</option>
-                  <option value="crystallize">Crystallize</option>
-                  <option value="wrinkle">Wrinkle</option>
-                </select>
-                <span className="text-[11px] text-[var(--vm-text-muted)]">Radius</span>
-                <input
-                  type="number"
-                  min={16}
-                  max={180}
-                  value={toolOptions.liquifyRadius}
-                  onChange={(e) =>
-                    setToolOptions((p) => ({ ...p, liquifyRadius: Math.max(16, Math.min(180, Number(e.target.value) || 64)) }))
-                  }
-                  className="w-12 px-1 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-center"
-                />
-                <span className="text-[11px] text-[var(--vm-text-muted)]">Power</span>
-                <input
-                  type="number"
-                  min={0.1}
-                  max={1}
-                  step={0.1}
-                  value={toolOptions.liquifyStrength}
-                  onChange={(e) =>
-                    setToolOptions((p) => ({
-                      ...p,
-                      liquifyStrength: Math.max(0.1, Math.min(1, Number(e.target.value) || 0.45)),
-                    }))
-                  }
-                  className="w-12 px-1 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-center"
-                />
+            {activeTool === 'free-distort' && (
+              <div className="flex items-center gap-1 border-l border-[var(--vm-border)] pl-2">
+                <span className="text-[11px] text-fuchsia-300 whitespace-nowrap">Free Distort:</span>
+                {(
+                  [
+                    ['taper-top', 'Taper Top'],
+                    ['taper-bottom', 'Taper Bot'],
+                    ['tilt-left', 'Tilt L'],
+                    ['tilt-right', 'Tilt R'],
+                    ['keystone', 'Keystone'],
+                  ] as Array<[FreeDistortPresetId, string]>
+                ).map(([presetId, label]) => (
+                  <button
+                    key={presetId}
+                    type="button"
+                    disabled={!hasSelection || !onApplyFreeDistortPreset}
+                    onClick={() => onApplyFreeDistortPreset?.(presetId)}
+                    className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] hover:border-fuchsia-400 text-[10px] disabled:opacity-40 whitespace-nowrap"
+                  >
+                    {label}
+                  </button>
+                ))}
               </div>
+            )}
+
+            {selectedObjects.length === 1 && firstSel && !firstSel.locked && onUpdateSelectedObjects && (
+              <>
+                {firstSel.type === 'rect' && (
+                  <label className="flex items-center gap-1 border-l border-[var(--vm-border)] pl-2 text-[var(--vm-text-secondary)]">
+                    <span className="text-[11px] text-sky-300 whitespace-nowrap">Corner R:</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={Math.max(0, Math.round(Math.min(firstSel.width, firstSel.height) / 2))}
+                      value={Math.round(firstSel.rx || 0)}
+                      onChange={(e) => {
+                        const maxR = Math.max(0, Math.round(Math.min(firstSel.width, firstSel.height) / 2));
+                        const v = Math.max(0, Math.min(maxR, Number(e.target.value) || 0));
+                        onUpdateSelectedObjects({ rx: v, ry: v }, 'Set Corner Radius');
+                      }}
+                      className="w-12 px-1 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-center"
+                    />
+                  </label>
+                )}
+                {firstSel.type === 'polygon' && (
+                  <label className="flex items-center gap-1 border-l border-[var(--vm-border)] pl-2 text-[var(--vm-text-secondary)]">
+                    <span className="text-[11px] text-emerald-300 whitespace-nowrap">Live Sides:</span>
+                    <input
+                      type="number"
+                      min={3}
+                      max={24}
+                      value={firstSel.sides || 6}
+                      onChange={(e) =>
+                        onUpdateSelectedObjects(
+                          { sides: Math.max(3, Math.min(24, Number(e.target.value) || 6)) },
+                          'Set Polygon Sides'
+                        )
+                      }
+                      className="w-11 px-1 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-center"
+                    />
+                  </label>
+                )}
+                {firstSel.type === 'star' && (
+                  <div className="flex items-center gap-1.5 border-l border-[var(--vm-border)] pl-2 text-[var(--vm-text-secondary)]">
+                    <span className="text-[11px] text-emerald-300 whitespace-nowrap">Pts:</span>
+                    <input
+                      type="number"
+                      min={3}
+                      max={32}
+                      value={firstSel.spikes || 5}
+                      onChange={(e) =>
+                        onUpdateSelectedObjects(
+                          { spikes: Math.max(3, Math.min(32, Number(e.target.value) || 5)) },
+                          'Set Star Points'
+                        )
+                      }
+                      className="w-11 px-1 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-center"
+                    />
+                    <span className="text-[11px] text-amber-300 whitespace-nowrap">Inner%:</span>
+                    <input
+                      type="number"
+                      min={12}
+                      max={92}
+                      value={Math.round((firstSel.innerRadiusRatio ?? 0.45) * 100)}
+                      onChange={(e) => {
+                        const pct = Math.max(12, Math.min(92, Number(e.target.value) || 45));
+                        onUpdateSelectedObjects({ innerRadiusRatio: Number((pct / 100).toFixed(2)) }, 'Set Star Inner Radius');
+                      }}
+                      className="w-12 px-1 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-center"
+                    />
+                  </div>
+                )}
+                {firstSel.type === 'group' && firstSel.repeatMode === 'radial' && (
+                  <div className="flex items-center gap-1.5 border-l border-[var(--vm-border)] pl-2 text-[var(--vm-text-secondary)]">
+                    <span className="text-[11px] text-violet-300 whitespace-nowrap">Repeat R:</span>
+                    <input
+                      type="number"
+                      min={16}
+                      max={600}
+                      value={Math.round(firstSel.repeatRadius ?? 80)}
+                      onChange={(e) =>
+                        onUpdateSelectedObjects(
+                          { repeatRadius: Math.max(16, Math.min(600, Number(e.target.value) || 80)) },
+                          'Set Radial Repeat Radius'
+                        )
+                      }
+                      className="w-12 px-1 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-center"
+                    />
+                    <span className="text-[11px] text-violet-300 whitespace-nowrap">Count:</span>
+                    <input
+                      type="number"
+                      min={2}
+                      max={48}
+                      value={firstSel.repeatCount ?? 8}
+                      onChange={(e) =>
+                        onUpdateSelectedObjects(
+                          { repeatCount: Math.max(2, Math.min(48, Number(e.target.value) || 8)) },
+                          'Set Radial Repeat Count'
+                        )
+                      }
+                      className="w-11 px-1 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-center"
+                    />
+                  </div>
+                )}
+              </>
             )}
 
             {activeTool === 'dimension' && (

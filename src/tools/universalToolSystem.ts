@@ -56,8 +56,11 @@ export function getToolCursor(
   if (activeTool === 'select' || activeTool === 'direct-select' || activeTool === 'group-select' || activeTool === 'live-paint-select' || activeTool === 'perspective-select' || activeTool === 'slice-select') {
     return 'default';
   }
-  if (activeTool === 'eraser' || activeTool === 'path-eraser' || activeTool === 'liquify' || activeTool === 'twirl' || activeTool === 'pucker' || activeTool === 'bloat' || activeTool === 'scallop' || activeTool === 'crystallize' || activeTool === 'wrinkle' || activeTool === 'smooth' || activeTool === 'width' || activeTool === 'reshape') {
+  if (activeTool === 'eraser' || activeTool === 'path-eraser' || activeTool === 'liquify' || activeTool === 'warp' || activeTool === 'twirl' || activeTool === 'pucker' || activeTool === 'bloat' || activeTool === 'scallop' || activeTool === 'crystallize' || activeTool === 'wrinkle' || activeTool === 'smooth' || activeTool === 'width' || activeTool === 'reshape') {
     return 'cell';
+  }
+  if (activeTool === 'objects-on-path') {
+    return 'pointer';
   }
   if (activeTool === 'rotate-view') {
     return opts.isPanning ? 'grabbing' : 'grab';
@@ -151,7 +154,19 @@ export function getToolDoubleClickAction(tool: ToolId): ToolDoubleClickAction | 
     case 'vector-grid':
       return { kind: 'tool-info', label: 'Drag grid · ↑/↓ adjust rows & columns' };
     case 'graph':
+    case 'stacked-column-graph':
+    case 'bar-graph':
+    case 'stacked-bar-graph':
+    case 'line-graph':
+    case 'area-graph':
+    case 'scatter-graph':
+    case 'pie-graph':
+    case 'radar-graph':
       return { kind: 'tool-info', label: 'Drag area to create editable chart' };
+    case 'free-distort':
+      return { kind: 'tool-info', label: 'Drag any corner independently to distort perspective' };
+    case 'objects-on-path':
+      return { kind: 'tool-info', label: 'Select objects then click any path to align along curve' };
     case 'text':
     case 'area-type':
     case 'vertical-text':
@@ -189,6 +204,7 @@ export function getToolDoubleClickAction(tool: ToolId): ToolDoubleClickAction | 
       return { kind: 'tool-info', label: 'Drag across two open path ends to join' };
     case 'reshape':
       return { kind: 'tool-info', label: 'Drag path edge to bend its curvature' };
+    case 'warp':
     case 'twirl':
     case 'pucker':
     case 'bloat':

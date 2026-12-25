@@ -357,6 +357,101 @@ export const TOOL_ICONS: Record<ToolId, React.ReactNode> = {
   ),
   'print-tiling': <Printer className="w-4 h-4" />,
 
+  // Additional Adobe Illustrator Universal Tools (Warp, Free Distort, Objects on Path, 8 Graph variants)
+  warp: (
+    <svg viewBox="0 0 18 18" className="w-4 h-4" fill="none">
+      <path d="M2.5 5.5C6.5 2.5 11.5 8.5 15.5 5.5" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+      <path d="M2.5 9.5C6.5 6.5 11.5 12.5 15.5 9.5" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+      <path d="M2.5 13.5C6.5 10.5 11.5 16.5 15.5 13.5" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" opacity="0.7" />
+    </svg>
+  ),
+  'free-distort': (
+    <svg viewBox="0 0 18 18" className="w-4 h-4" fill="none">
+      <path d="M4.5 3.5L13.5 5.2L15.2 14.5L2.8 12.8Z" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+      <rect x="3.3" y="2.3" width="2.4" height="2.4" fill="currentColor" />
+      <rect x="12.3" y="4" width="2.4" height="2.4" fill="currentColor" />
+      <rect x="14" y="13.3" width="2.4" height="2.4" fill="currentColor" />
+      <rect x="1.6" y="11.6" width="2.4" height="2.4" fill="currentColor" />
+    </svg>
+  ),
+  'objects-on-path': (
+    <svg viewBox="0 0 18 18" className="w-4 h-4" fill="none">
+      <path d="M2.5 13.5C5.5 6.5 12.5 6.5 15.5 13.5" stroke="currentColor" strokeWidth="1.25" strokeDasharray="2 1.4" strokeLinecap="round" />
+      <circle cx="4.5" cy="10.2" r="1.6" fill="currentColor" />
+      <rect x="7.6" y="5.7" width="2.8" height="2.8" rx="0.5" fill="currentColor" />
+      <path d="M13.5 8.6L15 11.2H12Z" fill="currentColor" />
+    </svg>
+  ),
+  'stacked-column-graph': (
+    <svg viewBox="0 0 18 18" className="w-4 h-4" fill="none">
+      <path d="M2.5 15H15.5" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+      <rect x="3.8" y="9" width="2.8" height="6" fill="currentColor" opacity="0.45" />
+      <rect x="3.8" y="5.5" width="2.8" height="3.2" fill="currentColor" />
+      <rect x="7.8" y="10.5" width="2.8" height="4.5" fill="currentColor" opacity="0.45" />
+      <rect x="7.8" y="7" width="2.8" height="3.2" fill="currentColor" />
+      <rect x="11.8" y="7.5" width="2.8" height="7.5" fill="currentColor" opacity="0.45" />
+      <rect x="11.8" y="3.5" width="2.8" height="3.7" fill="currentColor" />
+    </svg>
+  ),
+  'bar-graph': (
+    <svg viewBox="0 0 18 18" className="w-4 h-4" fill="none">
+      <path d="M3 2.5V15.5" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+      <rect x="3" y="3.8" width="9" height="2.6" rx="0.5" fill="currentColor" />
+      <rect x="3" y="7.7" width="12.2" height="2.6" rx="0.5" fill="currentColor" opacity="0.8" />
+      <rect x="3" y="11.6" width="6.2" height="2.6" rx="0.5" fill="currentColor" opacity="0.6" />
+    </svg>
+  ),
+  'stacked-bar-graph': (
+    <svg viewBox="0 0 18 18" className="w-4 h-4" fill="none">
+      <path d="M3 2.5V15.5" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+      <rect x="3" y="3.8" width="5.5" height="2.6" fill="currentColor" opacity="0.45" />
+      <rect x="8.8" y="3.8" width="4.2" height="2.6" fill="currentColor" />
+      <rect x="3" y="7.7" width="7.2" height="2.6" fill="currentColor" opacity="0.45" />
+      <rect x="10.5" y="7.7" width="4.5" height="2.6" fill="currentColor" />
+      <rect x="3" y="11.6" width="4.5" height="2.6" fill="currentColor" opacity="0.45" />
+      <rect x="7.8" y="11.6" width="3.2" height="2.6" fill="currentColor" />
+    </svg>
+  ),
+  'line-graph': (
+    <svg viewBox="0 0 18 18" className="w-4 h-4" fill="none">
+      <path d="M2.5 3V15H15.5" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+      <path d="M3.5 12L7 8.5L10.5 10.5L14.5 5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+      <circle cx="7" cy="8.5" r="1.2" fill="currentColor" />
+      <circle cx="10.5" cy="10.5" r="1.2" fill="currentColor" />
+      <circle cx="14.5" cy="5" r="1.2" fill="currentColor" />
+    </svg>
+  ),
+  'area-graph': (
+    <svg viewBox="0 0 18 18" className="w-4 h-4" fill="none">
+      <path d="M3 14.5V11L7 7.5L10.5 10L15 5V14.5Z" fill="currentColor" opacity="0.32" />
+      <path d="M3 11L7 7.5L10.5 10L15 5" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M2.5 3V15H15.5" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+    </svg>
+  ),
+  'scatter-graph': (
+    <svg viewBox="0 0 18 18" className="w-4 h-4" fill="none">
+      <path d="M2.5 3V15H15.5" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+      <circle cx="5.8" cy="11.2" r="1.4" fill="currentColor" />
+      <circle cx="8.2" cy="7.4" r="1.8" fill="currentColor" opacity="0.7" />
+      <circle cx="11.5" cy="9.6" r="1.3" fill="currentColor" />
+      <circle cx="13.5" cy="5.5" r="1.6" fill="currentColor" opacity="0.85" />
+    </svg>
+  ),
+  'pie-graph': (
+    <svg viewBox="0 0 18 18" className="w-4 h-4" fill="none">
+      <circle cx="9" cy="9" r="6" stroke="currentColor" strokeWidth="1.25" />
+      <path d="M9 3V9L14.2 12" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M9 3A6 6 0 0 1 14.2 12L9 9Z" fill="currentColor" opacity="0.38" />
+    </svg>
+  ),
+  'radar-graph': (
+    <svg viewBox="0 0 18 18" className="w-4 h-4" fill="none">
+      <polygon points="9,2.8 14.6,7 12.5,14 5.5,14 3.4,7" stroke="currentColor" strokeWidth="1.15" opacity="0.65" />
+      <polygon points="9,5 12.5,8.2 11.2,12.8 6.8,12 5.4,8" fill="currentColor" opacity="0.35" stroke="currentColor" strokeWidth="1.2" />
+      <path d="M9 2.8V9M14.6 7L9 9M12.5 14L9 9M5.5 14L9 9M3.4 7L9 9" stroke="currentColor" strokeWidth="0.8" opacity="0.45" />
+    </svg>
+  ),
+
   // Row 14: Hand | Zoom
   hand: <Hand className="w-4 h-4" />,
   zoom: <ZoomIn className="w-4 h-4" />,

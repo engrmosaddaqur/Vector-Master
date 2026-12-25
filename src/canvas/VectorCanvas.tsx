@@ -45,9 +45,13 @@ import {
 import {
   applyPathEraserToPathData,
   applySymbolismBrushToDoc,
+  arrangeObjectsAlongPath,
   createFlareObjects,
   createPolarGridObjects,
   createRectangularGridObjects,
+  FreeDistortQuad,
+  freeDistortQuadToPath,
+  isGraphTool,
   isLiquifyVariantTool,
   isSymbolismTool,
   joinTwoOpenPaths,
@@ -55,8 +59,22 @@ import {
   recognizeShaperGesture,
   reshapePathWithDrag,
   snapRotateViewAngle,
+  TOOL_ID_TO_GRAPH_TYPE,
   TOOL_ID_TO_LIQUIFY_MODE,
 } from '../engine/illustratorToolsEngine';
+import {
+  computeLiveCornerRadiusFromDrag,
+  computePolygonSidesFromDrag,
+  computeRepeatRadiusFromDrag,
+  computeStarInnerRatioFromDrag,
+  computeStarSpikesFromDrag,
+  getLiveCornerWidgetPositions,
+  getPolygonSidesWidgetPosition,
+  getRepeatRadiusWidgetPosition,
+  getStarInnerRadiusWidgetPosition,
+  getStarSpikesWidgetPosition,
+  RectCornerKey,
+} from '../engine/dynamicWidgetsEngine';
 import {
   evaluateObjectAppearanceStack,
 } from '../engine/appearanceStackEngine';
@@ -112,6 +130,7 @@ import {
   AnchorPoint,
   Artboard,
   GradientDef,
+  LiquifyMode,
   PathData,
   PatternDef,
   Point2D,
@@ -1132,7 +1151,27 @@ type DragMode =
       targetIds: string[];
       lastWorld: Point2D;
       changed: boolean;
-      mode?: 'twirl' | 'pucker' | 'bloat' | 'scallop' | 'crystallize' | 'wrinkle';
+      mode?: LiquifyMode;
+    }
+  | {
+      kind: 'free-distort';
+      corner: 'tl' | 'tr' | 'br' | 'bl';
+      origBounds: { x: number; y: number; width: number; height: number };
+      origQuad: FreeDistortQuad;
+      currQuad: FreeDistortQuad;
+      origWorldPaths: Record<string, PathData>;
+      changed: boolean;
+    }
+  | {
+      kind: 'live-widget';
+      widget: 'corner' | 'poly-sides' | 'star-inner' | 'star-spikes' | 'repeat-radius';
+      objId: string;
+      corner?: RectCornerKey;
+      startWorld: Point2D;
+      startVal: number;
+      currVal: number;
+      hudPos: Point2D;
+      changed: boolean;
     }
   | { kind: 'dimension'; startWorld: Point2D; currWorld: Point2D }
   | { kind: 'scrub-zoom'; startClientX: number; origZoom: number; hasDragged: boolean; altHeld: boolean }
@@ -1862,6 +1901,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
             isLiquifyVariantTool(activeTool) ||
             activeTool === 'reshape' ||
             activeTool === 'path-eraser' ||
+            activeTool === 'objects-on-path' ||
             activeTool === 'puppet-warp') &&
           obj.type === 'group' &&
           obj.childrenIds
@@ -2229,6 +2269,36 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       return;
     }
 
+    if (activeTool === 'objects-on-path') {
+      const targetHit = hitTestWorld(world);
+      if (!targetHit) {
+        onSetStatus('Select objects to arrange, then click a target path or shape');
+        return;
+      }
+      const otherIds = selectedIds.filter((id) => id !== targetHit.id);
+      const targetIsPath =
+        targetHit.type !== 'group' && targetHit.type !== 'text' && targetHit.type !== 'image';
+      if (targetIsPath && otherIds.length > 0) {
+        let count = 0;
+        onCommitDoc((draft) => {
+          count = arrangeObjectsAlongPath(draft, targetHit.id, otherIds, !shiftHeld);
+        }, 'Objects on Path');
+        onSetStatus(
+          count > 0
+            ? `Arranged ${count} object(s) along "${targetHit.name}"${shiftHeld ? ' (upright)' : ' (tangent aligned)'}`
+            : 'Select unlocked objects first, then click a target path'
+        );
+      } else {
+        setSelectedIds(shiftHeld ? [...selectedIds, targetHit.id] : [targetHit.id]);
+        onSetStatus(
+          otherIds.length === 0
+            ? `Selected "${targetHit.name}" — Shift+click more objects, then click a target path`
+            : 'Click a vector path or shape as the target curve'
+        );
+      }
+      return;
+    }
+
     if (activeTool === 'dimension') {
       setDrag({ kind: 'dimension', startWorld: snapped, currWorld: snapped });
       return;
@@ -2387,6 +2457,14 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       'vector-grid',
       'callout',
       'graph',
+      'stacked-column-graph',
+      'bar-graph',
+      'stacked-bar-graph',
+      'line-graph',
+      'area-graph',
+      'scatter-graph',
+      'pie-graph',
+      'radar-graph',
       'qr-code',
     ];
     if (drawTools.includes(activeTool)) {
@@ -2976,6 +3054,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       if (
         activeTool === 'select' ||
         activeTool === 'free-transform' ||
+        activeTool === 'free-distort' ||
         activeTool === 'group-select' ||
         activeTool === 'direct-select' ||
         activeTool === 'perspective-select'
@@ -3154,6 +3233,14 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
           'vector-grid',
           'qr-code',
           'graph',
+          'stacked-column-graph',
+          'bar-graph',
+          'stacked-bar-graph',
+          'line-graph',
+          'area-graph',
+          'scatter-graph',
+          'pie-graph',
+          'radar-graph',
           'paintbrush',
           'blob-brush',
           'pencil',
@@ -3195,6 +3282,8 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
           'slice-select',
           'artboard',
           'dimension',
+          'warp',
+          'free-distort',
           'liquify',
         ];
         if (hoverPrecisionTools.includes(activeTool)) {
@@ -4393,18 +4482,22 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     if (drag.kind === 'liquify') {
       if (Math.hypot(world.x - drag.lastWorld.x, world.y - drag.lastWorld.y) >= 3 / Math.max(0.1, view.zoom)) {
         const mode = drag.mode ?? toolOptions.liquifyMode;
+        const prevWorld = drag.lastWorld;
         onMutateSilent((draft) => {
           for (const tid of drag.targetIds) {
             const obj = draft.objects[tid];
             if (!obj || obj.locked) continue;
             const localCenter = worldToObjectLocal(obj, world);
+            const localPrev = worldToObjectLocal(obj, prevWorld);
+            const dragDelta = { x: localCenter.x - localPrev.x, y: localCenter.y - localPrev.y };
             const pd = obj.pathData ?? shapeToPathData(obj);
             const nextPd = applyLiquifyBrushToPath(
               pd,
               localCenter,
               toolOptions.liquifyRadius,
               mode,
-              toolOptions.liquifyStrength
+              toolOptions.liquifyStrength,
+              dragDelta
             );
             const norm = normalizePathToOrigin(nextPd);
             obj.type = 'path';
@@ -4417,6 +4510,75 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         });
         setDrag({ ...drag, lastWorld: world, changed: true });
       }
+      return;
+    }
+
+    if (drag.kind === 'free-distort') {
+      const fdPt = snapWorldPoint(world, null, shiftHeld).point;
+      const nextQuad: FreeDistortQuad = {
+        ...drag.currQuad,
+        [drag.corner]: { x: fdPt.x, y: fdPt.y },
+      };
+      onMutateSilent((draft) => {
+        for (const [tid, origWorldPd] of Object.entries(drag.origWorldPaths)) {
+          const obj = draft.objects[tid];
+          if (!obj || obj.locked) continue;
+          const warpedWorld = freeDistortQuadToPath(origWorldPd, drag.origBounds, nextQuad);
+          const norm = normalizePathToOrigin(warpedWorld);
+          obj.type = 'path';
+          obj.rotation = 0;
+          obj.skewX = 0;
+          obj.skewY = 0;
+          obj.x = norm.offsetX;
+          obj.y = norm.offsetY;
+          obj.width = Math.max(2, norm.width);
+          obj.height = Math.max(2, norm.height);
+          obj.pathData = norm.normalized;
+        }
+      });
+      setDrag({ ...drag, currQuad: nextQuad, changed: true });
+      return;
+    }
+
+    if (drag.kind === 'live-widget') {
+      const target = doc.objects[drag.objId];
+      if (!target) return;
+      let nextVal = drag.currVal;
+      if (drag.widget === 'corner' && drag.corner) {
+        nextVal = computeLiveCornerRadiusFromDrag(target, drag.corner, world);
+        onMutateSilent((draft) => {
+          const o = draft.objects[drag.objId];
+          if (o) {
+            o.rx = nextVal;
+            o.ry = nextVal;
+          }
+        });
+      } else if (drag.widget === 'poly-sides') {
+        nextVal = computePolygonSidesFromDrag(drag.startVal, world.x - drag.startWorld.x, view.zoom);
+        onMutateSilent((draft) => {
+          const o = draft.objects[drag.objId];
+          if (o) o.sides = nextVal;
+        });
+      } else if (drag.widget === 'star-inner') {
+        nextVal = computeStarInnerRatioFromDrag(target, world);
+        onMutateSilent((draft) => {
+          const o = draft.objects[drag.objId];
+          if (o) o.innerRadiusRatio = nextVal;
+        });
+      } else if (drag.widget === 'star-spikes') {
+        nextVal = computeStarSpikesFromDrag(drag.startVal, world.x - drag.startWorld.x, view.zoom);
+        onMutateSilent((draft) => {
+          const o = draft.objects[drag.objId];
+          if (o) o.spikes = nextVal;
+        });
+      } else if (drag.widget === 'repeat-radius') {
+        nextVal = computeRepeatRadiusFromDrag(target, world);
+        onMutateSilent((draft) => {
+          const o = draft.objects[drag.objId];
+          if (o) o.repeatRadius = nextVal;
+        });
+      }
+      setDrag({ ...drag, currVal: nextVal, hudPos: world, changed: nextVal !== drag.startVal || drag.changed });
       return;
     }
 
@@ -4859,6 +5021,31 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       return;
     }
 
+    if (drag.kind === 'free-distort') {
+      if (drag.changed) {
+        onPushSnapshot('Free Distort');
+        onSetStatus('Applied perspective Free Distort');
+      }
+      setDrag({ kind: 'none' });
+      return;
+    }
+
+    if (drag.kind === 'live-widget') {
+      if (drag.changed) {
+        const labels: Record<typeof drag.widget, string> = {
+          corner: `Corner Radius (${drag.currVal}px)`,
+          'poly-sides': `Polygon Sides (${drag.currVal})`,
+          'star-inner': `Star Inner Ratio (${Math.round(drag.currVal * 100)}%)`,
+          'star-spikes': `Star Points (${drag.currVal})`,
+          'repeat-radius': `Repeat Radius (${drag.currVal}px)`,
+        };
+        onPushSnapshot(labels[drag.widget]);
+        onSetStatus(`Updated ${labels[drag.widget]}`);
+      }
+      setDrag({ kind: 'none' });
+      return;
+    }
+
     if (drag.kind === 'perspective-handle') {
       onSetStatus('Updated perspective grid vanishing point');
       setDrag({ kind: 'none' });
@@ -5163,11 +5350,15 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         });
         onAddObjects(gridRes.objects, true, `Create ${gridRes.rootGroup.name}`);
         onSetStatus(`Created ${gridRes.rootGroup.name} (${gridRes.elementCount} vector elements)`);
-      } else if (drag.tool === 'graph') {
+      } else if (isGraphTool(drag.tool)) {
+        const resolvedChartType =
+          drag.tool === 'graph'
+            ? toolOptions.graphType
+            : (TOOL_ID_TO_GRAPH_TYPE[drag.tool] ?? toolOptions.graphType);
         const parsed = parseDelimitedGraphData(toolOptions.graphValues || '42, 72, 56, 94');
         const chartObjects = createRichDataGraphObjects(
           {
-            chartType: toolOptions.graphType,
+            chartType: resolvedChartType,
             labels: parsed.labels,
             values: parsed.values,
             multiSeries: parsed.multiSeries,
@@ -5177,8 +5368,8 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
           { x: Math.round(x), y: Math.round(y), width: Math.max(140, Math.round(w)), height: Math.max(110, Math.round(h)) },
           defaultOpacity
         );
-        onAddObjects(chartObjects, true, `Insert ${toolOptions.graphType.toUpperCase()} Chart`);
-        onSetStatus(`Inserted ${toolOptions.graphType} chart (${parsed.values.length} items)`);
+        onAddObjects(chartObjects, true, `Insert ${resolvedChartType.toUpperCase()} Chart`);
+        onSetStatus(`Inserted ${resolvedChartType} chart (${parsed.values.length} items)`);
       } else if (drag.tool === 'line' || drag.tool === 'callout') {
         const norm = normalizePathToOrigin({
           closed: false,
@@ -8356,6 +8547,330 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                   })}
               </g>
             )}
+
+            {/* Dynamic Live Shape Widgets (Corner Radius, Polygon Sides, Star Inner/Points, Radial Repeat Radius) */}
+            {!view.presentationMode &&
+              selectedObjects.length === 1 &&
+              !selectedObjects[0].locked &&
+              (activeTool === 'select' ||
+                activeTool === 'direct-select' ||
+                activeTool === 'rounded-rect' ||
+                activeTool === 'corner-radius' ||
+                activeTool === 'polygon' ||
+                activeTool === 'star') && (() => {
+                const obj = selectedObjects[0];
+                const dotR = (isTouchLayout ? 7.5 : 4.6) / view.zoom;
+                const dSize = (isTouchLayout ? 8.5 : 5.2) / view.zoom;
+                const renderDiamond = (
+                  key: string,
+                  pt: Point2D,
+                  color: string,
+                  title: string,
+                  onDown: (e: React.PointerEvent<SVGPolygonElement>) => void
+                ) => (
+                  <polygon
+                    key={key}
+                    points={`${pt.x},${pt.y - dSize} ${pt.x + dSize},${pt.y} ${pt.x},${pt.y + dSize} ${pt.x - dSize},${pt.y}`}
+                    fill="#FFFFFF"
+                    stroke={color}
+                    strokeWidth={1.7 / view.zoom}
+                    style={{ cursor: 'ew-resize' }}
+                    onPointerDown={onDown}
+                  >
+                    <title>{title}</title>
+                  </polygon>
+                );
+
+                return (
+                  <g>
+                    {obj.type === 'rect' &&
+                      getLiveCornerWidgetPositions(obj, view.zoom).map((cw) => (
+                        <circle
+                          key={`lc_${cw.key}`}
+                          cx={cw.pos.x}
+                          cy={cw.pos.y}
+                          r={dotR}
+                          fill="#FFFFFF"
+                          stroke="#0EA5E9"
+                          strokeWidth={1.7 / view.zoom}
+                          style={{ cursor: 'nwse-resize' }}
+                          onPointerDown={(e) => {
+                            if (e.pointerType === 'mouse' && e.button !== 0) return;
+                            e.stopPropagation();
+                            const w = clientToWorld(e.clientX, e.clientY);
+                            const curr = Math.round(Math.max(obj.rx || 0, obj.ry || 0));
+                            setDrag({
+                              kind: 'live-widget',
+                              widget: 'corner',
+                              objId: obj.id,
+                              corner: cw.key,
+                              startWorld: w,
+                              startVal: curr,
+                              currVal: curr,
+                              hudPos: cw.pos,
+                              changed: false,
+                            });
+                          }}
+                        >
+                          <title>Drag inward/outward to live-round corners</title>
+                        </circle>
+                      ))}
+
+                    {obj.type === 'polygon' && (() => {
+                      const pt = getPolygonSidesWidgetPosition(obj, view.zoom);
+                      const startVal = Math.max(3, obj.sides ?? 6);
+                      return renderDiamond(
+                        'poly_sides_w',
+                        pt,
+                        '#10B981',
+                        `Drag left/right to adjust polygon sides (${startVal})`,
+                        (e) => {
+                          if (e.pointerType === 'mouse' && e.button !== 0) return;
+                          e.stopPropagation();
+                          const w = clientToWorld(e.clientX, e.clientY);
+                          setDrag({
+                            kind: 'live-widget',
+                            widget: 'poly-sides',
+                            objId: obj.id,
+                            startWorld: w,
+                            startVal,
+                            currVal: startVal,
+                            hudPos: pt,
+                            changed: false,
+                          });
+                        }
+                      );
+                    })()}
+
+                    {obj.type === 'star' && (() => {
+                      const innerPt = getStarInnerRadiusWidgetPosition(obj);
+                      const spikesPt = getStarSpikesWidgetPosition(obj, view.zoom);
+                      const startInner = obj.innerRadiusRatio ?? 0.45;
+                      const startSpikes = Math.max(3, obj.spikes ?? 5);
+                      return (
+                        <>
+                          {renderDiamond(
+                            'star_inner_w',
+                            innerPt,
+                            '#F59E0B',
+                            `Drag radially to adjust star inner radius (${Math.round(startInner * 100)}%)`,
+                            (e) => {
+                              if (e.pointerType === 'mouse' && e.button !== 0) return;
+                              e.stopPropagation();
+                              const w = clientToWorld(e.clientX, e.clientY);
+                              setDrag({
+                                kind: 'live-widget',
+                                widget: 'star-inner',
+                                objId: obj.id,
+                                startWorld: w,
+                                startVal: startInner,
+                                currVal: startInner,
+                                hudPos: innerPt,
+                                changed: false,
+                              });
+                            }
+                          )}
+                          {renderDiamond(
+                            'star_spikes_w',
+                            spikesPt,
+                            '#10B981',
+                            `Drag left/right to adjust star points (${startSpikes})`,
+                            (e) => {
+                              if (e.pointerType === 'mouse' && e.button !== 0) return;
+                              e.stopPropagation();
+                              const w = clientToWorld(e.clientX, e.clientY);
+                              setDrag({
+                                kind: 'live-widget',
+                                widget: 'star-spikes',
+                                objId: obj.id,
+                                startWorld: w,
+                                startVal: startSpikes,
+                                currVal: startSpikes,
+                                hudPos: spikesPt,
+                                changed: false,
+                              });
+                            }
+                          )}
+                        </>
+                      );
+                    })()}
+
+                    {obj.type === 'group' && obj.repeatMode === 'radial' && (() => {
+                      const rPt = getRepeatRadiusWidgetPosition(obj);
+                      const startR = Math.round(obj.repeatRadius ?? Math.max(obj.width, obj.height) * 0.6);
+                      return renderDiamond(
+                        'repeat_radius_w',
+                        rPt,
+                        '#A855F7',
+                        `Drag radially to resize live repeat radius (${startR}px)`,
+                        (e) => {
+                          if (e.pointerType === 'mouse' && e.button !== 0) return;
+                          e.stopPropagation();
+                          const w = clientToWorld(e.clientX, e.clientY);
+                          setDrag({
+                            kind: 'live-widget',
+                            widget: 'repeat-radius',
+                            objId: obj.id,
+                            startWorld: w,
+                            startVal: startR,
+                            currVal: startR,
+                            hudPos: rPt,
+                            changed: false,
+                          });
+                        }
+                      );
+                    })()}
+
+                    {drag.kind === 'live-widget' && (() => {
+                      const text =
+                        drag.widget === 'corner'
+                          ? `R: ${drag.currVal}px`
+                          : drag.widget === 'poly-sides'
+                            ? `Sides: ${drag.currVal}`
+                            : drag.widget === 'star-inner'
+                              ? `Inner: ${Math.round(drag.currVal * 100)}%`
+                              : drag.widget === 'star-spikes'
+                                ? `Points: ${drag.currVal}`
+                                : `Radius: ${drag.currVal}px`;
+                      const bx = drag.hudPos.x + 12 / view.zoom;
+                      const by = drag.hudPos.y - 24 / view.zoom;
+                      const bw = (text.length * 6.4 + 14) / view.zoom;
+                      const bh = 18 / view.zoom;
+                      return (
+                        <g pointerEvents="none">
+                          <rect
+                            x={bx}
+                            y={by}
+                            width={bw}
+                            height={bh}
+                            rx={4 / view.zoom}
+                            fill="#0F172A"
+                            fillOpacity={0.92}
+                            stroke="#38BDF8"
+                            strokeWidth={1 / view.zoom}
+                          />
+                          <text
+                            x={bx + 7 / view.zoom}
+                            y={by + 12.5 / view.zoom}
+                            fill="#F8FAFC"
+                            fontSize={10 / view.zoom}
+                            fontFamily="JetBrains Mono, monospace"
+                            fontWeight={600}
+                          >
+                            {text}
+                          </text>
+                        </g>
+                      );
+                    })()}
+                  </g>
+                );
+              })()}
+
+            {/* Free Distort 4-Corner Perspective Quad Overlay */}
+            {activeTool === 'free-distort' && selectionBounds && !view.presentationMode && (() => {
+              const quad: FreeDistortQuad =
+                drag.kind === 'free-distort'
+                  ? drag.currQuad
+                  : {
+                      tl: { x: selectionBounds.x, y: selectionBounds.y },
+                      tr: { x: selectionBounds.x + selectionBounds.width, y: selectionBounds.y },
+                      br: { x: selectionBounds.x + selectionBounds.width, y: selectionBounds.y + selectionBounds.height },
+                      bl: { x: selectionBounds.x, y: selectionBounds.y + selectionBounds.height },
+                    };
+              const hs = (isTouchLayout ? 10 : 6.5) / view.zoom;
+              const startCornerDrag = (corner: 'tl' | 'tr' | 'br' | 'bl', e: React.PointerEvent<SVGRectElement>) => {
+                if (e.pointerType === 'mouse' && e.button !== 0) return;
+                e.stopPropagation();
+                const origWorldPaths: Record<string, PathData> = {};
+                const addObjPath = (o: VectorObject) => {
+                  if (o.locked || o.type === 'group' || o.type === 'image' || o.type === 'text') return;
+                  const pd = o.pathData ?? shapeToPathData(o);
+                  const rad = ((o.rotation || 0) * Math.PI) / 180;
+                  const cos = Math.cos(rad);
+                  const sin = Math.sin(rad);
+                  const cx = o.x + o.width / 2;
+                  const cy = o.y + o.height / 2;
+                  const toW = (lx: number, ly: number) => {
+                    const rx = o.x + lx - cx;
+                    const ry = o.y + ly - cy;
+                    return { x: cx + rx * cos - ry * sin, y: cy + rx * sin + ry * cos };
+                  };
+                  origWorldPaths[o.id] = {
+                    closed: pd.closed,
+                    points: pd.points.map((p) => {
+                      const wp = toW(p.x, p.y);
+                      const inW = p.inHandle ? toW(p.x + p.inHandle.dx, p.y + p.inHandle.dy) : null;
+                      const outW = p.outHandle ? toW(p.x + p.outHandle.dx, p.y + p.outHandle.dy) : null;
+                      return {
+                        ...p,
+                        x: wp.x,
+                        y: wp.y,
+                        inHandle: inW ? { dx: inW.x - wp.x, dy: inW.y - wp.y } : undefined,
+                        outHandle: outW ? { dx: outW.x - wp.x, dy: outW.y - wp.y } : undefined,
+                      };
+                    }),
+                  };
+                };
+                selectedObjects.forEach((o) => {
+                  if (o.type === 'group' && o.childrenIds) {
+                    o.childrenIds.forEach((cid) => {
+                      const c = doc.objects[cid];
+                      if (c) addObjPath(c);
+                    });
+                  } else {
+                    addObjPath(o);
+                  }
+                });
+                if (Object.keys(origWorldPaths).length === 0) {
+                  onSetStatus('Select a vector path or shape to apply Free Distort');
+                  return;
+                }
+                setDrag({
+                  kind: 'free-distort',
+                  corner,
+                  origBounds: { ...selectionBounds },
+                  origQuad: { ...quad },
+                  currQuad: { ...quad },
+                  origWorldPaths,
+                  changed: false,
+                });
+              };
+              const corners: Array<{ key: 'tl' | 'tr' | 'br' | 'bl'; pt: Point2D }> = [
+                { key: 'tl', pt: quad.tl },
+                { key: 'tr', pt: quad.tr },
+                { key: 'br', pt: quad.br },
+                { key: 'bl', pt: quad.bl },
+              ];
+              return (
+                <g>
+                  <polygon
+                    points={`${quad.tl.x},${quad.tl.y} ${quad.tr.x},${quad.tr.y} ${quad.br.x},${quad.br.y} ${quad.bl.x},${quad.bl.y}`}
+                    fill="rgba(14, 165, 233, 0.05)"
+                    stroke="#0EA5E9"
+                    strokeWidth={1.5 / view.zoom}
+                    strokeDasharray={`${5 / view.zoom} ${3 / view.zoom}`}
+                    pointerEvents="none"
+                  />
+                  {corners.map(({ key, pt }) => (
+                    <rect
+                      key={`fd_${key}`}
+                      x={pt.x - hs}
+                      y={pt.y - hs}
+                      width={hs * 2}
+                      height={hs * 2}
+                      rx={1.5 / view.zoom}
+                      fill="#FFFFFF"
+                      stroke="#0EA5E9"
+                      strokeWidth={1.6 / view.zoom}
+                      style={{ cursor: 'crosshair' }}
+                      onPointerDown={(e) => startCornerDrag(key, e)}
+                    >
+                      <title>Drag corner independently to Free Distort perspective</title>
+                    </rect>
+                  ))}
+                </g>
+              );
+            })()}
 
             {/* Direct Selection, Corner Radius Widgets & Interactive Anchor Smooth Handles */}
             {(activeTool === 'direct-select' ||

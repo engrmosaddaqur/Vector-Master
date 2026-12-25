@@ -2,6 +2,7 @@ import { createDefaultFill, createDefaultStroke, createVectorObject } from './do
 import {
   AnchorPoint,
   ExportSlice,
+  GraphChartType,
   LiquifyMode,
   PathData,
   Point2D,
@@ -9,15 +10,28 @@ import {
   VectorDocument,
   VectorObject,
 } from './types';
-import { shapeToPathData } from './pathEngine';
+import { samplePathToPolyline, shapeToPathData } from './pathEngine';
 
 export const TOOL_ID_TO_LIQUIFY_MODE: Partial<Record<ToolId, LiquifyMode>> = {
+  warp: 'warp',
   twirl: 'twirl',
   pucker: 'pucker',
   bloat: 'bloat',
   scallop: 'scallop',
   crystallize: 'crystallize',
   wrinkle: 'wrinkle',
+};
+
+export const TOOL_ID_TO_GRAPH_TYPE: Partial<Record<ToolId, GraphChartType>> = {
+  graph: 'column',
+  'stacked-column-graph': 'stacked-column',
+  'bar-graph': 'h-bar',
+  'stacked-bar-graph': 'h-stacked-bar',
+  'line-graph': 'line',
+  'area-graph': 'area',
+  'scatter-graph': 'scatter',
+  'pie-graph': 'pie',
+  'radar-graph': 'radar',
 };
 
 export const SYMBOLISM_TOOL_IDS: ReadonlySet<ToolId> = new Set<ToolId>([
@@ -30,8 +44,14 @@ export const SYMBOLISM_TOOL_IDS: ReadonlySet<ToolId> = new Set<ToolId>([
   'symbol-styler',
 ]);
 
-export function isLiquifyVariantTool(tool: ToolId): tool is 'twirl' | 'pucker' | 'bloat' | 'scallop' | 'crystallize' | 'wrinkle' {
+export function isLiquifyVariantTool(
+  tool: ToolId
+): tool is 'warp' | 'twirl' | 'pucker' | 'bloat' | 'scallop' | 'crystallize' | 'wrinkle' {
   return tool in TOOL_ID_TO_LIQUIFY_MODE;
+}
+
+export function isGraphTool(tool: ToolId): boolean {
+  return tool in TOOL_ID_TO_GRAPH_TYPE;
 }
 
 export function isSymbolismTool(tool: ToolId): boolean {
@@ -682,3 +702,142 @@ export function applySymbolismBrushToDoc(
 
   return affected;
 }
+
+export interface FreeDistortQuad {
+  tl: Point2D;
+  tr: Point2D;
+  br: Point2D;
+  bl: Point2D;
+}
+
+/**
+ * Maps normalized coordinates (u, v) in [0..1] onto a 4-corner quad [tl, tr, br, bl].
+ */
+export function bilinearMapPoint(u: number, v: number, quad: FreeDistortQuad): Point2D {
+  const topX = quad.tl.x + (quad.tr.x - quad.tl.x) * u;
+  const topY = quad.tl.y + (quad.tr.y - quad.tl.y) * u;
+  const botX = quad.bl.x + (quad.br.x - quad.bl.x) * u;
+  const botY = quad.bl.y + (quad.br.y - quad.bl.y) * u;
+  return {
+    x: topX + (botX - topX) * v,
+    y: topY + (botY - topY) * v,
+  };
+}
+
+/**
+ * Warps a path's anchors and Bezier control handles from an original world bounding box
+ * onto a free-distort 4-corner quad (returns world-space PathData points).
+ */
+export function freeDistortQuadToPath(
+  origWorldPath: PathData,
+  origBounds: { x: number; y: number; width: number; height: number },
+  quad: FreeDistortQuad
+): PathData {
+  const w = Math.max(1, origBounds.width);
+  const h = Math.max(1, origBounds.height);
+  const mapWorld = (wx: number, wy: number): Point2D => {
+    const u = (wx - origBounds.x) / w;
+    const v = (wy - origBounds.y) / h;
+    return bilinearMapPoint(u, v, quad);
+  };
+  return {
+    closed: origWorldPath.closed,
+    points: origWorldPath.points.map((p) => {
+      const np = mapWorld(p.x, p.y);
+      const inAbs = p.inHandle ? mapWorld(p.x + p.inHandle.dx, p.y + p.inHandle.dy) : null;
+      const outAbs = p.outHandle ? mapWorld(p.x + p.outHandle.dx, p.y + p.outHandle.dy) : null;
+      return {
+        ...p,
+        x: Number(np.x.toFixed(2)),
+        y: Number(np.y.toFixed(2)),
+        inHandle: inAbs
+          ? { dx: Number((inAbs.x - np.x).toFixed(2)), dy: Number((inAbs.y - np.y).toFixed(2)) }
+          : undefined,
+        outHandle: outAbs
+          ? { dx: Number((outAbs.x - np.x).toFixed(2)), dy: Number((outAbs.y - np.y).toFixed(2)) }
+          : undefined,
+      };
+    }),
+  };
+}
+
+/**
+ * Objects on Path (Adobe Illustrator CC universal tool):
+ * Arranges and optionally rotates `sourceIds` evenly along `targetPathId`'s world polyline.
+ */
+export function arrangeObjectsAlongPath(
+  draft: VectorDocument,
+  targetPathId: string,
+  sourceIds: string[],
+  alignToTangent = true
+): number {
+  const target = draft.objects[targetPathId];
+  if (!target || target.type === 'group' || target.type === 'text' || target.type === 'image') return 0;
+  const candidates = sourceIds
+    .filter((id) => id !== targetPathId)
+    .map((id) => draft.objects[id])
+    .filter((o): o is VectorObject => Boolean(o && !o.locked));
+  if (candidates.length === 0) return 0;
+
+  const pd = target.pathData ?? shapeToPathData(target);
+  const localPoly = samplePathToPolyline(pd, 10);
+  if (localPoly.length < 2) return 0;
+
+  const rad = ((target.rotation || 0) * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const tcx = target.x + target.width / 2;
+  const tcy = target.y + target.height / 2;
+  const worldPoly: Point2D[] = localPoly.map((p) => {
+    const rx = target.x + p.x - tcx;
+    const ry = target.y + p.y - tcy;
+    return {
+      x: tcx + rx * cos - ry * sin,
+      y: tcy + rx * sin + ry * cos,
+    };
+  });
+  if (pd.closed && worldPoly.length >= 2) {
+    worldPoly.push({ ...worldPoly[0] });
+  }
+
+  const cumLens: number[] = [0];
+  let totalLen = 0;
+  for (let i = 1; i < worldPoly.length; i++) {
+    totalLen += Math.hypot(worldPoly[i].x - worldPoly[i - 1].x, worldPoly[i].y - worldPoly[i - 1].y);
+    cumLens.push(totalLen);
+  }
+  if (totalLen < 1e-3) return 0;
+
+  const sampleAt = (dist: number): { pt: Point2D; angleDeg: number } => {
+    const clamped = Math.max(0, Math.min(totalLen, dist));
+    let seg = 1;
+    while (seg < cumLens.length - 1 && cumLens[seg] < clamped) seg++;
+    const p0 = worldPoly[seg - 1];
+    const p1 = worldPoly[seg];
+    const segLen = Math.max(1e-4, cumLens[seg] - cumLens[seg - 1]);
+    const t = (clamped - cumLens[seg - 1]) / segLen;
+    return {
+      pt: { x: p0.x + (p1.x - p0.x) * t, y: p0.y + (p1.y - p0.y) * t },
+      angleDeg: (Math.atan2(p1.y - p0.y, p1.x - p0.x) * 180) / Math.PI,
+    };
+  };
+
+  const count = candidates.length;
+  candidates.forEach((obj, idx) => {
+    const frac =
+      count === 1
+        ? 0.5
+        : pd.closed
+          ? idx / count
+          : idx / (count - 1);
+    const { pt, angleDeg } = sampleAt(frac * totalLen);
+    obj.x = Math.round(pt.x - obj.width / 2);
+    obj.y = Math.round(pt.y - obj.height / 2);
+    if (alignToTangent) {
+      obj.rotation = Number((((angleDeg % 360) + 360) % 360).toFixed(1));
+    }
+  });
+
+  return candidates.length;
+}
+

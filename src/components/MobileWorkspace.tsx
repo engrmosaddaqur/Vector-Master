@@ -45,6 +45,13 @@ import { ALL_TOOLS, TOOL_GROUPS, ToolDef } from '../tools/toolDefinitions';
 import { TouchStylusGestureEngine } from '../engine/gestureEngine';
 import { MobileModifierHud } from './MobileModifierHud';
 import { DrawModeIcon, TOOL_ICONS } from './toolIcons';
+import {
+  TOOL_ID_TO_GRAPH_TYPE,
+  TOOL_ID_TO_LIQUIFY_MODE,
+  isGraphTool,
+  isLiquifyVariantTool,
+  isSymbolismTool,
+} from '../engine/illustratorToolsEngine';
 
 interface MobileWorkspaceProps {
   doc: VectorDocument;
@@ -287,8 +294,12 @@ export const MobileWorkspace: React.FC<MobileWorkspaceProps> = ({
       activeTool === 'qr-code' ||
       activeTool === 'magic-wand' ||
       activeTool === 'symbol' ||
-      activeTool === 'graph' ||
+      isSymbolismTool(activeTool) ||
+      isGraphTool(activeTool) ||
       activeTool === 'liquify' ||
+      isLiquifyVariantTool(activeTool) ||
+      activeTool === 'objects-on-path' ||
+      activeTool === 'free-distort' ||
       activeTool === 'blend' ||
       activeTool === 'mesh');
 
@@ -668,7 +679,7 @@ export const MobileWorkspace: React.FC<MobileWorkspaceProps> = ({
             </>
           )}
 
-          {activeTool === 'symbol' && (
+          {(activeTool === 'symbol' || isSymbolismTool(activeTool)) && (
             <>
               <select
                 value={toolOptions.symbolPreset}
@@ -693,71 +704,116 @@ export const MobileWorkspace: React.FC<MobileWorkspaceProps> = ({
                 }
                 className="w-12 px-1 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] font-mono-tabular text-center"
               />
+              {isSymbolismTool(activeTool) && (
+                <>
+                  <span>R</span>
+                  <input
+                    type="number"
+                    min={16}
+                    max={180}
+                    value={toolOptions.liquifyRadius}
+                    onChange={(e) =>
+                      setToolOptions((p) => ({ ...p, liquifyRadius: Math.max(16, Math.min(180, Number(e.target.value) || 64)) }))
+                    }
+                    className="w-11 px-1 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] font-mono-tabular text-center"
+                  />
+                </>
+              )}
             </>
           )}
 
-          {activeTool === 'graph' && (
-            <>
-              <select
-                value={toolOptions.graphType}
-                onChange={(e) => setToolOptions((p) => ({ ...p, graphType: e.target.value as GraphChartType }))}
-                className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)]"
-              >
-                <option value="bar">Bar</option>
-                <option value="stacked-bar">Stacked</option>
-                <option value="line">Line</option>
-                <option value="area">Area</option>
-                <option value="donut">Donut</option>
-                <option value="pie">Pie</option>
-                <option value="scatter">Scatter</option>
-              </select>
-              <input
-                type="text"
-                value={toolOptions.graphValues}
-                onChange={(e) => setToolOptions((p) => ({ ...p, graphValues: e.target.value }))}
-                className="w-32 px-1.5 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] font-mono-tabular"
-              />
-            </>
+          {isGraphTool(activeTool) && (() => {
+            const activeChartType =
+              activeTool === 'graph'
+                ? toolOptions.graphType
+                : (TOOL_ID_TO_GRAPH_TYPE[activeTool] ?? toolOptions.graphType);
+            return (
+              <>
+                <select
+                  value={activeChartType}
+                  onChange={(e) => {
+                    setToolOptions((p) => ({ ...p, graphType: e.target.value as GraphChartType }));
+                    if (activeTool !== 'graph') setActiveTool('graph');
+                  }}
+                  className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)]"
+                >
+                  <option value="column">Column</option>
+                  <option value="stacked-column">Stacked Col</option>
+                  <option value="h-bar">H-Bar</option>
+                  <option value="h-stacked-bar">H-Stacked</option>
+                  <option value="bar">Bar</option>
+                  <option value="stacked-bar">Stacked</option>
+                  <option value="line">Line</option>
+                  <option value="area">Area</option>
+                  <option value="donut">Donut</option>
+                  <option value="pie">Pie</option>
+                  <option value="scatter">Scatter</option>
+                  <option value="radar">Radar</option>
+                </select>
+                <input
+                  type="text"
+                  value={toolOptions.graphValues}
+                  onChange={(e) => setToolOptions((p) => ({ ...p, graphValues: e.target.value }))}
+                  className="w-32 px-1.5 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] font-mono-tabular"
+                />
+              </>
+            );
+          })()}
+
+          {(activeTool === 'liquify' || isLiquifyVariantTool(activeTool)) && (() => {
+            const resolvedMode = TOOL_ID_TO_LIQUIFY_MODE[activeTool] ?? toolOptions.liquifyMode;
+            return (
+              <>
+                {activeTool === 'liquify' ? (
+                  <select
+                    value={toolOptions.liquifyMode}
+                    onChange={(e) => setToolOptions((p) => ({ ...p, liquifyMode: e.target.value as LiquifyMode }))}
+                    className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)]"
+                  >
+                    <option value="warp">Warp</option>
+                    <option value="twirl">Twirl</option>
+                    <option value="pucker">Pucker</option>
+                    <option value="bloat">Bloat</option>
+                    <option value="scallop">Scallop</option>
+                    <option value="crystallize">Crystallize</option>
+                    <option value="wrinkle">Wrinkle</option>
+                  </select>
+                ) : (
+                  <span className="text-sky-300 capitalize whitespace-nowrap">{resolvedMode}</span>
+                )}
+                <span>R</span>
+                <input
+                  type="number"
+                  min={16}
+                  max={180}
+                  value={toolOptions.liquifyRadius}
+                  onChange={(e) =>
+                    setToolOptions((p) => ({ ...p, liquifyRadius: Math.max(16, Math.min(180, Number(e.target.value) || 64)) }))
+                  }
+                  className="w-11 px-1 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] font-mono-tabular text-center"
+                />
+                <span>Str</span>
+                <input
+                  type="number"
+                  min={0.1}
+                  max={1}
+                  step={0.1}
+                  value={toolOptions.liquifyStrength}
+                  onChange={(e) =>
+                    setToolOptions((p) => ({ ...p, liquifyStrength: Math.max(0.1, Math.min(1, Number(e.target.value) || 0.45)) }))
+                  }
+                  className="w-11 px-1 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] font-mono-tabular text-center"
+                />
+              </>
+            );
+          })()}
+
+          {activeTool === 'objects-on-path' && (
+            <span className="text-sky-300 whitespace-nowrap">Select objects, tap target path</span>
           )}
 
-          {activeTool === 'liquify' && (
-            <>
-              <select
-                value={toolOptions.liquifyMode}
-                onChange={(e) => setToolOptions((p) => ({ ...p, liquifyMode: e.target.value as LiquifyMode }))}
-                className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)]"
-              >
-                <option value="twirl">Twirl</option>
-                <option value="pucker">Pucker</option>
-                <option value="bloat">Bloat</option>
-                <option value="scallop">Scallop</option>
-                <option value="crystallize">Crystallize</option>
-                <option value="wrinkle">Wrinkle</option>
-              </select>
-              <span>R</span>
-              <input
-                type="number"
-                min={16}
-                max={180}
-                value={toolOptions.liquifyRadius}
-                onChange={(e) =>
-                  setToolOptions((p) => ({ ...p, liquifyRadius: Math.max(16, Math.min(180, Number(e.target.value) || 64)) }))
-                }
-                className="w-11 px-1 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] font-mono-tabular text-center"
-              />
-              <span>Str</span>
-              <input
-                type="number"
-                min={0.1}
-                max={1}
-                step={0.1}
-                value={toolOptions.liquifyStrength}
-                onChange={(e) =>
-                  setToolOptions((p) => ({ ...p, liquifyStrength: Math.max(0.1, Math.min(1, Number(e.target.value) || 0.45)) }))
-                }
-                className="w-11 px-1 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] font-mono-tabular text-center"
-              />
-            </>
+          {activeTool === 'free-distort' && (
+            <span className="text-fuchsia-300 whitespace-nowrap">Drag corner handles to distort</span>
           )}
 
           {activeTool === 'blend' && (

@@ -418,7 +418,7 @@ export function createRichDataGraphObjects(
   const palette = ['#38BDF8', '#2563EB', '#4F46E5', '#EC4899', '#10B981', '#F59E0B', '#94A3B8'];
   const children: VectorObject[] = [];
 
-  if (chartType === 'bar') {
+  if (chartType === 'bar' || chartType === 'column') {
     const maxVal = Math.max(...safeVals);
     safeVals.forEach((v, idx) => {
       const ratio = v / maxVal;
@@ -439,7 +439,28 @@ export function createRichDataGraphObjects(
         })
       );
     });
-  } else if (chartType === 'stacked-bar') {
+  } else if (chartType === 'h-bar') {
+    const maxVal = Math.max(...safeVals);
+    const slotH = gh / safeVals.length;
+    safeVals.forEach((v, idx) => {
+      const ratio = v / maxVal;
+      children.push(
+        createVectorObject('rect', layerId, {
+          name: `${labels[idx]} (${v})`,
+          parentId: grpId,
+          x: 0,
+          y: Math.round(idx * slotH + slotH * 0.14),
+          width: Math.max(8, Math.round(gw * ratio)),
+          height: Math.max(8, Math.round(slotH * 0.72)),
+          rx: 4,
+          ry: 4,
+          opacity,
+          fill: createDefaultFill({ color: palette[idx % palette.length] }),
+          stroke: createDefaultStroke({ type: 'none', width: 0 }),
+        })
+      );
+    });
+  } else if (chartType === 'stacked-bar' || chartType === 'stacked-column') {
     const catCount = safeVals.length;
     const totals = Array.from({ length: catCount }, (_, idx) =>
       Math.max(1, series.reduce((sum, s) => sum + Math.max(0, s[idx] ?? 0), 0))
@@ -467,6 +488,154 @@ export function createRichDataGraphObjects(
         );
       }
     }
+  } else if (chartType === 'h-stacked-bar') {
+    const catCount = safeVals.length;
+    const totals = Array.from({ length: catCount }, (_, idx) =>
+      Math.max(1, series.reduce((sum, s) => sum + Math.max(0, s[idx] ?? 0), 0))
+    );
+    const maxTotal = Math.max(...totals);
+    const slotH = gh / catCount;
+    for (let idx = 0; idx < catCount; idx++) {
+      let currentX = 0;
+      for (let sIdx = 0; sIdx < series.length; sIdx++) {
+        const val = Math.max(0, series[sIdx][idx] ?? 0);
+        const w = Math.max(4, Math.round((val / maxTotal) * gw));
+        children.push(
+          createVectorObject('rect', layerId, {
+            name: `${labels[idx]} · S${sIdx + 1} (${val})`,
+            parentId: grpId,
+            x: currentX,
+            y: Math.round(idx * slotH + slotH * 0.16),
+            width: Math.min(w, Math.max(4, gw - currentX)),
+            height: Math.max(8, Math.round(slotH * 0.68)),
+            opacity,
+            fill: createDefaultFill({ color: palette[sIdx % palette.length] }),
+            stroke: createDefaultStroke({ color: '#0F172A', width: 1 }),
+          })
+        );
+        currentX += w;
+      }
+    }
+  } else if (chartType === 'radar') {
+    const count = Math.max(3, safeVals.length);
+    const maxVal = Math.max(...safeVals);
+    const cx = gw / 2;
+    const cy = gh / 2;
+    const radius = Math.min(gw, gh) * 0.44;
+    // Concentric web rings
+    for (let ring = 1; ring <= 3; ring++) {
+      const rr = (radius * ring) / 3;
+      const ringPts: AnchorPoint[] = Array.from({ length: count }, (_, i) => {
+        const a = -Math.PI / 2 + (i * Math.PI * 2) / count;
+        return {
+          id: nextId(),
+          x: Number((cx + Math.cos(a) * rr).toFixed(1)),
+          y: Number((cy + Math.sin(a) * rr).toFixed(1)),
+          pointType: 'corner',
+        };
+      });
+      children.push(
+        createVectorObject('path', layerId, {
+          name: `Radar Ring ${ring}`,
+          parentId: grpId,
+          x: 0,
+          y: 0,
+          width: gw,
+          height: gh,
+          pathData: { closed: true, points: ringPts },
+          opacity: opacity * 0.4,
+          fill: createDefaultFill({ type: 'none' }),
+          stroke: createDefaultStroke({ color: '#94A3B8', width: 1 }),
+        })
+      );
+    }
+    // Radial spokes
+    for (let i = 0; i < count; i++) {
+      const a = -Math.PI / 2 + (i * Math.PI * 2) / count;
+      children.push(
+        createVectorObject('path', layerId, {
+          name: `Axis ${labels[i] ?? i + 1}`,
+          parentId: grpId,
+          x: 0,
+          y: 0,
+          width: gw,
+          height: gh,
+          pathData: {
+            closed: false,
+            points: [
+              { id: nextId(), x: Number(cx.toFixed(1)), y: Number(cy.toFixed(1)), pointType: 'corner' },
+              {
+                id: nextId(),
+                x: Number((cx + Math.cos(a) * radius).toFixed(1)),
+                y: Number((cy + Math.sin(a) * radius).toFixed(1)),
+                pointType: 'corner',
+              },
+            ],
+          },
+          opacity: opacity * 0.45,
+          fill: createDefaultFill({ type: 'none' }),
+          stroke: createDefaultStroke({ color: '#94A3B8', width: 1 }),
+        })
+      );
+    }
+    // Multi-series radar polygons
+    series.forEach((sVals, sIdx) => {
+      const seriesColor = palette[sIdx % palette.length];
+      const polyPts: AnchorPoint[] = Array.from({ length: count }, (_, i) => {
+        const a = -Math.PI / 2 + (i * Math.PI * 2) / count;
+        const val = Math.max(0.5, Number(sVals[i % sVals.length]) || 0.5);
+        const rr = (val / maxVal) * radius;
+        return {
+          id: nextId(),
+          x: Number((cx + Math.cos(a) * rr).toFixed(1)),
+          y: Number((cy + Math.sin(a) * rr).toFixed(1)),
+          pointType: 'corner',
+        };
+      });
+      children.push(
+        createVectorObject('path', layerId, {
+          name: `${data.seriesNames?.[sIdx] ?? `Series ${sIdx + 1}`} Fill`,
+          parentId: grpId,
+          x: 0,
+          y: 0,
+          width: gw,
+          height: gh,
+          pathData: { closed: true, points: polyPts.map((p) => ({ ...p, id: nextId() })) },
+          opacity: opacity * 0.25,
+          fill: createDefaultFill({ color: seriesColor }),
+          stroke: createDefaultStroke({ type: 'none', width: 0 }),
+        })
+      );
+      children.push(
+        createVectorObject('path', layerId, {
+          name: `${data.seriesNames?.[sIdx] ?? `Series ${sIdx + 1}`}`,
+          parentId: grpId,
+          x: 0,
+          y: 0,
+          width: gw,
+          height: gh,
+          pathData: { closed: true, points: polyPts },
+          opacity: opacity * 0.9,
+          fill: createDefaultFill({ type: 'none' }),
+          stroke: createDefaultStroke({ color: seriesColor, width: 2.2, lineJoin: 'round' }),
+        })
+      );
+      polyPts.forEach((pt, idx) => {
+        children.push(
+          createVectorObject('ellipse', layerId, {
+            name: `${labels[idx] ?? idx + 1} (${sVals[idx % sVals.length] ?? 0})`,
+            parentId: grpId,
+            x: Math.round(pt.x - 4),
+            y: Math.round(pt.y - 4),
+            width: 8,
+            height: 8,
+            opacity,
+            fill: createDefaultFill({ color: '#FFFFFF' }),
+            stroke: createDefaultStroke({ color: seriesColor, width: 2 }),
+          })
+        );
+      });
+    });
   } else if (chartType === 'line' || chartType === 'area') {
     const maxVal = Math.max(...safeVals);
     const pts: AnchorPoint[] = safeVals.map((v, idx) => ({
@@ -630,7 +799,8 @@ export function applyLiquifyBrushToPath(
   localCenter: Point2D,
   radius: number,
   mode: LiquifyMode,
-  strength = 0.38
+  strength = 0.38,
+  dragDelta?: Point2D
 ): PathData {
   const safeR = Math.max(12, radius);
   // Subdivide dense edges slightly inside radius if path has too few points
@@ -651,9 +821,20 @@ export function applyLiquifyBrushToPath(
     const dx = px - localCenter.x;
     const dy = py - localCenter.y;
     const dist = Math.hypot(dx, dy);
-    if (dist >= safeR || dist < 1e-4) return { x: px, y: py };
+    if (dist >= safeR) return { x: px, y: py };
 
     const falloff = Math.pow(1 - dist / safeR, 1.5);
+    if (mode === 'warp') {
+      const mx = dragDelta?.x ?? 0;
+      const my = dragDelta?.y ?? 0;
+      const gain = Math.min(1.8, Math.max(0.2, strength * 2.2));
+      return {
+        x: px + mx * falloff * gain,
+        y: py + my * falloff * gain,
+      };
+    }
+
+    if (dist < 1e-4) return { x: px, y: py };
     const dirX = dx / dist;
     const dirY = dy / dist;
 
