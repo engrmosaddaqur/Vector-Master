@@ -25,6 +25,7 @@ import {
   FlipVertical2,
   Group,
   HelpCircle,
+  History,
   Home,
   Italic,
   LayoutTemplate,
@@ -52,6 +53,7 @@ import {
   Ungroup,
   Unlink,
   Unlock,
+  Users,
   Wand2,
   X,
 } from 'lucide-react';
@@ -171,6 +173,11 @@ interface TitleMenuBarProps {
     label?: string
   ) => void;
   onApplyFreeDistortPreset?: (preset: FreeDistortPresetId) => void;
+  onResetFreeDistort?: () => void;
+  onUpdateGraphData?: (groupId: string, chartType: GraphChartType, valuesCsv: string) => void;
+  onOpenVersionHistory?: () => void;
+  onOpenLiveRoom?: () => void;
+  collabPeerCount?: number;
 }
 
 export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
@@ -231,6 +238,11 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
   onClearNotifications,
   onUpdateSelectedObjects,
   onApplyFreeDistortPreset,
+  onResetFreeDistort,
+  onUpdateGraphData,
+  onOpenVersionHistory,
+  onOpenLiveRoom,
+  collabPeerCount = 0,
 }) => {
   const [openMenu, setOpenMenu] = useState<{ name: string; top: number; left: number } | null>(null);
   const [openSubmenu, setOpenSubmenu] = useState<{ id: string; top: number; left: number; items: MenuItemSchema[] } | null>(null);
@@ -881,6 +893,35 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
             >
               <Wand2 className="w-3 h-3 text-sky-400" />
               <span className="hidden 2xl:inline">Fill &amp; Merge</span>
+            </button>
+          )}
+
+          {onOpenVersionHistory && (
+            <button
+              type="button"
+              onClick={onOpenVersionHistory}
+              title="Local Version History Snapshots"
+              aria-label="Version History"
+              className="p-1 rounded text-[var(--vm-text-secondary)] hover:text-sky-300 hover:bg-[var(--vm-bg-elevated)]"
+            >
+              <History className="w-3.5 h-3.5" />
+            </button>
+          )}
+
+          {onOpenLiveRoom && (
+            <button
+              type="button"
+              onClick={onOpenLiveRoom}
+              title="Live Collaboration Room"
+              aria-label="Live Collaboration Room"
+              className={`px-1.5 py-0.5 rounded flex items-center gap-1 text-[10px] font-medium ${
+                collabPeerCount > 0
+                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                  : 'text-[var(--vm-text-secondary)] hover:text-emerald-300 hover:bg-[var(--vm-bg-elevated)]'
+              }`}
+            >
+              <Users className="w-3.5 h-3.5" />
+              {collabPeerCount > 0 && <span className="font-mono-tabular">{collabPeerCount}</span>}
             </button>
           )}
 
@@ -2313,6 +2354,15 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
                     {label}
                   </button>
                 ))}
+                {onResetFreeDistort && selectedObjects.some((o) => Boolean(o.freeDistort)) && (
+                  <button
+                    type="button"
+                    onClick={onResetFreeDistort}
+                    className="px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/40 hover:bg-rose-500/25 text-rose-300 text-[10px] whitespace-nowrap"
+                  >
+                    Reset
+                  </button>
+                )}
               </div>
             )}
 
@@ -2412,6 +2462,49 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
                         )
                       }
                       className="w-11 px-1 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-center"
+                    />
+                  </div>
+                )}
+                {firstSel.type === 'group' && firstSel.graphData && onUpdateGraphData && (
+                  <div className="flex items-center gap-1.5 border-l border-[var(--vm-border)] pl-2 text-[var(--vm-text-secondary)]">
+                    <span className="text-[11px] text-amber-300 whitespace-nowrap">Live Chart:</span>
+                    <select
+                      value={firstSel.graphData.chartType}
+                      onChange={(e) =>
+                        onUpdateGraphData(
+                          firstSel.id,
+                          e.target.value as GraphChartType,
+                          firstSel.graphData?.values.join(', ') ?? '42, 72, 56, 94'
+                        )
+                      }
+                      className="px-1 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-[10px]"
+                    >
+                      <option value="column">Column</option>
+                      <option value="stacked-column">Stacked Col</option>
+                      <option value="bar">Bar</option>
+                      <option value="stacked-bar">Stacked Bar</option>
+                      <option value="h-bar">H-Bar</option>
+                      <option value="line">Line</option>
+                      <option value="area">Area</option>
+                      <option value="pie">Pie</option>
+                      <option value="donut">Donut</option>
+                      <option value="scatter">Scatter</option>
+                      <option value="radar">Radar</option>
+                    </select>
+                    <input
+                      type="text"
+                      defaultValue={firstSel.graphData.values.join(', ')}
+                      key={`gval_${firstSel.id}_${firstSel.graphData.values.join('_')}`}
+                      onBlur={(e) =>
+                        onUpdateGraphData(firstSel.id, firstSel.graphData!.chartType, e.target.value)
+                      }
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          onUpdateGraphData(firstSel.id, firstSel.graphData!.chartType, (e.target as HTMLInputElement).value);
+                        }
+                      }}
+                      title="Edit comma-separated numbers and press Enter to update chart live"
+                      className="w-28 px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] font-mono-tabular text-[10px]"
                     />
                   </div>
                 )}

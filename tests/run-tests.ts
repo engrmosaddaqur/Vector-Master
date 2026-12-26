@@ -3547,7 +3547,8 @@ test('Phase 3: Dockable Panels Schema, Swatches/Layers Upgrades & .vm/.vmpack/.v
   const coreText = fs.readFileSync(path.resolve(root, 'src/panels/CoreDesignPanels.tsx'), 'utf8');
   assert.ok(coreText.includes('handleAddSublayer') && coreText.includes('onMakeClippingMask') && coreText.includes('serializeVmase') && coreText.includes('parseVmaseOrPaletteJson'));
   const dockText = fs.readFileSync(path.resolve(root, 'src/panels/RightDockPanels.tsx'), 'utf8');
-  assert.ok(dockText.includes('DEFAULT_MODE_PANEL_LAYOUTS') && dockText.includes('saveDockLayoutState') && dockText.includes('max-[900px]:fixed'));
+  assert.ok(dockText.includes('DEFAULT_MODE_PANEL_LAYOUTS') && dockText.includes('saveDockLayoutState') && dockText.includes('max-[900px]:absolute'));
+  assert.ok(dockText.includes('w-full h-[26px] shrink-0') && dockText.includes('h-[26px] px-1.5 border-b border-[var(--vm-border)]'));
   const menuText = fs.readFileSync(path.resolve(root, 'src/engine/menuRegistry.ts'), 'utf8');
   assert.ok(menuText.includes('file:save-vm') && menuText.includes('file:export-vmpack'));
   const appText = fs.readFileSync(path.resolve(root, 'src/App.tsx'), 'utf8');
@@ -7472,6 +7473,104 @@ test('Phase 28: Dynamic Live Shape Widgets, Free Distort Presets & Contextual To
   assert.ok(canvasSrc.includes("kind: 'live-widget'"), 'VectorCanvas must handle live shape widget drags');
   assert.ok(canvasSrc.includes('getLiveCornerWidgetPositions'), 'VectorCanvas must render live corner widgets');
   assert.ok(canvasSrc.includes('getRepeatRadiusWidgetPosition'), 'VectorCanvas must render radial repeat radius widget');
+});
+
+test('Phase 29: Roadmap Suite (Live Distort, Per-Corner Radii, Worker Bridge, Version History, Collab WS, SVG Sanitizer, Stylus & Multi-OS)', async () => {
+  const { createNewDocument, createVectorObject } = await import('../src/engine/documentFactory');
+  const vc = await import('../src/engine/viewportCulling');
+  const ld = await import('../src/engine/liveDistortEngine');
+  const gw = await import('../src/engine/geometryWorkerBridge');
+  const vh = await import('../src/engine/versionHistoryEngine');
+  const sv = await import('../src/engine/svgInteropValidator');
+  const cc = await import('../src/engine/collabClient');
+  const ge = await import('../src/engine/gestureEngine');
+  const dw = await import('../src/engine/dynamicWidgetsEngine');
+
+  // 1. Viewport culling accuracy
+  const vp = vc.computeWorldViewportRect(800, 600, 0, 0, 1, 100);
+  const inside = createVectorObject('rect', 'layer_1', { x: 100, y: 100, width: 100, height: 100 });
+  const outside = createVectorObject('rect', 'layer_1', { x: 3000, y: 3000, width: 80, height: 80 });
+  assert.equal(vc.isObjectVisibleInViewport(inside, vp), true);
+  assert.equal(vc.isObjectVisibleInViewport(outside, vp), false);
+  assert.equal(vc.isObjectVisibleInViewport(outside, vp, new Set([outside.id])), true, 'Selected objects must never be culled');
+
+  // 2. Per-corner independent radii & SVG path builder
+  const rObj = createVectorObject('rect', 'layer_1', { x: 10, y: 20, width: 200, height: 100, rx: 10, ry: 10 });
+  const perCorner = ld.setSingleCornerRadius(rObj, 'tl', 40);
+  assert.deepEqual(perCorner, { tl: 40, tr: 10, br: 10, bl: 10 });
+  assert.equal(ld.hasPerCornerRadii(perCorner), true);
+  const dStr = ld.buildRoundedRectPathD(0, 0, 200, 100, perCorner);
+  assert.ok(dStr.includes('A 40 40') && dStr.includes('A 10 10') && dStr.endsWith('Z'));
+
+  // 3. Non-destructive Free Distort + Reset
+  const origBounds = { x: rObj.x, y: rObj.y, width: rObj.width, height: rObj.height };
+  const quad1 = dw.buildFreeDistortPresetQuad(origBounds, 'taper-top');
+  assert.equal(ld.applyNonDestructiveFreeDistort(rObj, origBounds, quad1), true);
+  assert.equal(rObj.type, 'path');
+  assert.ok(rObj.freeDistort, 'Must store original shape state non-destructively');
+  const quad2 = dw.buildFreeDistortPresetQuad(origBounds, 'keystone');
+  ld.applyNonDestructiveFreeDistort(rObj, origBounds, quad2);
+  assert.equal(ld.resetFreeDistortObject(rObj), true);
+  assert.equal(rObj.type, 'rect');
+  assert.equal(rObj.x, 10);
+  assert.equal(rObj.width, 200);
+  assert.equal(rObj.freeDistort, undefined);
+
+  // 4. Web Worker bridge (graceful Node fallback)
+  const rawPts = Array.from({ length: 200 }, (_, i) => ({ x: i * 2, y: i === 100 ? 40 : 0 }));
+  const simp = await gw.runSimplifyOffThread(rawPts, 2);
+  assert.ok(simp.points.length < 10 && simp.points.length >= 3, 'RDP simplification must keep peak point');
+  const bb = await gw.runBatchBoundsOffThread([
+    { x: 10, y: 20, width: 50, height: 30 },
+    { x: 100, y: 10, width: 40, height: 80 },
+  ]);
+  assert.deepEqual(bb, { x: 10, y: 10, width: 130, height: 80 });
+
+  // 5. Local-first Version History snapshots & diff summary
+  vh.clearMemoryVersionSnapshots();
+  const docA = createNewDocument({ name: 'SnapTest' });
+  const snap1 = await vh.saveVersionSnapshot(docA, 'Baseline');
+  const added = createVectorObject('ellipse', docA.layers[0].id, { x: 40, y: 40, width: 60, height: 60 });
+  docA.objects[added.id] = added;
+  const diff = vh.computeSnapshotDiff(snap1.doc, docA);
+  assert.equal(diff.addedObjects, 1);
+  assert.equal(diff.removedObjects, 0);
+  const snaps = await vh.listVersionSnapshots(docA.id);
+  assert.equal(snaps.length, 1);
+  await vh.deleteVersionSnapshot(docA.id, snap1.id);
+  assert.equal((await vh.listVersionSnapshots(docA.id)).length, 0);
+
+  // 6. Strict SVG sanitizer & Indic/CMYK detection
+  const evilSvg = `<!DOCTYPE svg [<!ENTITY lol "boom">]><svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script><foreignObject><div/></foreignObject><rect onclick="evil()" width="10" height="10" fill="device-cmyk(0,1,1,0)"/><text>বাংলা</text><a href="javascript:alert(2)">bad</a><image href="https://example.com/a.png"/></svg>`;
+  const report = sv.validateAndSanitizeSvgImport(evilSvg);
+  assert.equal(report.valid, true);
+  assert.ok(!report.safeSvg.includes('<script'));
+  assert.ok(!report.safeSvg.includes('<foreignObject'));
+  assert.ok(!report.safeSvg.includes('onclick='));
+  assert.ok(!report.safeSvg.includes('javascript:'));
+  assert.equal(report.hasUnicodeIndicText, true);
+  assert.equal(report.hasCmykColors, true);
+  assert.ok(report.strippedTags.includes('script'));
+
+  // 7. Collaboration idempotent delta helpers + server WS route
+  const docC = createNewDocument({ name: 'CollabTest' });
+  const item = createVectorObject('rect', docC.layers[0].id, { x: 5, y: 5, width: 20, height: 20 });
+  const once = cc.applyIdempotentObjectUpsert(docC, item);
+  const twice = cc.applyIdempotentObjectUpsert(once, item);
+  assert.equal(Object.keys(twice.objects).length, Object.keys(once.objects).length);
+  const afterDel = cc.applyIdempotentObjectDelete(twice, item.id);
+  assert.equal(item.id in afterDel.objects, false);
+  const serverSrc = fs.readFileSync(path.resolve('server.ts'), 'utf8');
+  assert.ok(serverSrc.includes("'/api/collab'") && serverSrc.includes('WebSocketServer'), 'server.ts must expose /api/collab WebSocket server');
+
+  // 8. Stylus pressure curve & tilt width calculation
+  assert.ok(ge.applyStylusPressureCurve(0.25, 0.5) > 0.25, 'Softer gamma boosts light pressure');
+  assert.ok(ge.computeStylusStrokeWidth(10, 0.9, 30, 0) > ge.computeStylusStrokeWidth(10, 0.2, 0, 0));
+
+  // 9. Multi-OS packaging & UI wiring checks
+  const ymlSrc = fs.readFileSync(path.resolve('electron-builder.yml'), 'utf8');
+  assert.ok(ymlSrc.includes('mac:') && ymlSrc.includes('linux:') && ymlSrc.includes('signAndEditExecutable: true'));
+  assert.ok(fs.existsSync(path.resolve('tests/e2e/vector-master.spec.mjs')));
 });
 
 async function runAll() {

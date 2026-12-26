@@ -76,6 +76,13 @@ import {
   RectCornerKey,
 } from '../engine/dynamicWidgetsEngine';
 import {
+  applyNonDestructiveFreeDistort,
+  buildRoundedRectPathD,
+  hasPerCornerRadii,
+  setSingleCornerRadius,
+} from '../engine/liveDistortEngine';
+import { CollabPeer } from '../engine/collabClient';
+import {
   evaluateObjectAppearanceStack,
 } from '../engine/appearanceStackEngine';
 import { buildBrushRenderPaths } from '../engine/brushEngine';
@@ -641,7 +648,14 @@ const MemoVectorObject: React.FC<MemoVectorObjectProps> = React.memo(
         ) : (
           <>
             {obj.type === 'rect' && (
-              <rect x={0} y={0} width={obj.width} height={obj.height} rx={obj.rx ?? 0} ry={obj.ry ?? 0} {...commonProps} />
+              hasPerCornerRadii(obj.cornerRadii) && obj.cornerRadii ? (
+                <path
+                  d={buildRoundedRectPathD(0, 0, obj.width, obj.height, obj.cornerRadii)}
+                  {...commonProps}
+                />
+              ) : (
+                <rect x={0} y={0} width={obj.width} height={obj.height} rx={obj.rx ?? 0} ry={obj.ry ?? 0} {...commonProps} />
+              )
             )}
 
             {obj.type === 'ellipse' && <ellipse cx={cx} cy={cy} rx={cx} ry={cy} {...commonProps} />}
@@ -980,6 +994,8 @@ interface VectorCanvasProps {
   onExpandToPaths: () => void | Promise<void>;
   onSetStatus: (msg: string) => void;
   isTouchLayout: boolean;
+  collabPeers?: CollabPeer[];
+  onCollabCursor?: (x: number, y: number) => void;
 }
 
 type DragMode =
@@ -1238,6 +1254,8 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
   onExpandToPaths,
   onSetStatus,
   isTouchLayout,
+  collabPeers = [],
+  onCollabCursor,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const [drag, setDrag] = useState<DragMode>({ kind: 'none' });
@@ -3096,6 +3114,10 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     if (e.pointerType === 'touch' && activePenPointerIdRef.current !== null) return;
     const shiftHeld = e.shiftKey || virtualShift;
     const altHeld = e.altKey || virtualAlt;
+    if (onCollabCursor && e.pointerType !== 'touch') {
+      const cw = clientToWorld(e.clientX, e.clientY);
+      onCollabCursor(cw.x, cw.y);
+    }
 
     if (longPressTimerRef.current) {
       clearTimeout(longPressTimerRef.current);
@@ -4520,20 +4542,10 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         [drag.corner]: { x: fdPt.x, y: fdPt.y },
       };
       onMutateSilent((draft) => {
-        for (const [tid, origWorldPd] of Object.entries(drag.origWorldPaths)) {
+        for (const tid of Object.keys(drag.origWorldPaths)) {
           const obj = draft.objects[tid];
           if (!obj || obj.locked) continue;
-          const warpedWorld = freeDistortQuadToPath(origWorldPd, drag.origBounds, nextQuad);
-          const norm = normalizePathToOrigin(warpedWorld);
-          obj.type = 'path';
-          obj.rotation = 0;
-          obj.skewX = 0;
-          obj.skewY = 0;
-          obj.x = norm.offsetX;
-          obj.y = norm.offsetY;
-          obj.width = Math.max(2, norm.width);
-          obj.height = Math.max(2, norm.height);
-          obj.pathData = norm.normalized;
+          applyNonDestructiveFreeDistort(obj, drag.origBounds, nextQuad);
         }
       });
       setDrag({ ...drag, currQuad: nextQuad, changed: true });
@@ -4546,11 +4558,16 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       let nextVal = drag.currVal;
       if (drag.widget === 'corner' && drag.corner) {
         nextVal = computeLiveCornerRadiusFromDrag(target, drag.corner, world);
+        const cornerKey = drag.corner;
         onMutateSilent((draft) => {
           const o = draft.objects[drag.objId];
-          if (o) {
+          if (!o) return;
+          if (altHeld) {
+            o.cornerRadii = setSingleCornerRadius(o, cornerKey, nextVal);
+          } else {
             o.rx = nextVal;
             o.ry = nextVal;
+            delete o.cornerRadii;
           }
         });
       } else if (drag.widget === 'poly-sides') {
@@ -8612,7 +8629,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                             });
                           }}
                         >
-                          <title>Drag inward/outward to live-round corners</title>
+                          <title>Drag to round all corners (Alt+drag for single corner)</title>
                         </circle>
                       ))}
 
@@ -8766,17 +8783,44 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                 );
               })()}
 
+            {/* Live Remote Collaborator Cursors */}
+            {collabPeers.length > 0 && !view.presentationMode && (
+              <g pointerEvents="none">
+                {collabPeers.map((peer) => {
+                  if (!peer.cursor) return null;
+                  const s = 1 / Math.max(0.15, view.zoom);
+                  return (
+                    <g key={`peer_${peer.id}`} transform={`translate(${peer.cursor.x}, ${peer.cursor.y}) scale(${s})`}>
+                      <path
+                        d="M 0 0 L 4 14 L 7.5 8.5 L 13 6 Z"
+                        fill={peer.color}
+                        stroke="#0F172A"
+                        strokeWidth={1.2}
+                      />
+                      <rect x={10} y={12} width={peer.name.length * 6.5 + 10} height={17} rx={4} fill={peer.color} />
+                      <text x={15} y={24} fill="#0F172A" fontSize={10} fontWeight={700} fontFamily="sans-serif">
+                        {peer.name}
+                      </text>
+                    </g>
+                  );
+                })}
+              </g>
+            )}
+
             {/* Free Distort 4-Corner Perspective Quad Overlay */}
             {activeTool === 'free-distort' && selectionBounds && !view.presentationMode && (() => {
+              const singleDistorted = selectedObjects.length === 1 ? selectedObjects[0].freeDistort : undefined;
               const quad: FreeDistortQuad =
                 drag.kind === 'free-distort'
                   ? drag.currQuad
-                  : {
-                      tl: { x: selectionBounds.x, y: selectionBounds.y },
-                      tr: { x: selectionBounds.x + selectionBounds.width, y: selectionBounds.y },
-                      br: { x: selectionBounds.x + selectionBounds.width, y: selectionBounds.y + selectionBounds.height },
-                      bl: { x: selectionBounds.x, y: selectionBounds.y + selectionBounds.height },
-                    };
+                  : singleDistorted
+                    ? singleDistorted.quad
+                    : {
+                        tl: { x: selectionBounds.x, y: selectionBounds.y },
+                        tr: { x: selectionBounds.x + selectionBounds.width, y: selectionBounds.y },
+                        br: { x: selectionBounds.x + selectionBounds.width, y: selectionBounds.y + selectionBounds.height },
+                        bl: { x: selectionBounds.x, y: selectionBounds.y + selectionBounds.height },
+                      };
               const hs = (isTouchLayout ? 10 : 6.5) / view.zoom;
               const startCornerDrag = (corner: 'tl' | 'tr' | 'br' | 'bl', e: React.PointerEvent<SVGRectElement>) => {
                 if (e.pointerType === 'mouse' && e.button !== 0) return;

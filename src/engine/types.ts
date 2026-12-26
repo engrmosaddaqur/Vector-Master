@@ -570,6 +570,25 @@ export type VectorObjectType =
   | 'image'
   | 'group';
 
+export interface FreeDistortState {
+  origBounds: { x: number; y: number; width: number; height: number };
+  quad: { tl: Point2D; tr: Point2D; br: Point2D; bl: Point2D };
+  origType: VectorObjectType;
+  origX: number;
+  origY: number;
+  origWidth: number;
+  origHeight: number;
+  origRotation: number;
+  origWorldPath: PathData;
+  origPathData?: PathData;
+  origRx?: number;
+  origRy?: number;
+  origCornerRadii?: { tl: number; tr: number; br: number; bl: number };
+  origSides?: number;
+  origSpikes?: number;
+  origInnerRadiusRatio?: number;
+}
+
 export interface VectorObject {
   id: string;
   name: string;
@@ -600,6 +619,8 @@ export interface VectorObject {
   // Rect
   rx?: number;
   ry?: number;
+  cornerRadii?: { tl: number; tr: number; br: number; bl: number };
+  freeDistort?: FreeDistortState;
 
   // Polygon / Star
   sides?: number;

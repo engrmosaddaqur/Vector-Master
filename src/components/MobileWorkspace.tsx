@@ -52,6 +52,7 @@ import {
   isLiquifyVariantTool,
   isSymbolismTool,
 } from '../engine/illustratorToolsEngine';
+import { FreeDistortPresetId } from '../engine/dynamicWidgetsEngine';
 
 interface MobileWorkspaceProps {
   doc: VectorDocument;
@@ -106,6 +107,12 @@ interface MobileWorkspaceProps {
   onInsertQuickQr?: () => void;
   onInsertVectorGrid?: () => void;
   onApplyRepeatGrid?: (rows: number, cols: number, gap: number) => void;
+  onApplyFreeDistortPreset?: (preset: FreeDistortPresetId) => void;
+  onResetFreeDistort?: () => void;
+  onUpdateSelectedObjects?: (
+    patch: Partial<VectorObject> | ((obj: VectorObject) => Partial<VectorObject>),
+    label?: string
+  ) => void;
 }
 
 type MobilePropSubTab =
@@ -182,6 +189,9 @@ export const MobileWorkspace: React.FC<MobileWorkspaceProps> = ({
   onInsertQuickQr,
   onInsertVectorGrid,
   onApplyRepeatGrid,
+  onApplyFreeDistortPreset,
+  onResetFreeDistort,
+  onUpdateSelectedObjects,
 }) => {
   const [sheet, setSheet] = useState<null | 'tools' | 'properties' | 'layers' | 'assets' | 'ai' | 'export'>(null);
   const [propSubTab, setPropSubTab] = useState<MobilePropSubTab>('properties');
@@ -813,8 +823,130 @@ export const MobileWorkspace: React.FC<MobileWorkspaceProps> = ({
           )}
 
           {activeTool === 'free-distort' && (
-            <span className="text-fuchsia-300 whitespace-nowrap">Drag corner handles to distort</span>
+            <div className="flex items-center gap-1">
+              <span className="text-fuchsia-300 whitespace-nowrap">Distort:</span>
+              {(
+                [
+                  ['taper-top', 'Top'],
+                  ['taper-bottom', 'Bot'],
+                  ['tilt-left', 'L'],
+                  ['tilt-right', 'R'],
+                  ['keystone', 'Key'],
+                ] as Array<[FreeDistortPresetId, string]>
+              ).map(([presetId, label]) => (
+                <button
+                  key={presetId}
+                  type="button"
+                  disabled={selectedObjects.length === 0 || !onApplyFreeDistortPreset}
+                  onClick={() => onApplyFreeDistortPreset?.(presetId)}
+                  className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] text-[10px] disabled:opacity-40 whitespace-nowrap"
+                >
+                  {label}
+                </button>
+              ))}
+              {onResetFreeDistort && selectedObjects.some((o) => Boolean(o.freeDistort)) && (
+                <button
+                  type="button"
+                  onClick={onResetFreeDistort}
+                  className="px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-500/40 text-rose-300 text-[10px] whitespace-nowrap"
+                >
+                  Reset
+                </button>
+              )}
+            </div>
           )}
+
+          {selectedObjects.length === 1 && !selectedObjects[0].locked && onUpdateSelectedObjects && (() => {
+            const s = selectedObjects[0];
+            if (s.type === 'rect') {
+              const maxR = Math.max(0, Math.round(Math.min(s.width, s.height) / 2));
+              return (
+                <>
+                  <span className="text-sky-300 whitespace-nowrap">R</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={maxR}
+                    value={Math.round(s.rx || 0)}
+                    onChange={(e) => {
+                      const v = Math.max(0, Math.min(maxR, Number(e.target.value) || 0));
+                      onUpdateSelectedObjects({ rx: v, ry: v }, 'Set Corner Radius');
+                    }}
+                    className="w-11 px-1 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] font-mono-tabular text-center"
+                  />
+                </>
+              );
+            }
+            if (s.type === 'polygon') {
+              return (
+                <>
+                  <span className="text-emerald-300 whitespace-nowrap">Sides</span>
+                  <input
+                    type="number"
+                    min={3}
+                    max={24}
+                    value={s.sides || 6}
+                    onChange={(e) =>
+                      onUpdateSelectedObjects({ sides: Math.max(3, Math.min(24, Number(e.target.value) || 6)) }, 'Set Polygon Sides')
+                    }
+                    className="w-11 px-1 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] font-mono-tabular text-center"
+                  />
+                </>
+              );
+            }
+            if (s.type === 'star') {
+              return (
+                <>
+                  <span className="text-emerald-300 whitespace-nowrap">Pts</span>
+                  <input
+                    type="number"
+                    min={3}
+                    max={32}
+                    value={s.spikes || 5}
+                    onChange={(e) =>
+                      onUpdateSelectedObjects({ spikes: Math.max(3, Math.min(32, Number(e.target.value) || 5)) }, 'Set Star Points')
+                    }
+                    className="w-10 px-1 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] font-mono-tabular text-center"
+                  />
+                  <span className="text-amber-300 whitespace-nowrap">In%</span>
+                  <input
+                    type="number"
+                    min={12}
+                    max={92}
+                    value={Math.round((s.innerRadiusRatio ?? 0.45) * 100)}
+                    onChange={(e) =>
+                      onUpdateSelectedObjects(
+                        { innerRadiusRatio: Number((Math.max(12, Math.min(92, Number(e.target.value) || 45)) / 100).toFixed(2)) },
+                        'Set Star Inner Radius'
+                      )
+                    }
+                    className="w-11 px-1 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] font-mono-tabular text-center"
+                  />
+                </>
+              );
+            }
+            if (s.type === 'group' && s.repeatMode === 'radial') {
+              return (
+                <>
+                  <span className="text-violet-300 whitespace-nowrap">Rep R</span>
+                  <input
+                    type="number"
+                    min={16}
+                    max={600}
+                    value={Math.round(s.repeatRadius ?? 80)}
+                    onChange={(e) =>
+                      onUpdateSelectedObjects(
+                        { repeatRadius: Math.max(16, Math.min(600, Number(e.target.value) || 80)) },
+                        'Set Radial Repeat Radius'
+                      )
+                    }
+                    className="w-11 px-1 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] font-mono-tabular text-center"
+                  />
+                </>
+              );
+            }
+            return null;
+          })()}
 
           {activeTool === 'blend' && (
             <>

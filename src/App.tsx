@@ -58,9 +58,13 @@ import {
   rememberLastTransform,
 } from './tools/universalToolSystem';
 import { registerCustomFontBuffer } from './engine/fontOutlineEngine';
-import { nextId, normalizePathToOrigin, shapeToPathData } from './engine/pathEngine';
-import { freeDistortQuadToPath } from './engine/illustratorToolsEngine';
+import { nextId, shapeToPathData } from './engine/pathEngine';
 import { FreeDistortPresetId, buildFreeDistortPresetQuad } from './engine/dynamicWidgetsEngine';
+import { applyNonDestructiveFreeDistort, resetFreeDistortObject } from './engine/liveDistortEngine';
+import { validateAndSanitizeSvgImport } from './engine/svgInteropValidator';
+import { createRichDataGraphObjects, parseDelimitedGraphData } from './engine/universalStudioEngine';
+import { CollabPeer, CollabRoomClient, applyIdempotentObjectDelete, applyIdempotentObjectUpsert } from './engine/collabClient';
+import { StudioCloudToolsModal } from './components/StudioCloudToolsModal';
 import { DEFAULT_PERSPECTIVE_SETTINGS } from './engine/perspectiveEngine';
 import { generateVectorQrObjects } from './engine/qrEngine';
 import { generateVectorGridObjects } from './engine/vectorGridEngine';
@@ -77,6 +81,7 @@ import {
   BlendModeType,
   CustomWorkspacePreset,
   EditingMode,
+  GraphChartType,
   HistoryEntry,
   PanelId,
   PerspectiveMode,
@@ -320,6 +325,14 @@ export default function App() {
   });
   const [printModalOpen, setPrintModalOpen] = useState<boolean>(false);
   const [recolorModalOpen, setRecolorModalOpen] = useState<boolean>(false);
+  const [cloudModal, setCloudModal] = useState<{ open: boolean; tab: 'history' | 'collab' }>({
+    open: false,
+    tab: 'history',
+  });
+  const [collabStatus, setCollabStatus] = useState<'disconnected' | 'connecting' | 'connected' | 'error'>('disconnected');
+  const [collabRoomId, setCollabRoomId] = useState<string | null>(null);
+  const [collabPeers, setCollabPeers] = useState<CollabPeer[]>([]);
+  const collabClientRef = useRef<CollabRoomClient | null>(null);
   const [universalDialog, setUniversalDialog] = useState<
     | { kind: 'transform'; initialTab: TransformDialogMode }
     | { kind: 'create-shape'; tool: ToolId }
@@ -3517,7 +3530,12 @@ export default function App() {
           const parsed = validateVmpProject(await file.text());
           openDocumentInTab(parsed, `Import ${file.name}`);
         } else if (ext === 'svg') {
-          const pkg = importSvgPackage(await file.text(), layer.id);
+          const audit = validateAndSanitizeSvgImport(await file.text());
+          if (!audit.valid) {
+            editor.setStatusMessage(audit.warnings[0] || 'Invalid SVG file.');
+            return;
+          }
+          const pkg = importSvgPackage(audit.safeSvg, layer.id);
           if (pkg.objects.length === 0) {
             editor.setStatusMessage('No vector elements found in SVG.');
             return;
@@ -3532,7 +3550,11 @@ export default function App() {
             editor.setSelectedIds(pkg.rootIds);
           }
           setIsHomeView(false);
-          editor.setStatusMessage(`Imported ${pkg.objects.length} editable SVG element(s)`);
+          const secNote =
+            audit.strippedTags.length > 0 || audit.strippedAttributes.length > 0
+              ? ' (sanitized unsafe markup)'
+              : '';
+          editor.setStatusMessage(`Imported ${pkg.objects.length} editable SVG element(s)${secNote}`);
         } else if (ext === 'dxf') {
           const objs = importDxfToObjects(await file.text(), layer.id);
           editor.addObjects(objs, true, `Import DXF (${objs.length} items)`);
@@ -3653,6 +3675,8 @@ export default function App() {
       }
       onSetStatus={editor.setStatusMessage}
       isTouchLayout={isMobile}
+      collabPeers={collabPeers}
+      onCollabCursor={(x, y) => collabClientRef.current?.broadcastCursor(x, y)}
     />
   );
 
@@ -4038,6 +4062,37 @@ export default function App() {
           onInsertQuickQr={insertQuickQrToCanvas}
           onInsertVectorGrid={insertQuickVectorGridToCanvas}
           onApplyRepeatGrid={editor.applyRepeatGrid}
+          onUpdateSelectedObjects={editor.updateSelectedObjects}
+          onApplyFreeDistortPreset={(preset: FreeDistortPresetId) => {
+            const bounds = getSelectionBounds(editor.selectedObjects);
+            if (!bounds) {
+              editor.setStatusMessage('Select a vector shape or path first to apply Free Distort.');
+              return;
+            }
+            const quad = buildFreeDistortPresetQuad(bounds, preset);
+            editor.commitDoc((draft) => {
+              editor.selectedIds.forEach((id) => {
+                const obj = draft.objects[id];
+                if (!obj) return;
+                if (obj.type === 'group' && obj.childrenIds) {
+                  obj.childrenIds.forEach((cid) => {
+                    const c = draft.objects[cid];
+                    if (c) applyNonDestructiveFreeDistort(c, bounds, quad);
+                  });
+                } else {
+                  applyNonDestructiveFreeDistort(obj, bounds, quad);
+                }
+              });
+            }, `Free Distort (${preset})`);
+          }}
+          onResetFreeDistort={() => {
+            editor.commitDoc((draft) => {
+              editor.selectedIds.forEach((id) => {
+                const obj = draft.objects[id];
+                if (obj) resetFreeDistortObject(obj);
+              });
+            }, 'Reset Free Distort');
+          }}
         >
           {canvasElement}
         </MobileWorkspace>
@@ -4192,66 +4247,74 @@ export default function App() {
                 const quad = buildFreeDistortPresetQuad(bounds, preset);
                 let count = 0;
                 editor.commitDoc((draft) => {
-                  const warpOne = (obj: VectorObject) => {
-                    if (obj.locked || obj.type === 'group' || obj.type === 'image' || obj.type === 'text') return;
-                    const pd = obj.pathData ?? shapeToPathData(obj);
-                    const rad = ((obj.rotation || 0) * Math.PI) / 180;
-                    const cos = Math.cos(rad);
-                    const sin = Math.sin(rad);
-                    const cx = obj.x + obj.width / 2;
-                    const cy = obj.y + obj.height / 2;
-                    const toW = (lx: number, ly: number) => {
-                      const rx = obj.x + lx - cx;
-                      const ry = obj.y + ly - cy;
-                      return { x: cx + rx * cos - ry * sin, y: cy + rx * sin + ry * cos };
-                    };
-                    const origWorld = {
-                      closed: pd.closed,
-                      points: pd.points.map((p) => {
-                        const wp = toW(p.x, p.y);
-                        const inW = p.inHandle ? toW(p.x + p.inHandle.dx, p.y + p.inHandle.dy) : null;
-                        const outW = p.outHandle ? toW(p.x + p.outHandle.dx, p.y + p.outHandle.dy) : null;
-                        return {
-                          ...p,
-                          x: wp.x,
-                          y: wp.y,
-                          inHandle: inW ? { dx: inW.x - wp.x, dy: inW.y - wp.y } : undefined,
-                          outHandle: outW ? { dx: outW.x - wp.x, dy: outW.y - wp.y } : undefined,
-                        };
-                      }),
-                    };
-                    const warpedWorld = freeDistortQuadToPath(origWorld, bounds, quad);
-                    const norm = normalizePathToOrigin(warpedWorld);
-                    obj.type = 'path';
-                    obj.rotation = 0;
-                    obj.skewX = 0;
-                    obj.skewY = 0;
-                    obj.x = norm.offsetX;
-                    obj.y = norm.offsetY;
-                    obj.width = Math.max(2, norm.width);
-                    obj.height = Math.max(2, norm.height);
-                    obj.pathData = norm.normalized;
-                    count += 1;
-                  };
                   editor.selectedIds.forEach((id) => {
                     const obj = draft.objects[id];
                     if (!obj) return;
                     if (obj.type === 'group' && obj.childrenIds) {
                       obj.childrenIds.forEach((cid) => {
                         const c = draft.objects[cid];
-                        if (c) warpOne(c);
+                        if (c && applyNonDestructiveFreeDistort(c, bounds, quad)) count += 1;
                       });
-                    } else {
-                      warpOne(obj);
+                    } else if (applyNonDestructiveFreeDistort(obj, bounds, quad)) {
+                      count += 1;
                     }
                   });
                 }, `Free Distort (${preset})`);
                 editor.setStatusMessage(
                   count > 0
-                    ? `Applied Free Distort preset (${preset.replace('-', ' ')}) to ${count} object${count === 1 ? '' : 's'}.`
+                    ? `Applied non-destructive Free Distort (${preset.replace('-', ' ')}) to ${count} object${count === 1 ? '' : 's'}.`
                     : 'Select a vector shape or path to apply Free Distort.'
                 );
               }}
+              onResetFreeDistort={() => {
+                let resetCount = 0;
+                editor.commitDoc((draft) => {
+                  editor.selectedIds.forEach((id) => {
+                    const obj = draft.objects[id];
+                    if (!obj) return;
+                    if (obj.type === 'group' && obj.childrenIds) {
+                      obj.childrenIds.forEach((cid) => {
+                        const c = draft.objects[cid];
+                        if (c && resetFreeDistortObject(c)) resetCount += 1;
+                      });
+                    } else if (resetFreeDistortObject(obj)) {
+                      resetCount += 1;
+                    }
+                  });
+                }, 'Reset Free Distort');
+                if (resetCount > 0) editor.setStatusMessage(`Restored ${resetCount} distorted object(s) to original shape.`);
+              }}
+              onUpdateGraphData={(groupId: string, chartType: GraphChartType, valuesCsv: string) => {
+                const existing = editor.doc.objects[groupId];
+                if (!existing || existing.type !== 'group' || !existing.graphData) return;
+                const parsed = parseDelimitedGraphData(valuesCsv || existing.graphData.values.join(', '));
+                const regenerated = createRichDataGraphObjects(
+                  {
+                    chartType,
+                    labels: parsed.labels,
+                    values: parsed.values,
+                    multiSeries: parsed.multiSeries,
+                    seriesNames: parsed.seriesNames,
+                  },
+                  existing.layerId,
+                  { x: existing.x, y: existing.y, width: existing.width, height: existing.height },
+                  existing.opacity ?? 1,
+                  existing.id
+                );
+                editor.commitDoc((draft) => {
+                  const prev = draft.objects[groupId];
+                  if (prev?.childrenIds) {
+                    for (const cid of prev.childrenIds) delete draft.objects[cid];
+                  }
+                  for (const item of regenerated) {
+                    draft.objects[item.id] = item;
+                  }
+                }, 'Update Live Chart Data');
+                editor.setStatusMessage(`Updated chart (${chartType}) with ${parsed.values.length} data points.`);
+              }}
+              onOpenVersionHistory={() => setCloudModal({ open: true, tab: 'history' })}
+              onOpenLiveRoom={() => setCloudModal({ open: true, tab: 'collab' })}
+              collabPeerCount={collabStatus === 'connected' ? collabPeers.length : 0}
               isDirty={editor.historyIndex > 0}
               notifications={notifications}
               onClearNotifications={() => setNotifications([])}
@@ -5718,6 +5781,66 @@ export default function App() {
           </div>
         </div>
       )}
+      <StudioCloudToolsModal
+        open={cloudModal.open}
+        initialTab={cloudModal.tab}
+        doc={editor.doc}
+        onClose={() => setCloudModal((p) => ({ ...p, open: false }))}
+        onRestoreSnapshot={(snapDoc, label) => {
+          editor.commitDoc((draft) => {
+            const cloned = JSON.parse(JSON.stringify(snapDoc));
+            for (const k of Object.keys(draft)) delete (draft as unknown as Record<string, unknown>)[k];
+            Object.assign(draft, cloned);
+          }, `Restore Snapshot: ${label}`);
+          editor.setStatusMessage(`Restored local snapshot "${label}"`);
+        }}
+        collabStatus={collabStatus}
+        collabRoomId={collabRoomId}
+        collabPeers={collabPeers}
+        onJoinRoom={(roomId, name) => {
+          collabClientRef.current?.disconnect();
+          setCollabRoomId(roomId);
+          const client = new CollabRoomClient(roomId, name, {
+            onStatus: (st, detail) => {
+              setCollabStatus(st);
+              if (detail) editor.setStatusMessage(detail);
+            },
+            onPeersChange: setCollabPeers,
+            onRemoteDoc: (remoteDoc) => {
+              editor.mutateDocSilent((draft) => {
+                const cloned = JSON.parse(JSON.stringify(remoteDoc));
+                for (const k of Object.keys(draft)) delete (draft as unknown as Record<string, unknown>)[k];
+                Object.assign(draft, cloned);
+              });
+              editor.setStatusMessage(`Synced document from room #${roomId}`);
+            },
+            onRemoteUpsert: (obj) => {
+              editor.mutateDocSilent((draft) => {
+                const next = applyIdempotentObjectUpsert(draft, obj);
+                draft.objects = next.objects;
+              });
+            },
+            onRemoteDelete: (objId) => {
+              editor.mutateDocSilent((draft) => {
+                const next = applyIdempotentObjectDelete(draft, objId);
+                draft.objects = next.objects;
+              });
+            },
+          });
+          collabClientRef.current = client;
+          client.connect();
+        }}
+        onLeaveRoom={() => {
+          collabClientRef.current?.disconnect();
+          collabClientRef.current = null;
+          setCollabRoomId(null);
+        }}
+        onPushRoomDoc={() => {
+          collabClientRef.current?.syncDocument(editor.doc);
+          editor.setStatusMessage(`Broadcasted document to room #${collabRoomId}`);
+        }}
+        onStatus={editor.setStatusMessage}
+      />
     </>
   );
 }

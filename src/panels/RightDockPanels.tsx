@@ -1789,7 +1789,7 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
         railTwoCol ? 'shadow-xl' : ''
       }`}
     >
-      <div className="w-full shrink-0 flex items-center justify-center px-1 pt-1 pb-1 border-b border-[var(--vm-border-subtle)]/40">
+      <div className="w-full h-[26px] shrink-0 flex items-center justify-center px-1 border-b border-[var(--vm-border)]">
         <button
           type="button"
           onClick={() => setRailTwoCol((v) => !v)}
@@ -1944,33 +1944,33 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
             : 'translate-x-0'
         }`}
       >
-        {/* Clean Reference-Style Panel Header: Tab Title left (draggable to all 4 sides); Pin, ..., X right */}
-        <div className="h-10 px-2.5 border-b border-[var(--vm-border-subtle)]/60 flex items-center justify-between gap-2 bg-[var(--vm-bg-app)] shrink-0">
+        {/* Clean Reference-Style Panel Header: aligned flush with workspace top tab bar (26px) */}
+        <div className="h-[26px] px-1.5 border-b border-[var(--vm-border)] flex items-center justify-between gap-1.5 bg-[var(--vm-bg-app)] shrink-0">
           <div className="flex items-center min-w-0">
             <div
               key={activeTabTitle}
               onPointerDown={(e) => startPointerDragCandidate(e, activePid, 'docked')}
               title="Drag to dock on Left, Right, Top, Bottom, or Float"
-              className="px-3 py-1.5 rounded bg-[var(--vm-bg-elevated)]/85 border border-[var(--vm-border-subtle)]/45 text-[13px] font-semibold tracking-tight text-[var(--vm-text-primary)] truncate leading-none vm-panel-content-enter cursor-grab active:cursor-grabbing"
+              className="px-2 py-0.5 rounded bg-[var(--vm-bg-elevated)]/85 border border-[var(--vm-border-subtle)]/45 text-[11px] font-semibold tracking-tight text-[var(--vm-text-primary)] truncate leading-none vm-panel-content-enter cursor-grab active:cursor-grabbing"
             >
               {activeTabTitle}
             </div>
           </div>
 
-          <div className="flex items-center gap-1 shrink-0 relative" ref={moreMenuRef}>
+          <div className="flex items-center gap-0.5 shrink-0 relative" ref={moreMenuRef}>
             <button
               type="button"
               onClick={handleTogglePin}
               title={effectivePinned && !hoverExpanded ? 'Pinned Open (Click to Auto-Hide)' : 'Auto-Hide Mode (Click to Pin Open)'}
               aria-label={effectivePinned && !hoverExpanded ? 'Unpin Panel (Auto-Hide)' : 'Pin Panel Open'}
               aria-pressed={effectivePinned && !hoverExpanded}
-              className={`w-7 h-7 rounded flex items-center justify-center transition-colors ${
+              className={`w-5 h-5 rounded flex items-center justify-center transition-colors ${
                 effectivePinned && !hoverExpanded
                   ? 'text-sky-400 hover:bg-sky-500/15'
                   : 'text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]'
               }`}
             >
-              {effectivePinned && !hoverExpanded ? <Pin className="w-[15px] h-[15px]" /> : <PinOff className="w-[15px] h-[15px]" />}
+              {effectivePinned && !hoverExpanded ? <Pin className="w-3 h-3" /> : <PinOff className="w-3 h-3" />}
             </button>
 
             <button
@@ -1979,17 +1979,17 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
               title="Panel Options"
               aria-label="Panel Options"
               aria-expanded={moreMenuOpen}
-              className={`w-7 h-7 rounded flex items-center justify-center transition-colors ${
+              className={`w-5 h-5 rounded flex items-center justify-center transition-colors ${
                 moreMenuOpen
                   ? 'bg-[var(--vm-bg-elevated)] text-[var(--vm-text-primary)]'
                   : 'text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]'
               }`}
             >
-              <MoreHorizontal className="w-4 h-4" />
+              <MoreHorizontal className="w-3.5 h-3.5" />
             </button>
 
             {moreMenuOpen && (
-              <div className="absolute right-0 top-9 z-50 w-52 rounded-md bg-[var(--vm-bg-app)] border border-[var(--vm-border-subtle)] shadow-2xl py-1 text-[12px] text-[var(--vm-text-primary)] vm-menu-pop-right">
+              <div className="absolute right-0 top-7 z-50 w-52 rounded-md bg-[var(--vm-bg-app)] border border-[var(--vm-border-subtle)] shadow-2xl py-1 text-[12px] text-[var(--vm-text-primary)] vm-menu-pop-right">
                 {renderDockZoneButtons(activePid, dockSide)}
                 <button
                   type="button"
@@ -2090,9 +2090,9 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
               onClick={hidePanelNow}
               title="Hide Panel"
               aria-label="Hide Panel"
-              className="w-7 h-7 rounded flex items-center justify-center text-[var(--vm-text-secondary)] hover:text-rose-400 hover:bg-rose-500/15 transition-colors"
+              className="w-5 h-5 rounded flex items-center justify-center text-[var(--vm-text-secondary)] hover:text-rose-400 hover:bg-rose-500/15 transition-colors"
             >
-              <X className="w-4 h-4" />
+              <X className="w-3.5 h-3.5" />
             </button>
           </div>
         </div>
@@ -2190,7 +2190,7 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
         }}
         className={`relative z-30 shrink-0 w-[42px] h-full bg-[var(--vm-bg-app)] select-none overflow-visible ${
           !isRailOnly
-            ? `max-[900px]:fixed max-[900px]:top-0 max-[900px]:bottom-0 max-[900px]:z-40 max-[900px]:shadow-2xl ${
+            ? `max-[900px]:absolute max-[900px]:top-0 max-[900px]:bottom-0 max-[900px]:z-40 max-[900px]:shadow-2xl ${
                 dockSide === 'right' ? 'max-[900px]:right-0' : 'max-[900px]:left-0'
               }`
             : ''

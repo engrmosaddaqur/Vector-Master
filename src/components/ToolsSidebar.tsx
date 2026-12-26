@@ -1022,8 +1022,8 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
               ? 'Drag to move or snap to Left/Right edge · Double-click to re-dock'
               : 'Drag off edge to float Tools panel'
           }
-          className={`w-full ${
-            isFloating ? 'h-6 px-1.5 rounded-t-lg cursor-grab active:cursor-grabbing' : twoCol ? 'h-5 px-1' : 'h-5 px-0.5'
+          className={`w-full h-[26px] ${
+            isFloating ? 'px-1.5 rounded-t-lg cursor-grab active:cursor-grabbing' : twoCol ? 'px-1' : 'px-0.5'
           } border-b border-[var(--vm-border)] bg-[var(--vm-bg-app)] flex items-center justify-between shrink-0`}
         >
           {isFloating ? (

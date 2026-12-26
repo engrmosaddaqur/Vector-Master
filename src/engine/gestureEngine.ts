@@ -68,6 +68,32 @@ export function resetCanvasRotation(state: CanvasTransformState): CanvasTransfor
   return { ...state, rotationDeg: 0 };
 }
 
+/**
+ * Applies a configurable gamma pressure curve [0..1] for natural Android/tablet stylus dynamics.
+ * gamma < 1 feels lighter/softer; gamma > 1 requires firmer pressure for thick strokes.
+ */
+export function applyStylusPressureCurve(rawPressure: number, gamma = 0.85): number {
+  const p = Number.isFinite(rawPressure) ? Math.max(0.02, Math.min(1, rawPressure)) : 0.5;
+  const g = Math.max(0.35, Math.min(2.5, gamma));
+  return Number(Math.pow(p, g).toFixed(3));
+}
+
+/**
+ * Computes effective calligraphic/brush stroke width from base width, stylus pressure, and optional tilt.
+ */
+export function computeStylusStrokeWidth(
+  baseWidth: number,
+  rawPressure: number,
+  tiltXDeg = 0,
+  tiltYDeg = 0,
+  gamma = 0.85
+): number {
+  const curved = applyStylusPressureCurve(rawPressure, gamma);
+  const tiltMag = Math.min(1, Math.hypot(tiltXDeg || 0, tiltYDeg || 0) / 60);
+  const tiltBoost = 1 + tiltMag * 0.35;
+  return Number(Math.max(0.5, baseWidth * (0.28 + curved * 1.15) * tiltBoost).toFixed(2));
+}
+
 function dist(a: { x: number; y: number }, b: { x: number; y: number }): number {
   return Math.hypot(b.x - a.x, b.y - a.y);
 }

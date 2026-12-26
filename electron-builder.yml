@@ -38,6 +38,17 @@ nsis:
   createStartMenuShortcut: true
 portable:
   artifactName: VECTOR-MASTER-Portable.exe
+mac:
+  icon: desktop/icon.png
+  category: public.app-category.graphics-design
+  target:
+    - dmg
+    - zip
+linux:
+  icon: desktop/icon.png
+  category: Graphics
+  target:
+    - AppImage
 fileAssociations:
   - ext: vmp
     name: VECTOR MASTER Project
