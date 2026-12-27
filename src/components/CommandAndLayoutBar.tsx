@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { CornerDownLeft, Layers, Plus, Terminal } from 'lucide-react';
+import { CornerDownLeft, History, Layers, Plus, Search, Terminal, Trash2 } from 'lucide-react';
 import { Artboard } from '../engine/types';
 
 export interface CommandSuggestion {
@@ -9,7 +9,15 @@ export interface CommandSuggestion {
   shortcut?: string;
 }
 
+export interface CommandHistoryEntry {
+  label: string;
+  commandId: string;
+  time: string;
+  ok: boolean;
+}
+
 const HISTORY_STORAGE_KEY = 'vm_command_history_v1';
+const HISTORY_LOG_STORAGE_KEY = 'vm_command_history_log_v1';
 
 function loadCommandHistory(): string[] {
   try {
@@ -17,6 +25,17 @@ function loadCommandHistory(): string[] {
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed.slice(0, 20) : [];
+  } catch {
+    return [];
+  }
+}
+
+function loadCommandHistoryLog(): CommandHistoryEntry[] {
+  try {
+    const raw = window.localStorage.getItem(HISTORY_LOG_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.slice(0, 40) : [];
   } catch {
     return [];
   }
@@ -31,6 +50,7 @@ export interface CommandAndLayoutBarProps {
   onAddLayout: () => void;
   commands: CommandSuggestion[];
   onRunCommand: (commandId: string, rawText: string) => boolean;
+  onOpenCommandPalette?: () => void;
 }
 
 export const CommandAndLayoutBar: React.FC<CommandAndLayoutBarProps> = ({
@@ -42,11 +62,16 @@ export const CommandAndLayoutBar: React.FC<CommandAndLayoutBarProps> = ({
   onAddLayout,
   commands,
   onRunCommand,
+  onOpenCommandPalette,
 }) => {
   const [input, setInput] = useState('');
   const [focused, setFocused] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [history, setHistory] = useState<string[]>(() =>
     typeof window !== 'undefined' ? loadCommandHistory() : []
+  );
+  const [historyLog, setHistoryLog] = useState<CommandHistoryEntry[]>(() =>
+    typeof window !== 'undefined' ? loadCommandHistoryLog() : []
   );
   const [historyIdx, setHistoryIdx] = useState<number>(-1);
   const [activeSuggestionIdx, setActiveSuggestionIdx] = useState(0);
@@ -55,10 +80,11 @@ export const CommandAndLayoutBar: React.FC<CommandAndLayoutBarProps> = ({
   useEffect(() => {
     try {
       window.localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(history.slice(0, 20)));
+      window.localStorage.setItem(HISTORY_LOG_STORAGE_KEY, JSON.stringify(historyLog.slice(0, 40)));
     } catch {
       // ignore storage errors
     }
-  }, [history]);
+  }, [history, historyLog]);
 
   useEffect(() => {
     if (!focused) return;
@@ -90,6 +116,9 @@ export const CommandAndLayoutBar: React.FC<CommandAndLayoutBarProps> = ({
       suggestions[0];
     if (!match) return;
     const ok = onRunCommand(match.id, match.label);
+    const now = new Date();
+    const time = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
+    setHistoryLog((prev) => [{ label: match.label, commandId: match.id, time, ok }, ...prev].slice(0, 40));
     if (ok) {
       setHistory((prev) => [match.label, ...prev.filter((h) => h !== match.label)].slice(0, 20));
       setInput('');
@@ -202,7 +231,86 @@ export const CommandAndLayoutBar: React.FC<CommandAndLayoutBarProps> = ({
               <CornerDownLeft className="w-3 h-3" />
             </button>
           )}
+          {onOpenCommandPalette && (
+            <button
+              type="button"
+              onClick={onOpenCommandPalette}
+              title="Open Command Palette (Ctrl+K)"
+              aria-label="Open Command Palette"
+              className="h-5 w-5 rounded border border-[var(--vm-border)] bg-[var(--vm-bg-app)] flex items-center justify-center text-[var(--vm-text-muted)] hover:text-sky-400 shrink-0"
+            >
+              <Search className="w-2.5 h-2.5" />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              setHistoryOpen((v) => !v);
+              setFocused(false);
+            }}
+            title="Toggle Command History Log"
+            aria-label="Toggle Command History"
+            className={`h-5 px-1 rounded border flex items-center gap-0.5 text-[10px] shrink-0 transition-colors ${
+              historyOpen
+                ? 'border-sky-500/50 bg-sky-500/20 text-sky-300'
+                : 'border-[var(--vm-border)] bg-[var(--vm-bg-app)] text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)]'
+            }`}
+          >
+            <History className="w-2.5 h-2.5" />
+            {historyLog.length > 0 && <span className="font-mono">{historyLog.length}</span>}
+          </button>
         </div>
+
+        {/* Expandable Command History Log Popover */}
+        {historyOpen && (
+          <div className="fixed bottom-14 right-3 z-[92] w-80 rounded-lg border border-[var(--vm-border)] bg-[var(--vm-bg-panel)] shadow-2xl overflow-hidden">
+            <div className="px-3 py-1.5 border-b border-[var(--vm-border)] bg-[var(--vm-bg-app)] flex items-center justify-between">
+              <span className="text-[11px] font-semibold flex items-center gap-1.5">
+                <History className="w-3 h-3 text-sky-400" />
+                <span>Command History ({historyLog.length})</span>
+              </span>
+              {historyLog.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHistoryLog([]);
+                    setHistory([]);
+                  }}
+                  className="text-[10px] text-rose-400 hover:underline flex items-center gap-1"
+                >
+                  <Trash2 className="w-2.5 h-2.5" />
+                  <span>Clear</span>
+                </button>
+              )}
+            </div>
+            <div className="max-h-56 overflow-y-auto divide-y divide-[var(--vm-border)]/40">
+              {historyLog.length === 0 ? (
+                <div className="px-3 py-6 text-center text-[11px] text-[var(--vm-text-muted)]">
+                  No commands executed yet.
+                </div>
+              ) : (
+                historyLog.map((entry, idx) => (
+                  <button
+                    key={`${entry.commandId}-${entry.time}-${idx}`}
+                    type="button"
+                    onClick={() => {
+                      const found = commands.find((c) => c.id === entry.commandId);
+                      execute(found);
+                      setHistoryOpen(false);
+                    }}
+                    className="w-full px-3 py-1.5 text-left text-[11px] flex items-center justify-between gap-2 hover:bg-[var(--vm-bg-elevated)] transition-colors"
+                  >
+                    <span className="truncate flex items-center gap-1.5">
+                      <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${entry.ok ? 'bg-emerald-400' : 'bg-amber-400'}`} />
+                      <span className="truncate">{entry.label}</span>
+                    </span>
+                    <span className="text-[10px] font-mono text-[var(--vm-text-muted)] shrink-0">{entry.time}</span>
+                  </button>
+                ))
+              )}
+            </div>
+          </div>
+        )}
 
         {/* Autocomplete & Recent Commands Popover */}
         {focused && (

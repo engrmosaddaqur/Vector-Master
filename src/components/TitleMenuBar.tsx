@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { getToolModifierHint, SHAPE_DIALOG_LABELS } from '../tools/universalToolSystem';
+import { SHAPE_DIALOG_LABELS } from '../tools/universalToolSystem';
 import {
   AlignCenter,
   AlignCenterHorizontal,
@@ -3017,12 +3017,6 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
               >
                 Exact Size…
               </button>
-            )}
-
-            {getToolModifierHint(activeTool) && (
-              <span className="hidden xl:inline-flex items-center border-l border-[var(--vm-border)] pl-2 text-[10px] text-[var(--vm-text-muted)] whitespace-nowrap">
-                {getToolModifierHint(activeTool)}
-              </span>
             )}
           </div>
 

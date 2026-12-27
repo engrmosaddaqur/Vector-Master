@@ -58,6 +58,12 @@ import {
 import { createPatternFromObjects } from '../engine/patternEngine';
 import { propagateGlobalSwatchToDoc } from '../engine/recolorEngine';
 import { DEFAULT_PERSPECTIVE_SETTINGS } from '../engine/perspectiveEngine';
+import {
+  computeCenteredArtboardFitZoom,
+  computeCenteredArtboardView,
+  computeCenteredPanForBounds,
+  estimateCanvasViewportSize,
+} from '../engine/viewportCulling';
 import { QrErrorCorrectionLevel, QrModuleStyle } from '../engine/qrEngine';
 import { VectorGridPattern } from '../engine/vectorGridEngine';
 import {
@@ -97,6 +103,7 @@ import {
   VectorObject,
   ViewSettings,
   WarpPresetId,
+  WorkspaceMode,
 } from '../engine/types';
 import {
   DEFAULT_PREFERENCES,
@@ -316,11 +323,20 @@ export function useVectorEditor() {
   selectedIdsRef.current = selectedIds;
 
   const [preferences, setPreferences] = useState<EditorPreferences>(() => loadPreferences());
-  const [view, setView] = useState<ViewSettings>({
-    zoom: 0.62,
-    panX: 0,
-    panY: 0,
-    showRulers: true,
+  const [view, setView] = useState<ViewSettings>(() => {
+    const ab = initialDoc.artboards.find((a) => a.id === initialDoc.activeArtboardId) ?? initialDoc.artboards[0];
+    const vp =
+      typeof window !== 'undefined'
+        ? estimateCanvasViewportSize(window.innerWidth, window.innerHeight, preferences.workspaceMode, true)
+        : { width: 1080, height: 720 };
+    const centered = ab
+      ? computeCenteredArtboardView(ab, vp.width, vp.height)
+      : { zoom: 0.62, panX: 0, panY: 0 };
+    return {
+      zoom: centered.zoom,
+      panX: 0,
+      panY: 0,
+      showRulers: true,
     showGuides: true,
     lockGuides: false,
     showSmartGuides: true,
@@ -342,7 +358,8 @@ export function useVectorEditor() {
     showEdges: true,
     presentationMode: false,
     viewMode: 'preview',
-    livePaintGapSize: 'medium',
+      livePaintGapSize: 'medium',
+    };
   });
 
   const [openPanels, setOpenPanels] = useState<PanelId[]>([
@@ -3022,36 +3039,70 @@ export function useVectorEditor() {
     setPanelFocusNonce((n) => n + 1);
   }, []);
 
+  const measureCanvasViewport = useCallback(
+    (showRulers: boolean, workspaceMode: WorkspaceMode = preferences.workspaceMode) => {
+      if (typeof document !== 'undefined') {
+        const el = document.querySelector('[data-vm-canvas-viewport="true"]');
+        if (el) {
+          const rect = el.getBoundingClientRect();
+          const rulerOffset = showRulers ? 24 : 0;
+          if (rect.width >= 120 && rect.height >= 120) {
+            return {
+              width: Math.max(120, rect.width - rulerOffset),
+              height: Math.max(120, rect.height - rulerOffset),
+            };
+          }
+        }
+      }
+      if (typeof window !== 'undefined') {
+        return estimateCanvasViewportSize(window.innerWidth, window.innerHeight, workspaceMode, showRulers);
+      }
+      return { width: 1080, height: 720 };
+    },
+    [preferences.workspaceMode]
+  );
+
   const resetWorkspace = useCallback(() => {
     setOpenPanels(['properties', 'layers', 'color', 'swatches', 'stroke', 'align', 'pathfinder', 'gradient']);
     setActiveRightPanel('properties');
     setPanelFocusNonce((n) => n + 1);
     setPreferences((p) => ({ ...p, workspaceMode: 'standard' }));
-    setView((v) => ({ ...v, zoom: 0.62, panX: 0, panY: 0, presentationMode: false }));
-  }, []);
+    setView((v) => {
+      const vp = measureCanvasViewport(v.showRulers, 'standard');
+      const centered = activeArtboard
+        ? computeCenteredArtboardView(activeArtboard, vp.width, vp.height)
+        : { zoom: 0.62, panX: 0, panY: 0 };
+      return { ...v, zoom: centered.zoom, panX: 0, panY: 0, presentationMode: false };
+    });
+  }, [activeArtboard, measureCanvasViewport]);
 
   const zoomToFit = useCallback(() => {
     const ab = activeArtboard;
     if (!ab) return;
-    const isMobileViewport = window.innerWidth < 768;
-    const availW = Math.max(240, window.innerWidth - (isMobileViewport ? 96 : preferences.workspaceMode === 'beginner' ? 320 : 420));
-    const availH = Math.max(240, window.innerHeight - (isMobileViewport ? 130 : 160));
-    const z = Math.min(availW / ab.width, availH / ab.height) * 0.85;
-    setView((v) => ({ ...v, zoom: Math.max(0.05, Math.min(8, Number(z.toFixed(2)))), panX: 0, panY: 0 }));
-  }, [activeArtboard, preferences.workspaceMode]);
+    setView((v) => {
+      const vp = measureCanvasViewport(v.showRulers);
+      const centered = computeCenteredArtboardView(ab, vp.width, vp.height);
+      return { ...v, zoom: centered.zoom, panX: 0, panY: 0 };
+    });
+  }, [activeArtboard, measureCanvasViewport]);
 
   const zoomToSelection = useCallback(() => {
     const bounds = getSelectionBounds(selectedObjects);
-    if (!bounds) {
+    if (!bounds || !activeArtboard) {
       zoomToFit();
       return;
     }
-    const isMobileViewport = window.innerWidth < 768;
-    const availW = Math.max(240, window.innerWidth - (isMobileViewport ? 96 : 440));
-    const availH = Math.max(240, window.innerHeight - (isMobileViewport ? 130 : 200));
-    const z = Math.min(availW / bounds.width, availH / bounds.height) * 0.7;
-    setView((v) => ({ ...v, zoom: Math.max(0.1, Math.min(16, Number(z.toFixed(2)))) }));
-  }, [selectedObjects, zoomToFit]);
+    setView((v) => {
+      const vp = measureCanvasViewport(v.showRulers);
+      const zoom = computeCenteredArtboardFitZoom(bounds.width, bounds.height, vp.width, vp.height, {
+        paddingRatio: 0.7,
+        minZoom: 0.1,
+        maxZoom: 16,
+      });
+      const pan = computeCenteredPanForBounds(bounds, activeArtboard, zoom);
+      return { ...v, zoom, panX: pan.panX, panY: pan.panY };
+    });
+  }, [activeArtboard, measureCanvasViewport, selectedObjects, zoomToFit]);
 
   const resetPreferences = useCallback(() => setPreferences(DEFAULT_PREFERENCES), []);
 

@@ -1372,13 +1372,19 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     const el = containerRef.current;
     if (!el) return;
     let prevRect: { left: number; top: number; width: number; height: number; winW: number; winH: number } | null = null;
+    let settled = false;
+    const settleRaf = requestAnimationFrame(() => {
+      const r = el.getBoundingClientRect();
+      prevRect = { left: r.left, top: r.top, width: r.width, height: r.height, winW: window.innerWidth, winH: window.innerHeight };
+      settled = true;
+    });
     const measure = () => {
       const r = el.getBoundingClientRect();
       const nextW = Math.max(100, r.width);
       const nextH = Math.max(100, r.height);
       const winW = window.innerWidth;
       const winH = window.innerHeight;
-      if (!prevRect || Math.abs(winW - prevRect.winW) >= 1 || Math.abs(winH - prevRect.winH) >= 1) {
+      if (!settled || !prevRect || Math.abs(winW - prevRect.winW) >= 1 || Math.abs(winH - prevRect.winH) >= 1) {
         prevRect = { left: r.left, top: r.top, width: r.width, height: r.height, winW, winH };
       } else {
         const dCenterX = r.left + r.width / 2 - (prevRect.left + prevRect.width / 2);
@@ -1401,7 +1407,10 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     measure();
     const ro = new ResizeObserver(measure);
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      cancelAnimationFrame(settleRaf);
+      ro.disconnect();
+    };
   }, [setView]);
 
   const clientToWorld = useCallback(
@@ -5871,6 +5880,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
   return (
     <div
       ref={containerRef}
+      data-vm-canvas-viewport="true"
       className="relative flex-1 h-full overflow-hidden bg-[var(--vm-bg-canvas-void)] select-none touch-none"
       onWheel={handleWheel}
       onDoubleClick={(e) => {
@@ -6055,7 +6065,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         }}
       >
         <div
-          className="relative pointer-events-none"
+          className="relative shrink-0 pointer-events-none"
           style={{
             width: activeArtboard.width,
             height: activeArtboard.height,

@@ -1,10 +1,14 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowUp,
+  ChevronRight,
   Download,
   ExternalLink,
   FileImage,
   FileText,
+  Folder,
   FolderOpen,
+  FolderPlus,
   Info,
   Search,
   X,
@@ -19,6 +23,17 @@ import {
   sanitizeSaveFilename,
 } from '../storage/localFileSaver';
 import { listProjectsFromStore } from '../storage/projectStorage';
+import {
+  VirtualFsState,
+  createVirtualFolder,
+  detectFileCollision,
+  getFolderBreadcrumbs,
+  listChildFolders,
+  loadVirtualFs,
+  saveVirtualFs,
+  upsertVirtualFile,
+} from '../storage/virtualFileSystem';
+import { ConfirmDialog } from './ShellFeedback';
 
 export interface SaveDialogExtraOptions {
   scale: number;
@@ -89,6 +104,12 @@ export const SaveFileDialog: React.FC<SaveFileDialogProps> = ({
   const [transparentBg, setTransparentBg] = useState<boolean>(true);
   const [allArtboards, setAllArtboards] = useState<boolean>(false);
   const [includePrintMarks, setIncludePrintMarks] = useState<boolean>(false);
+  const [vfs, setVfs] = useState<VirtualFsState>(() => loadVirtualFs());
+  const [currentFolderId, setCurrentFolderId] = useState<string | null>('fld_projects');
+  const [creatingFolder, setCreatingFolder] = useState(false);
+  const [newFolderName, setNewFolderName] = useState('');
+  const [folderError, setFolderError] = useState<string | null>(null);
+  const [overwriteTarget, setOverwriteTarget] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -101,6 +122,11 @@ export const SaveFileDialog: React.FC<SaveFileDialogProps> = ({
     setSearchQuery('');
     setSelectedProjectId(null);
     setTransparentBg(initialFormat === 'png' || initialFormat === 'webp');
+    setVfs(loadVirtualFs());
+    setCreatingFolder(false);
+    setNewFolderName('');
+    setFolderError(null);
+    setOverwriteTarget(null);
     void listProjectsFromStore()
       .then((rows) => setSavedProjects(rows))
       .catch(() => setSavedProjects([]));
@@ -145,8 +171,14 @@ export const SaveFileDialog: React.FC<SaveFileDialogProps> = ({
     }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
+  const executeSave = () => {
+    const updatedVfs = upsertVirtualFile(vfs, {
+      name: finalFilename,
+      folderId: currentFolderId,
+      format,
+    });
+    setVfs(updatedVfs);
+    saveVirtualFs(updatedVfs);
     onConfirmSave(finalFilename, format, canTryPicker, {
       scale,
       quality: quality / 100,
@@ -155,6 +187,38 @@ export const SaveFileDialog: React.FC<SaveFileDialogProps> = ({
       includePrintMarks,
     });
   };
+
+  const handleCreateFolder = () => {
+    const res = createVirtualFolder(vfs, currentFolderId, newFolderName);
+    if (res.error || !res.folder) {
+      setFolderError(res.error ?? 'Unable to create folder.');
+      return;
+    }
+    setVfs(res.state);
+    saveVirtualFs(res.state);
+    setCurrentFolderId(res.folder.id);
+    setCreatingFolder(false);
+    setNewFolderName('');
+    setFolderError(null);
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const vfsCollision = detectFileCollision(vfs, currentFolderId, finalFilename);
+    const projectCollision = savedProjects.some(
+      (p) =>
+        p.name.trim().toLowerCase() === finalFilename.replace(/\.[a-z0-9]+$/i, '').trim().toLowerCase() ||
+        p.name.trim().toLowerCase() === finalFilename.trim().toLowerCase()
+    );
+    if (vfsCollision || (mode !== 'save' && projectCollision)) {
+      setOverwriteTarget(finalFilename);
+      return;
+    }
+    executeSave();
+  };
+
+  const breadcrumbs = getFolderBreadcrumbs(vfs, currentFolderId);
+  const childFolders = listChildFolders(vfs, currentFolderId);
 
   const renderFormatIcon = () => {
     if (meta.category === 'raster') return <FileImage className="w-4 h-4 text-emerald-400 shrink-0" />;
@@ -363,27 +427,108 @@ export const SaveFileDialog: React.FC<SaveFileDialogProps> = ({
             </div>
           )}
 
-          {/* Real Saved Projects in Browser Storage */}
+          {/* Directory Breadcrumb, Folder Browser & Saved Projects */}
           <div className="rounded-lg border border-neutral-700/80 overflow-hidden bg-[#17181b]">
-            <div className="px-3 py-2 border-b border-neutral-700/70 flex items-center justify-between gap-2 bg-[#1c1e22]">
-              <span className="text-[11px] font-medium text-neutral-300">
-                Saved Projects in Browser ({savedProjects.length})
-              </span>
-              <div className="flex items-center gap-1.5 px-2 h-6 rounded bg-[#131417] border border-neutral-700">
-                <Search className="w-3 h-3 text-neutral-500" />
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Filter..."
-                  className="w-28 text-[11px] bg-transparent outline-none text-neutral-200 placeholder:text-neutral-500"
-                />
+            <div className="px-3 py-2 border-b border-neutral-700/70 flex flex-wrap items-center justify-between gap-2 bg-[#1c1e22]">
+              <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                <button
+                  type="button"
+                  disabled={currentFolderId === null}
+                  onClick={() => {
+                    const cur = vfs.folders.find((f) => f.id === currentFolderId);
+                    setCurrentFolderId(cur?.parentId ?? null);
+                  }}
+                  title="Up one folder"
+                  className="h-6 w-6 rounded border border-neutral-700 bg-[#141518] flex items-center justify-center text-neutral-300 hover:bg-neutral-800 disabled:opacity-35 shrink-0"
+                >
+                  <ArrowUp className="w-3 h-3" />
+                </button>
+                <div className="flex items-center gap-0.5 text-[11px] overflow-x-auto no-scrollbar min-w-0">
+                  {breadcrumbs.map((c, idx) => (
+                    <React.Fragment key={c.id ?? 'root'}>
+                      {idx > 0 && <ChevronRight className="w-3 h-3 text-neutral-500 shrink-0" />}
+                      <button
+                        type="button"
+                        onClick={() => setCurrentFolderId(c.id)}
+                        className={`px-1 rounded whitespace-nowrap hover:bg-neutral-700/60 ${
+                          idx === breadcrumbs.length - 1 ? 'text-sky-400 font-medium' : 'text-neutral-300'
+                        }`}
+                      >
+                        {c.name}
+                      </button>
+                    </React.Fragment>
+                  ))}
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span className="text-[10px] text-neutral-400 hidden sm:inline mr-1">
+                  Saved Projects in Browser ({savedProjects.length})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCreatingFolder(true);
+                    setFolderError(null);
+                  }}
+                  className="h-6 px-2 rounded border border-neutral-700 bg-[#141518] hover:bg-neutral-800 text-[10.5px] text-neutral-200 flex items-center gap-1"
+                >
+                  <FolderPlus className="w-3 h-3 text-amber-400" />
+                  <span>New Folder</span>
+                </button>
+                <div className="flex items-center gap-1.5 px-2 h-6 rounded bg-[#131417] border border-neutral-700">
+                  <Search className="w-3 h-3 text-neutral-500" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Filter..."
+                    className="w-24 text-[11px] bg-transparent outline-none text-neutral-200 placeholder:text-neutral-500"
+                  />
+                </div>
               </div>
             </div>
+            {creatingFolder && (
+              <div className="px-3 py-1.5 bg-sky-500/10 border-b border-sky-500/30 flex flex-wrap items-center gap-2 text-[11px]">
+                <input
+                  type="text"
+                  autoFocus
+                  value={newFolderName}
+                  onChange={(e) => {
+                    setNewFolderName(e.target.value);
+                    setFolderError(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleCreateFolder();
+                    } else if (e.key === 'Escape') {
+                      setCreatingFolder(false);
+                    }
+                  }}
+                  placeholder="New folder name..."
+                  className="h-6 px-2 rounded border border-neutral-600 bg-[#141518] text-white outline-none focus:border-sky-400"
+                />
+                <button
+                  type="button"
+                  onClick={handleCreateFolder}
+                  className="h-6 px-2.5 rounded bg-sky-600 hover:bg-sky-500 text-white font-medium"
+                >
+                  Create
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCreatingFolder(false)}
+                  className="h-6 px-2 text-neutral-400 hover:text-white"
+                >
+                  Cancel
+                </button>
+                {folderError && <span className="text-rose-400">{folderError}</span>}
+              </div>
+            )}
             <div className="max-h-36 overflow-y-auto">
-              {filteredProjects.length === 0 ? (
+              {childFolders.length === 0 && filteredProjects.length === 0 ? (
                 <div className="py-5 text-center text-[11px] text-neutral-500">
-                  No previously saved projects found.
+                  Empty folder — save here or create a subfolder.
                 </div>
               ) : (
                 <table className="w-full text-left text-[11px] border-collapse">
@@ -395,6 +540,24 @@ export const SaveFileDialog: React.FC<SaveFileDialogProps> = ({
                     </tr>
                   </thead>
                   <tbody>
+                    {childFolders.map((folder) => (
+                      <tr
+                        key={folder.id}
+                        onClick={() => setCurrentFolderId(folder.id)}
+                        className="cursor-pointer border-b border-neutral-800/50 hover:bg-white/5 text-neutral-200"
+                      >
+                        <td className="py-1.5 px-3 truncate">
+                          <div className="flex items-center gap-2 truncate">
+                            <Folder className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                            <span className="truncate font-medium">{folder.name}</span>
+                          </div>
+                        </td>
+                        <td className="py-1.5 px-2 text-neutral-400 font-mono text-[10px]">
+                          {formatDateShort(folder.createdAt)}
+                        </td>
+                        <td className="py-1.5 px-2 text-neutral-400 text-right text-[10px]">Folder</td>
+                      </tr>
+                    ))}
                     {filteredProjects.map((proj) => (
                       <tr
                         key={proj.id}
@@ -478,6 +641,18 @@ export const SaveFileDialog: React.FC<SaveFileDialogProps> = ({
           </div>
         </div>
       </form>
+      <ConfirmDialog
+        open={Boolean(overwriteTarget)}
+        title="Overwrite Existing File?"
+        message={`A file named "${overwriteTarget ?? ''}" already exists in this folder. Replace it with the current document?`}
+        variant="warning"
+        confirmLabel="Overwrite"
+        onCancel={() => setOverwriteTarget(null)}
+        onConfirm={() => {
+          setOverwriteTarget(null);
+          executeSave();
+        }}
+      />
     </div>
   );
 };

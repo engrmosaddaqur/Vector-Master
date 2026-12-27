@@ -6911,7 +6911,7 @@ test('PDF Complete UI Architecture: Ribbon, Standard Toolbar, Modular Toolbars, 
 
   const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
   assert.ok(
-    appSrc.includes('<StudioRibbon') &&
+    !appSrc.includes('<StudioRibbon') &&
       appSrc.includes('<ModularToolbarsDock') &&
       appSrc.includes('<CommandAndLayoutBar') &&
       appSrc.includes('togglePinTab') &&
@@ -6919,7 +6919,7 @@ test('PDF Complete UI Architecture: Ribbon, Standard Toolbar, Modular Toolbars, 
       appSrc.includes('hoveredTabPreview') &&
       appSrc.includes('transparencyGrid') &&
       appSrc.includes('cursorCoords'),
-    'App.tsx must wire Ribbon, Modular Toolbars, Command/Layout Bar, Tab Pin/Reorder/Preview, Transparency Grid, and live cursor coordinates'
+    'App.tsx must unmount StudioRibbon while keeping Modular Toolbars, Command/Layout Bar, Tab Pin/Reorder/Preview, Transparency Grid, and live cursor coordinates'
   );
 });
 
@@ -7571,6 +7571,110 @@ test('Phase 29: Roadmap Suite (Live Distort, Per-Corner Radii, Worker Bridge, Ve
   const ymlSrc = fs.readFileSync(path.resolve('electron-builder.yml'), 'utf8');
   assert.ok(ymlSrc.includes('mac:') && ymlSrc.includes('linux:') && ymlSrc.includes('signAndEditExecutable: true'));
   assert.ok(fs.existsSync(path.resolve('tests/e2e/vector-master.spec.mjs')));
+});
+
+test('Default canvas position is centered in viewport', async () => {
+  const vc = await import('../src/engine/viewportCulling');
+
+  // 1. Fit view always centers at (0, 0) for square, wide, tall, and mobile viewports
+  const desktopSq = vc.computeCenteredArtboardView({ width: 1080, height: 1080 }, 1300, 720);
+  assert.equal(desktopSq.panX, 0);
+  assert.equal(desktopSq.panY, 0);
+  assert.ok(1080 * desktopSq.zoom <= 1300 && 1080 * desktopSq.zoom <= 720);
+
+  const wide = vc.computeCenteredArtboardView({ width: 1920, height: 1080 }, 1000, 600);
+  assert.equal(wide.panX, 0);
+  assert.equal(wide.panY, 0);
+  assert.ok(1920 * wide.zoom <= 1000 && 1080 * wide.zoom <= 600);
+
+  const mobile = vc.computeCenteredArtboardView({ width: 1080, height: 1080 }, 340, 560);
+  assert.equal(mobile.panX, 0);
+  assert.equal(mobile.panY, 0);
+  assert.ok(1080 * mobile.zoom <= 340);
+
+  // 2. Selection centering math places artboard center at (0,0) and offsets off-center selections
+  const ab = { x: 0, y: 0, width: 1000, height: 800 };
+  const abPan = vc.computeCenteredPanForBounds(ab, ab, 0.8);
+  assert.deepEqual(abPan, { panX: 0, panY: 0 });
+  const offPan = vc.computeCenteredPanForBounds({ x: 100, y: 100, width: 200, height: 100 }, ab, 1);
+  assert.deepEqual(offPan, { panX: 300, panY: 250 });
+
+  // 3. Stage wrapper prevents flex shrink so oversized artboards stay centered and ResizeObserver guards initial settle
+  const canvasSrc = fs.readFileSync(path.resolve('src/canvas/VectorCanvas.tsx'), 'utf8');
+  assert.ok(canvasSrc.includes('data-vm-canvas-viewport="true"'));
+  assert.ok(canvasSrc.includes('relative shrink-0 pointer-events-none'));
+  assert.ok(canvasSrc.includes('!settled || !prevRect'));
+
+  // 4. Editor hook and App new-tab flow use centered view helpers
+  const editorSrc = fs.readFileSync(path.resolve('src/app/useVectorEditor.ts'), 'utf8');
+  assert.ok(editorSrc.includes('computeCenteredArtboardView') && editorSrc.includes('computeCenteredPanForBounds'));
+  const appSrc = fs.readFileSync(path.resolve('src/App.tsx'), 'utf8');
+  assert.ok(appSrc.includes('computeCenteredArtboardView(targetAb'));
+});
+
+test('Master UI/UX Architecture: Virtual FS, Open/Save Dialogs, Toasts, Confirmations, Command Palette & Window Manager', async () => {
+  const vfs = await import('../src/storage/virtualFileSystem');
+
+  // 1. Virtual FS folder creation, breadcrumbs, duplicate guard, collision detection & filtering
+  let state = vfs.createDefaultVirtualFs();
+  const created = vfs.createVirtualFolder(state, 'fld_projects', 'Client Logos');
+  assert.equal(created.error, undefined);
+  assert.ok(created.folder);
+  state = created.state;
+  const dup = vfs.createVirtualFolder(state, 'fld_projects', 'client logos');
+  assert.ok(dup.error, 'Duplicate folder names in same directory must be rejected');
+
+  const crumbs = vfs.getFolderBreadcrumbs(state, created.folder!.id);
+  assert.deepEqual(
+    crumbs.map((c) => c.name),
+    ['Workspace', 'My Projects', 'Client Logos']
+  );
+
+  state = vfs.upsertVirtualFile(state, { name: 'logo.svg', folderId: created.folder!.id, format: 'svg' });
+  state = vfs.upsertVirtualFile(state, { name: 'poster.vmp', folderId: created.folder!.id, format: 'vmp' });
+  assert.ok(vfs.detectFileCollision(state, created.folder!.id, 'LOGO.SVG'));
+  assert.equal(vfs.detectFileCollision(state, created.folder!.id, 'missing.svg'), null);
+  assert.equal(vfs.filterFilesByExtensions(state.files, ['svg']).length, 1);
+
+  const afterDel = vfs.deleteVirtualFolder(state, created.folder!.id);
+  assert.equal(afterDel.folders.some((f) => f.id === created.folder!.id), false);
+  assert.ok(afterDel.files.every((f) => f.folderId === null), 'Deleting a folder moves files safely to root');
+
+  // 2. Display environment helper returns sane dimensions & DPR
+  const disp = vfs.detectDisplayEnvironment();
+  assert.ok(disp.viewportWidth > 0 && disp.viewportHeight > 0 && disp.devicePixelRatio >= 1);
+
+  // 3. Component & App wiring verification
+  const feedbackSrc = fs.readFileSync(path.resolve('src/components/ShellFeedback.tsx'), 'utf8');
+  assert.ok(feedbackSrc.includes('export const ToastHost') && feedbackSrc.includes('export const ConfirmDialog') && feedbackSrc.includes('export const SearchableDropdown'));
+
+  const openSrc = fs.readFileSync(path.resolve('src/components/OpenFileDialog.tsx'), 'utf8');
+  assert.ok(openSrc.includes('Directory Breadcrumb') && openSrc.includes('New Folder') && openSrc.includes('File type filter'));
+
+  const saveSrc = fs.readFileSync(path.resolve('src/components/SaveFileDialog.tsx'), 'utf8');
+  assert.ok(saveSrc.includes('Overwrite Existing File?') && saveSrc.includes('New Folder') && saveSrc.includes('getFolderBreadcrumbs'));
+
+  const paletteSrc = fs.readFileSync(path.resolve('src/components/CommandPaletteModal.tsx'), 'utf8');
+  assert.ok(paletteSrc.includes('FLATTENED_MENU_COMMANDS_LIST') && paletteSrc.includes('ALL_TOOLS'));
+
+  const cmdBarSrc = fs.readFileSync(path.resolve('src/components/CommandAndLayoutBar.tsx'), 'utf8');
+  assert.ok(cmdBarSrc.includes('Command History') && cmdBarSrc.includes('onOpenCommandPalette'));
+
+  const ribbonSrc = fs.readFileSync(path.resolve('src/components/StudioRibbon.tsx'), 'utf8');
+  assert.ok(ribbonSrc.includes('STD_ORDER_STORAGE_KEY') && ribbonSrc.includes('moveStdItem') && ribbonSrc.includes('Quick Access Toolbar'));
+
+  const wmSrc = fs.readFileSync(path.resolve('src/components/WorkspaceWindowManagerModal.tsx'), 'utf8');
+  assert.ok(wmSrc.includes('Multi-Monitor') && wmSrc.includes('Remember Bounds') && wmSrc.includes('Export JSON'));
+
+  const appSrc = fs.readFileSync(path.resolve('src/App.tsx'), 'utf8');
+  assert.ok(
+    appSrc.includes('<OpenFileDialog') &&
+      appSrc.includes('<CommandPaletteModal') &&
+      appSrc.includes('<WorkspaceWindowManagerModal') &&
+      appSrc.includes('<ConfirmDialog') &&
+      appSrc.includes('<ToastHost') &&
+      appSrc.includes('Unsaved Changes')
+  );
 });
 
 async function runAll() {

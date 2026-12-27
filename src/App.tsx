@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { DrawMode, useVectorEditor } from './app/useVectorEditor';
 import { VectorCanvas } from './canvas/VectorCanvas';
+import { computeCenteredArtboardView, estimateCanvasViewportSize } from './engine/viewportCulling';
 import { MobileWorkspace } from './components/MobileWorkspace';
 import { PresetTemplateModal } from './components/PresetTemplateModal';
 import { PrintStudioModal } from './components/PrintStudioModal';
@@ -22,10 +23,13 @@ import { StudioModalType, StudioModals } from './components/StudioModals';
 import { CrashRecoveryDialog } from './components/CrashRecoveryDialog';
 import { PreferencesDialog } from './components/PreferencesDialog';
 import { SaveDialogExtraOptions, SaveFileDialog } from './components/SaveFileDialog';
+import { OpenFileDialog } from './components/OpenFileDialog';
+import { CommandPaletteModal } from './components/CommandPaletteModal';
+import { ConfirmDialog, ToastHost, ToastItem } from './components/ShellFeedback';
+import { WorkspaceWindowManagerModal, saveWindowBoundsSnapshot } from './components/WorkspaceWindowManagerModal';
 import { UnifiedExportDialog } from './components/UnifiedExportDialog';
 import { TemplateStudioModal, TemplateStudioTab } from './components/TemplateStudioModal';
 import { ContextRibbon } from './components/ContextRibbon';
-import { StudioRibbon } from './components/StudioRibbon';
 import {
   DEFAULT_MODULAR_TOOLBARS,
   ModularToolbarConfig,
@@ -723,12 +727,28 @@ export default function App() {
   }, []);
 
   const [ribbonCollapsed, setRibbonCollapsed] = useState<boolean>(false);
-  const [pdfRibbonCollapsed, setPdfRibbonCollapsed] = useState<boolean>(false);
-  const [showStandardToolbar, setShowStandardToolbar] = useState<boolean>(true);
   const [transparencyGrid, setTransparencyGrid] = useState<boolean>(false);
   const [layoutViewMode, setLayoutViewMode] = useState<'model' | 'layout'>('model');
   const [cursorCoords, setCursorCoords] = useState<{ x: number; y: number } | null>(null);
   const [notifications, setNotifications] = useState<Array<{ id: string; text: string; time: string }>>([]);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [openFileDialog, setOpenFileDialog] = useState<{ open: boolean; mode: 'open' | 'import' }>({
+    open: false,
+    mode: 'open',
+  });
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [windowManagerOpen, setWindowManagerOpen] = useState(false);
+  const [pendingCloseTabId, setPendingCloseTabId] = useState<string | null>(null);
+  const pushToast = useCallback(
+    (message: string, variant: ToastItem['variant'] = 'info', title?: string) => {
+      const id = `toast_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      setToasts((prev) => [{ id, message, variant, title }, ...prev].slice(0, 4));
+      window.setTimeout(() => {
+        setToasts((prev) => prev.filter((t) => t.id !== id));
+      }, variant === 'error' ? 5500 : 3200);
+    },
+    []
+  );
   const [draggedTabId, setDraggedTabId] = useState<string | null>(null);
   const [hoveredTabPreview, setHoveredTabPreview] = useState<{
     tabId: string;
@@ -799,7 +819,31 @@ export default function App() {
     const now = new Date();
     const time = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
     setNotifications((prev) => [{ id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, text: msg, time }, ...prev].slice(0, 25));
-  }, [editor.statusMessage]);
+    const lower = msg.toLowerCase();
+    if (lower.includes('saved') || lower.includes('exported') || lower.includes('restored') || lower.includes('applied')) {
+      pushToast(msg, 'success');
+    } else if (lower.includes('error') || lower.includes('failed') || lower.includes('invalid') || lower.includes('unable')) {
+      pushToast(msg, 'error');
+    } else if (lower.includes('warning') || lower.includes('conflict') || lower.includes('discarded')) {
+      pushToast(msg, 'warning');
+    }
+  }, [editor.statusMessage, pushToast]);
+
+  // Persist window bounds cleanly on resize
+  useEffect(() => {
+    let timer: number | null = null;
+    const onResize = () => {
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        saveWindowBoundsSnapshot();
+      }, 450);
+    };
+    window.addEventListener('resize', onResize);
+    return () => {
+      if (timer !== null) window.clearTimeout(timer);
+      window.removeEventListener('resize', onResize);
+    };
+  }, []);
   const [customFontFamilies, setCustomFontFamilies] = useState<string[]>([]);
   const [activeEditingMode, setActiveEditingMode] = useState<EditingMode>(() => {
     try {
@@ -1091,7 +1135,18 @@ export default function App() {
             snapshot: structuredClone(newDoc),
           },
         ];
-        const freshView: ViewSettings = { ...editor.view, zoom: 1, panX: 0, panY: 0 };
+        const targetAb = newDoc.artboards.find((a) => a.id === newDoc.activeArtboardId) ?? newDoc.artboards[0];
+        const canvasEl = document.querySelector('[data-vm-canvas-viewport="true"]');
+        const canvasRect = canvasEl?.getBoundingClientRect();
+        const rulerOffset = editor.view.showRulers ? 24 : 0;
+        const vp =
+          canvasRect && canvasRect.width >= 120 && canvasRect.height >= 120
+            ? { width: Math.max(120, canvasRect.width - rulerOffset), height: Math.max(120, canvasRect.height - rulerOffset) }
+            : estimateCanvasViewportSize(window.innerWidth, window.innerHeight, editor.preferences.workspaceMode, editor.view.showRulers);
+        const centered = targetAb
+          ? computeCenteredArtboardView(targetAb, vp.width, vp.height)
+          : { zoom: 0.62, panX: 0, panY: 0 };
+        const freshView: ViewSettings = { ...editor.view, zoom: centered.zoom, panX: 0, panY: 0 };
         setTabs((prev) => [
           ...prev.map((t) =>
             t.tabId === activeTabId
@@ -1134,6 +1189,7 @@ export default function App() {
       editor.doc,
       editor.history,
       editor.historyIndex,
+      editor.preferences.workspaceMode,
       editor.selectedIds,
       editor.view,
       hydrateTabState,
@@ -1190,7 +1246,7 @@ export default function App() {
     ]
   );
 
-  const closeTab = useCallback(
+  const finalizeCloseTab = useCallback(
     (targetTabId: string) => {
       const remaining = tabs.filter((t) => t.tabId !== targetTabId);
       if (remaining.length === 0) {
@@ -1214,6 +1270,23 @@ export default function App() {
       }
     },
     [activeTabId, hydrateTabState, tabs]
+  );
+
+  const closeTab = useCallback(
+    (targetTabId: string) => {
+      const targetTab = tabs.find((t) => t.tabId === targetTabId);
+      const isDirty = targetTab
+        ? targetTabId === activeTabId
+          ? editor.historyIndex > 0
+          : targetTab.historyIndex > 0
+        : false;
+      if (isDirty) {
+        setPendingCloseTabId(targetTabId);
+        return;
+      }
+      finalizeCloseTab(targetTabId);
+    },
+    [activeTabId, editor.historyIndex, finalizeCloseTab, tabs]
   );
 
   const openDocumentInTabRef = useRef(openDocumentInTab);
@@ -1694,9 +1767,14 @@ export default function App() {
         setPresetModal({ open: true, tab: 'documents' });
         return;
       }
+      if (mod && (key === 'k' || (e.shiftKey && key === 'p'))) {
+        e.preventDefault();
+        setCommandPaletteOpen((v) => !v);
+        return;
+      }
       if (mod && key === 'o') {
         e.preventDefault();
-        openVmpInputRef.current?.click();
+        setOpenFileDialog({ open: true, mode: 'open' });
         return;
       }
       if (mod && key === 'e') {
@@ -2534,7 +2612,7 @@ export default function App() {
           setPresetModal({ open: true, tab: 'projects' });
           break;
         case 'file:open':
-          void triggerNativeOpenOrInput(openVmpInputRef, true);
+          setOpenFileDialog({ open: true, mode: 'open' });
           break;
         case 'file:save':
           await performLocalSave('save');
@@ -4321,66 +4399,6 @@ export default function App() {
             />
           )}
 
-          {/* PDF Complete UI Architecture: Collapsible 9-Tab Ribbon & Customizable Standard Toolbar */}
-          {!editor.view.presentationMode && !isHomeView && (
-            <StudioRibbon
-              doc={editor.doc}
-              selectedObjects={editor.selectedObjects}
-              activeTool={editor.activeTool}
-              view={editor.view}
-              setView={editor.setView}
-              transparencyGrid={transparencyGrid}
-              onToggleTransparencyGrid={() => setTransparencyGrid((v) => !v)}
-              collapsed={pdfRibbonCollapsed}
-              onToggleCollapse={() => setPdfRibbonCollapsed((v) => !v)}
-              showStandardToolbar={showStandardToolbar}
-              onToggleStandardToolbar={() => setShowStandardToolbar((v) => !v)}
-              canUndo={editor.historyIndex > 0}
-              canRedo={editor.historyIndex < editor.history.length - 1}
-              onUndo={editor.undo}
-              onRedo={editor.redo}
-              onSelectTool={(t) => {
-                editor.setActiveTool(t);
-                setIsHomeView(false);
-              }}
-              onAction={handleMenuAction}
-              onCommitDoc={editor.commitDoc}
-              onAlign={(mode, toArtboard) => editor.alignSelected(mode, Boolean(toArtboard))}
-              onDistribute={(mode) => editor.distributeSelected(mode)}
-              onFitArtboard={editor.zoomToFit}
-              onFitSelection={() => {
-                const b = getSelectionBounds(editor.selectedObjects);
-                if (!b) return;
-                const zoom = Math.max(0.2, Math.min(4, Math.min(800 / Math.max(40, b.width), 500 / Math.max(40, b.height))));
-                editor.setView((v) => ({ ...v, zoom }));
-                editor.setStatusMessage('Fit Selection');
-              }}
-              onOpenPanel={(pid) => editor.focusPanel(pid)}
-              onOpenQrModal={() => setQrModalState({ open: true, targetPosition: null })}
-              onToggleModularToolbar={handleToggleModularToolbar}
-              modularToolbarVisible={{
-                drawing: modularToolbars.drawing.visible,
-                modify: modularToolbars.modify.visible,
-                annotation: modularToolbars.annotation.visible,
-              }}
-              onAddArtboard={() => {
-                editor.addArtboard();
-                setLayoutViewMode('layout');
-              }}
-              onQuickSaveFormat={(fmt) => {
-                setSaveDialogState({
-                  open: true,
-                  mode: fmt === 'vmpack' ? 'export-vmpack' : 'save-as',
-                  initialName: editor.doc.name || 'Untitled',
-                  initialFormat: fmt,
-                });
-              }}
-              onApplyDistortEffect={(eff) => {
-                editor.applyPathDistortEffect(eff);
-              }}
-            />
-          )}
-
           {/* Phase 4: Context-Aware Ribbon (Mode & Selection Dynamic Sub-bar) */}
           {!editor.view.presentationMode && !isHomeView && (
             <ContextRibbon
@@ -4933,6 +4951,7 @@ export default function App() {
                             editor.setStatusMessage(`Ran command: ${label}`);
                             return true;
                           }}
+                          onOpenCommandPalette={() => setCommandPaletteOpen(true)}
                         />
                       )}
                     </div>
@@ -5840,6 +5859,145 @@ export default function App() {
           editor.setStatusMessage(`Broadcasted document to room #${collabRoomId}`);
         }}
         onStatus={editor.setStatusMessage}
+      />
+
+      <OpenFileDialog
+        open={openFileDialog.open}
+        mode={openFileDialog.mode}
+        hasRecovery={crashSessions.length > 0}
+        onOpenRecovery={() => {
+          setOpenFileDialog((p) => ({ ...p, open: false }));
+          setCrashDialogOpen(true);
+        }}
+        onCancel={() => setOpenFileDialog((p) => ({ ...p, open: false }))}
+        onOpenProjectId={(projectId, name) => {
+          setOpenFileDialog((p) => ({ ...p, open: false }));
+          void loadProjectFromStore(projectId).then((loaded) => {
+            if (loaded) {
+              openDocumentInTab(loaded, `Open ${name}`);
+              pushToast(`Opened "${name}"`, 'success');
+            } else {
+              pushToast(`Could not load "${name}"`, 'error');
+            }
+          });
+        }}
+        onBrowseNativePicker={(mode) => {
+          setOpenFileDialog((p) => ({ ...p, open: false }));
+          if (mode === 'project') void triggerNativeOpenOrInput(openVmpInputRef, true);
+          else void triggerNativeOpenOrInput(importFileInputRef, false);
+        }}
+      />
+
+      <CommandPaletteModal
+        open={commandPaletteOpen}
+        onClose={() => setCommandPaletteOpen(false)}
+        onRunMenuAction={(actionId) => void handleMenuAction(actionId)}
+        onSelectTool={(toolId) => editor.setActiveTool(toolId)}
+        onFocusPanel={(panelId) => editor.focusPanel(panelId)}
+        onApplyPresetWorkspace={applyPresetWorkspace}
+        onOpenWindowManager={() => setWindowManagerOpen(true)}
+        onOpenFileDialog={() => setOpenFileDialog({ open: true, mode: 'open' })}
+        onToggleTheme={() => editor.setPreferences((p) => ({ ...p, theme: p.theme === 'dark' ? 'light' : 'dark' }))}
+        recentProjects={recentProjects}
+        onOpenRecentProject={(projectId, name) => {
+          void loadProjectFromStore(projectId).then((loaded) => {
+            if (loaded) openDocumentInTab(loaded, `Open ${name}`);
+          });
+        }}
+        onRecordHistory={(label) => editor.setStatusMessage(`Executed: ${label}`)}
+      />
+
+      <WorkspaceWindowManagerModal
+        open={windowManagerOpen}
+        onClose={() => setWindowManagerOpen(false)}
+        activePanelId={editor.activeRightPanel}
+        customWorkspaces={editor.preferences.customWorkspaces ?? []}
+        onSaveCustomWorkspace={saveCustomWorkspace}
+        onApplyCustomWorkspace={applyCustomWorkspace}
+        onDeleteCustomWorkspace={deleteCustomWorkspace}
+        onApplyPresetWorkspace={applyPresetWorkspace}
+        onResetWorkspace={() => {
+          handleRestoreAllPanels();
+          editor.resetWorkspace();
+          pushToast('Workspace reset to default layout.', 'info');
+        }}
+        onMoveActivePanelToZone={(zone) => {
+          handleMovePanelToZone(editor.activeRightPanel, zone);
+          pushToast(`Moved ${editor.activeRightPanel} panel to ${zone}.`, 'info');
+        }}
+        onSetAllDocksPinned={(pinned) => {
+          setFourSideDock((prev) => ({
+            ...prev,
+            pinned: { left: pinned, right: pinned, top: pinned, bottom: pinned },
+          }));
+          pushToast(pinned ? 'Pinned all docked panels.' : 'Set all docks to auto-hide.', 'info');
+        }}
+        onSetAllDocksCollapsed={(collapsed) => {
+          setFourSideDock((prev) => ({
+            ...prev,
+            collapsed: { left: collapsed, right: collapsed, top: collapsed, bottom: collapsed },
+          }));
+          setPanelsCollapsed(collapsed);
+        }}
+        onExportLayoutsJson={() => {
+          const payload = JSON.stringify(
+            {
+              version: 1,
+              exportedAt: new Date().toISOString(),
+              customWorkspaces: editor.preferences.customWorkspaces ?? [],
+              dockState: fourSideDock,
+            },
+            null,
+            2
+          );
+          const blob = new Blob([payload], { type: 'application/json' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = 'vector-master-layouts.json';
+          a.click();
+          URL.revokeObjectURL(url);
+          pushToast('Exported custom workspace layouts JSON.', 'success');
+        }}
+        onImportLayoutsJson={(raw) => {
+          const parsed = JSON.parse(raw) as { customWorkspaces?: CustomWorkspacePreset[] };
+          if (!parsed || !Array.isArray(parsed.customWorkspaces)) {
+            throw new Error('Invalid workspace layout file format.');
+          }
+          editor.setPreferences((p) => ({
+            ...p,
+            customWorkspaces: [...(p.customWorkspaces ?? []), ...(parsed.customWorkspaces ?? [])],
+          }));
+          pushToast(`Imported ${parsed.customWorkspaces.length} workspace layout(s).`, 'success');
+        }}
+      />
+
+      <ConfirmDialog
+        open={Boolean(pendingCloseTabId)}
+        title="Unsaved Changes"
+        message={`Save changes to "${tabs.find((t) => t.tabId === pendingCloseTabId)?.doc.name ?? editor.doc.name}" before closing this tab?`}
+        variant="warning"
+        confirmLabel="Save & Close"
+        secondaryLabel="Discard Changes"
+        cancelLabel="Cancel"
+        onCancel={() => setPendingCloseTabId(null)}
+        onSecondary={() => {
+          if (pendingCloseTabId) finalizeCloseTab(pendingCloseTabId);
+          setPendingCloseTabId(null);
+        }}
+        onConfirm={() => {
+          const targetId = pendingCloseTabId;
+          setPendingCloseTabId(null);
+          void editor.saveCurrentProject().then(() => {
+            if (targetId) finalizeCloseTab(targetId);
+            pushToast('Saved project and closed tab.', 'success');
+          });
+        }}
+      />
+
+      <ToastHost
+        toasts={toasts}
+        onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}
       />
     </>
   );

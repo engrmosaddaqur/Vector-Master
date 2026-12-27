@@ -1,4 +1,4 @@
-import { VectorObject } from './types';
+import { VectorObject, WorkspaceMode } from './types';
 
 export interface WorldViewportRect {
   minX: number;
@@ -91,3 +91,80 @@ export function isObjectVisibleInViewport(
   const b = getConservativeObjectBounds(obj);
   return b.maxX >= viewport.minX && b.minX <= viewport.maxX && b.maxY >= viewport.minY && b.minY <= viewport.maxY;
 }
+
+export interface CenteredViewResult {
+  zoom: number;
+  panX: number;
+  panY: number;
+}
+
+export function estimateCanvasViewportSize(
+  windowWidth: number,
+  windowHeight: number,
+  workspaceMode: WorkspaceMode = 'standard',
+  showRulers = true
+): { width: number; height: number } {
+  const isMobile = windowWidth < 768;
+  const chromeW = isMobile ? 24 : workspaceMode === 'beginner' ? 96 : 104;
+  const chromeH = isMobile ? 130 : 156;
+  const rulerOffset = showRulers ? 24 : 0;
+  return {
+    width: Math.max(200, windowWidth - chromeW - rulerOffset),
+    height: Math.max(200, windowHeight - chromeH - rulerOffset),
+  };
+}
+
+export function computeCenteredArtboardFitZoom(
+  artboardWidth: number,
+  artboardHeight: number,
+  viewportWidth: number,
+  viewportHeight: number,
+  options?: { paddingRatio?: number; minZoom?: number; maxZoom?: number }
+): number {
+  const paddingRatio = options?.paddingRatio ?? 0.85;
+  const minZoom = options?.minZoom ?? 0.05;
+  const maxZoom = options?.maxZoom ?? 8;
+  const safeAbW = Math.max(1, artboardWidth);
+  const safeAbH = Math.max(1, artboardHeight);
+  const safeVpW = Math.max(120, viewportWidth);
+  const safeVpH = Math.max(120, viewportHeight);
+  const raw = Math.min(safeVpW / safeAbW, safeVpH / safeAbH) * paddingRatio;
+  return Math.max(minZoom, Math.min(maxZoom, Number(raw.toFixed(2))));
+}
+
+export function computeCenteredArtboardView(
+  artboard: { width: number; height: number },
+  viewportWidth: number,
+  viewportHeight: number,
+  options?: { paddingRatio?: number; minZoom?: number; maxZoom?: number }
+): CenteredViewResult {
+  return {
+    zoom: computeCenteredArtboardFitZoom(
+      artboard.width,
+      artboard.height,
+      viewportWidth,
+      viewportHeight,
+      options
+    ),
+    panX: 0,
+    panY: 0,
+  };
+}
+
+export function computeCenteredPanForBounds(
+  bounds: { x: number; y: number; width: number; height: number },
+  activeArtboard: { x: number; y: number; width: number; height: number },
+  zoom: number
+): { panX: number; panY: number } {
+  const abCenterX = activeArtboard.x + activeArtboard.width / 2;
+  const abCenterY = activeArtboard.y + activeArtboard.height / 2;
+  const targetCenterX = bounds.x + bounds.width / 2;
+  const targetCenterY = bounds.y + bounds.height / 2;
+  const panX = (abCenterX - targetCenterX) * zoom;
+  const panY = (abCenterY - targetCenterY) * zoom;
+  return {
+    panX: Math.abs(panX) < 0.001 ? 0 : panX,
+    panY: Math.abs(panY) < 0.001 ? 0 : panY,
+  };
+}
+

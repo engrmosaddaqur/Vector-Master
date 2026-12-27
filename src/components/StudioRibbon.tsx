@@ -122,6 +122,9 @@ const STANDARD_TOOLBAR_ITEMS: Array<{ id: StandardToolbarItemId; label: string }
 ];
 
 const STD_STORAGE_KEY = 'vm_standard_toolbar_v1';
+const STD_ORDER_STORAGE_KEY = 'vm_standard_toolbar_order_v1';
+
+const DEFAULT_STD_ORDER: StandardToolbarItemId[] = STANDARD_TOOLBAR_ITEMS.map((i) => i.id);
 
 const DEFAULT_STD_VISIBLE: Record<StandardToolbarItemId, boolean> = {
   new: true,
@@ -149,6 +152,23 @@ function loadStdToolbarVisibility(): Record<StandardToolbarItemId, boolean> {
     return { ...DEFAULT_STD_VISIBLE, ...parsed };
   } catch {
     return DEFAULT_STD_VISIBLE;
+  }
+}
+
+function loadStdToolbarOrder(): StandardToolbarItemId[] {
+  try {
+    const raw = window.localStorage.getItem(STD_ORDER_STORAGE_KEY);
+    if (!raw) return DEFAULT_STD_ORDER;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return DEFAULT_STD_ORDER;
+    const valid = new Set(DEFAULT_STD_ORDER);
+    const cleaned = parsed.filter((id): id is StandardToolbarItemId => valid.has(id));
+    for (const def of DEFAULT_STD_ORDER) {
+      if (!cleaned.includes(def)) cleaned.push(def);
+    }
+    return cleaned;
+  } catch {
+    return DEFAULT_STD_ORDER;
   }
 }
 
@@ -224,16 +244,33 @@ export const StudioRibbon: React.FC<StudioRibbonProps> = ({
   const [stdVisible, setStdVisible] = useState<Record<StandardToolbarItemId, boolean>>(() =>
     typeof window !== 'undefined' ? loadStdToolbarVisibility() : DEFAULT_STD_VISIBLE
   );
+  const [stdOrder, setStdOrder] = useState<StandardToolbarItemId[]>(() =>
+    typeof window !== 'undefined' ? loadStdToolbarOrder() : DEFAULT_STD_ORDER
+  );
   const [customOpen, setCustomOpen] = useState(false);
   const customRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     try {
       window.localStorage.setItem(STD_STORAGE_KEY, JSON.stringify(stdVisible));
+      window.localStorage.setItem(STD_ORDER_STORAGE_KEY, JSON.stringify(stdOrder));
     } catch {
       // ignore storage errors
     }
-  }, [stdVisible]);
+  }, [stdVisible, stdOrder]);
+
+  const moveStdItem = (id: StandardToolbarItemId, dir: -1 | 1) => {
+    setStdOrder((prev) => {
+      const idx = prev.indexOf(id);
+      if (idx === -1) return prev;
+      const nextIdx = idx + dir;
+      if (nextIdx < 0 || nextIdx >= prev.length) return prev;
+      const copy = [...prev];
+      const [item] = copy.splice(idx, 1);
+      copy.splice(nextIdx, 0, item);
+      return copy;
+    });
+  };
 
   useEffect(() => {
     if (!customOpen) return;
@@ -1066,7 +1103,7 @@ export const StudioRibbon: React.FC<StudioRibbonProps> = ({
           className="h-8 px-2 bg-[var(--vm-bg-app)] flex items-center justify-between gap-1 overflow-x-auto no-scrollbar"
         >
           <div className="flex items-center gap-0.5 min-w-0">
-            {STANDARD_TOOLBAR_ITEMS.map((item) => renderStdItem(item.id))}
+            {stdOrder.map((id) => renderStdItem(id))}
           </div>
 
           <div ref={customRef} className="relative shrink-0">
@@ -1081,31 +1118,60 @@ export const StudioRibbon: React.FC<StudioRibbonProps> = ({
             </button>
 
             {customOpen && (
-              <div className="fixed right-3 top-[120px] z-[90] w-56 rounded-lg border border-[var(--vm-border)] bg-[var(--vm-bg-panel)] shadow-2xl p-2 space-y-1 vm-menu-pop-right">
+              <div className="fixed right-3 top-[120px] z-[90] w-64 rounded-lg border border-[var(--vm-border)] bg-[var(--vm-bg-panel)] shadow-2xl p-2 space-y-1 vm-menu-pop-right">
                 <div className="text-[11px] font-semibold text-[var(--vm-text-primary)] px-1 pb-1 border-b border-[var(--vm-border)]">
-                  Standard Toolbar Buttons
+                  Quick Access Toolbar
                 </div>
                 <div className="max-h-60 overflow-y-auto space-y-0.5 pt-1">
-                  {STANDARD_TOOLBAR_ITEMS.map((item) => (
-                    <label
-                      key={item.id}
-                      className="flex items-center justify-between px-1.5 py-1 rounded text-[11px] text-[var(--vm-text-secondary)] hover:bg-[var(--vm-bg-elevated)] cursor-pointer"
-                    >
-                      <span>{item.label}</span>
-                      <input
-                        type="checkbox"
-                        checked={Boolean(stdVisible[item.id])}
-                        onChange={(e) =>
-                          setStdVisible((prev) => ({ ...prev, [item.id]: e.target.checked }))
-                        }
-                        className="accent-sky-500"
-                      />
-                    </label>
-                  ))}
+                  {stdOrder.map((id, idx) => {
+                    const meta = STANDARD_TOOLBAR_ITEMS.find((i) => i.id === id);
+                    if (!meta) return null;
+                    return (
+                      <div
+                        key={id}
+                        className="flex items-center justify-between gap-1 px-1.5 py-1 rounded text-[11px] text-[var(--vm-text-secondary)] hover:bg-[var(--vm-bg-elevated)]"
+                      >
+                        <label className="flex items-center gap-2 flex-1 min-w-0 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(stdVisible[id])}
+                            onChange={(e) =>
+                              setStdVisible((prev) => ({ ...prev, [id]: e.target.checked }))
+                            }
+                            className="accent-sky-500"
+                          />
+                          <span className="truncate">{meta.label}</span>
+                        </label>
+                        <div className="flex items-center gap-0.5 shrink-0">
+                          <button
+                            type="button"
+                            disabled={idx === 0}
+                            title="Move Up"
+                            onClick={() => moveStdItem(id, -1)}
+                            className="px-1 py-0.5 rounded text-[10px] hover:bg-[var(--vm-bg-app)] disabled:opacity-30"
+                          >
+                            ↑
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === stdOrder.length - 1}
+                            title="Move Down"
+                            onClick={() => moveStdItem(id, 1)}
+                            className="px-1 py-0.5 rounded text-[10px] hover:bg-[var(--vm-bg-app)] disabled:opacity-30"
+                          >
+                            ↓
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
                 <button
                   type="button"
-                  onClick={() => setStdVisible(DEFAULT_STD_VISIBLE)}
+                  onClick={() => {
+                    setStdVisible(DEFAULT_STD_VISIBLE);
+                    setStdOrder(DEFAULT_STD_ORDER);
+                  }}
                   className="w-full mt-1 py-1 text-[10px] font-medium text-sky-400 hover:bg-sky-500/10 rounded"
                 >
                   Reset to Default
