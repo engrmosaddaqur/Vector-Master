@@ -221,6 +221,9 @@ import {
 } from '../src/engine/editorialTextEngine';
 import { deformPathWithPuppetPins } from '../src/engine/puppetWarpEngine';
 import { BUILTIN_ACTIONS, executeActionMacroOnDoc } from '../src/engine/actionsEngine';
+import { analyzeDocumentHealth } from '../src/engine/documentHealthEngine';
+import { formatMixedNumeric, resolveMixedValue } from '../src/app/multiSelectValues';
+import { auditThemeContrast, hexContrastRatio, THEME_TOKEN_SETS } from '../src/engine/contrastAudit';
 
 let passed = 0;
 const queue: Array<{ name: string; fn: () => void | Promise<void> }> = [];
@@ -6898,11 +6901,13 @@ test('PDF Complete UI Architecture: Ribbon Removed, Modular Toolbars, Layout Tab
 
   const titleSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/TitleMenuBar.tsx'), 'utf8');
   assert.ok(
-    titleSrc.includes('Notification Center') &&
-      titleSrc.includes('Help & Support') &&
-      titleSrc.includes('Classic Workspace') &&
-      titleSrc.includes('Advanced Designer'),
-    'TitleMenuBar must expose Notification Center, Help & Support, Quick Save status, and PDF workspace presets'
+    !titleSrc.includes('Notification Center') &&
+      !titleSrc.includes('Help & Support') &&
+      !titleSrc.includes('Classic Workspace') &&
+      !titleSrc.includes('Search tools & commands...') &&
+      titleSrc.includes('Switch Dark / Light Theme') &&
+      titleSrc.includes('Close Application'),
+    'TitleMenuBar must keep the clean minimal menu bar with Theme and Window controls'
   );
 
   const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
@@ -7996,6 +8001,508 @@ test('Auto collab deltas, live menu/rail shortcut badges, panel error boundaries
   assert.equal((dxf.match(/LWPOLYLINE/g) ?? []).length, 2, 'DXF must preserve both vector shapes');
   const pdfBytes = buildNativePdfBytes(rtDoc, [], false);
   assert.ok(pdfBytes.byteLength > 800, 'Native PDF must emit non-trivial vector document bytes');
+});
+
+test('Decoupled SVG Thumbnails, Variable Font SVG Export, DocumentHealthModal, Mixed Helpers, Contrast Audit & 1,000-Object Stress Benchmark', () => {
+  // 1. Standalone svgThumbnails.ts has zero heavy PDF/raster/zip imports
+  const thumbSrc = fs.readFileSync(path.resolve('src/export/svgThumbnails.ts'), 'utf8');
+  for (const banned of ['jspdf', 'pdf-lib', 'html2canvas', 'canvg', 'fflate', './exportEngine']) {
+    assert.ok(!thumbSrc.includes(banned), `svgThumbnails.ts must not import ${banned}`);
+  }
+  const startupCallers = [
+    'src/App.tsx',
+    'src/components/StartWorkspace.tsx',
+    'src/storage/projectStorage.ts',
+    'src/presets/templatesData.ts',
+    'src/engine/vmPackage.ts',
+    'src/engine/templateMetaStore.ts',
+    'src/components/TemplateStudioModal.tsx',
+  ];
+  for (const relPath of startupCallers) {
+    const src = fs.readFileSync(path.resolve(relPath), 'utf8');
+    assert.ok(src.includes('svgThumbnails'), `${relPath} must import renderDocumentThumbnailSvg from svgThumbnails`);
+  }
+
+  // Namespaced gradient thumbnail output
+  const gradDoc = createNewDocument({ name: 'Thumb Grad', width: 400, height: 300, starterContent: false });
+  gradDoc.gradients['grad_hero'] = {
+    id: 'grad_hero',
+    name: 'Hero',
+    type: 'linear',
+    angle: 45,
+    stops: [
+      { id: 'gs_1', offset: 0, color: '#0EA5E9', opacity: 1 },
+      { id: 'gs_2', offset: 1, color: '#8B5CF6', opacity: 1 },
+    ],
+  };
+  const gr = createVectorObject('rect', gradDoc.layers[0].id, {
+    x: 20,
+    y: 20,
+    width: 200,
+    height: 120,
+    fill: { type: 'gradient', color: '#0EA5E9', gradientId: 'grad_hero' },
+  });
+  gradDoc.objects[gr.id] = gr;
+  gradDoc.layers[0].objectIds.push(gr.id);
+  const thumbSvg = renderDocumentThumbnailSvg(gradDoc);
+  assert.ok(thumbSvg.includes('<svg') && thumbSvg.includes('thumb_') && thumbSvg.includes('grad_hero'));
+
+  // 2. Variable font axes & OpenType features exported into SVG text
+  const vfDoc = createNewDocument({ name: 'VarFont SVG', width: 500, height: 300, starterContent: false });
+  const vfText = createVectorObject('text', vfDoc.layers[0].id, {
+    x: 24,
+    y: 40,
+    width: 300,
+    height: 80,
+    text: 'Variable Type',
+    fontFamily: 'Plus Jakarta Sans',
+    fontSize: 36,
+    fontWeight: 400,
+    fontVariationAxes: { wght: 650, wdth: 110, opsz: 32 },
+    openTypeFeatures: { ligatures: true, smallCaps: true },
+  });
+  vfDoc.objects[vfText.id] = vfText;
+  vfDoc.layers[0].objectIds.push(vfText.id);
+  const vfSvg = serializeArtboardToSvg(vfDoc, vfDoc.artboards[0], [], false);
+  assert.ok(vfSvg.includes('font-weight="650"'), 'SVG text must prefer fontVariationAxes.wght for font-weight');
+  assert.ok(vfSvg.includes('font-variation-settings:'), 'SVG text must emit font-variation-settings');
+  assert.ok(vfSvg.includes('&quot;wght&quot; 650') || vfSvg.includes('"wght" 650'));
+  assert.ok(vfSvg.includes('font-feature-settings:'), 'SVG text must emit font-feature-settings');
+  assert.ok(vfSvg.includes('font-variant-caps: small-caps'), 'SVG text must emit font-variant-caps');
+
+  // 3. DocumentHealthModal uses useFocusTrap & is wired into App, CommandPalette & StudioStatusIndicators
+  const healthModalSrc = fs.readFileSync(path.resolve('src/components/DocumentHealthModal.tsx'), 'utf8');
+  assert.ok(healthModalSrc.includes('useFocusTrap'));
+  assert.ok(healthModalSrc.includes('Remove Broken Image'));
+  assert.ok(healthModalSrc.includes('Assign Noto Sans'));
+  assert.ok(healthModalSrc.includes('Simplify Heavy Path'));
+  assert.ok(fs.readFileSync(path.resolve('src/App.tsx'), 'utf8').includes('DocumentHealthModal'));
+  assert.ok(fs.readFileSync(path.resolve('src/components/CommandPaletteModal.tsx'), 'utf8').includes('onOpenDocumentHealth'));
+  assert.ok(fs.readFileSync(path.resolve('src/components/StudioStatusIndicators.tsx'), 'utf8').includes('onOpenHealth'));
+
+  // 4. Multi-select "Mixed" value helpers
+  const sel = [
+    { x: 10, opacity: 1, name: 'A' },
+    { x: 25, opacity: 1, name: 'B' },
+  ];
+  assert.deepEqual(resolveMixedValue(sel, (i) => i.opacity), { mixed: false, value: 1 });
+  assert.deepEqual(resolveMixedValue(sel, (i) => i.x), { mixed: true, value: undefined });
+  assert.equal(formatMixedNumeric(sel, (i) => i.x, 'px'), 'Mixed');
+  assert.equal(formatMixedNumeric(sel, (i) => i.opacity * 100, '%'), '100%');
+  assert.equal(formatMixedNumeric([], (i: { x: number }) => i.x, 'px'), '');
+
+  // 5. WCAG 2.1 contrast audit helper
+  assert.equal(hexContrastRatio('#ffffff', '#000000'), 21);
+  assert.equal(hexContrastRatio('#336699', '#336699'), 1);
+  const hcAudit = auditThemeContrast(THEME_TOKEN_SETS['high-contrast'], 'high-contrast');
+  assert.equal(hcAudit.allPassAA, true, 'High-contrast theme must pass WCAG AA across all token pairs');
+  assert.ok(auditThemeContrast(THEME_TOKEN_SETS.light, 'light').pairs.length === 10);
+  assert.ok(auditThemeContrast(THEME_TOKEN_SETS.dark, 'dark').pairs.length === 10);
+
+  // 6. Web CI includes Playwright Chromium install step
+  const ciText = fs.readFileSync(path.resolve('.github/workflows/web-ci.yml'), 'utf8');
+  assert.ok(ciText.includes('playwright install --with-deps chromium'));
+
+  // 7. 1,000-object stress benchmark (health audit + thumbnail SVG serialization)
+  const stressDoc = createNewDocument({ name: 'Stress 1000', width: 2000, height: 2000, starterContent: false });
+  const stressLayer = stressDoc.layers[0].id;
+  for (let i = 0; i < 1000; i++) {
+    const col = i % 40;
+    const row = Math.floor(i / 40);
+    const kind = i % 3 === 0 ? 'rect' : i % 3 === 1 ? 'ellipse' : 'text';
+    const obj = createVectorObject(kind, stressLayer, {
+      x: col * 48,
+      y: row * 48,
+      width: 36,
+      height: 36,
+      fill: { type: 'solid', color: i % 2 === 0 ? '#38BDF8' : '#F59E0B' },
+      ...(kind === 'text' ? { text: `T${i}`, fontFamily: 'Noto Sans', fontSize: 12 } : {}),
+    });
+    stressDoc.objects[obj.id] = obj;
+    stressDoc.layers[0].objectIds.push(obj.id);
+  }
+  const t0 = performance.now();
+  const stressHealth = analyzeDocumentHealth(stressDoc);
+  const stressThumb = renderDocumentThumbnailSvg(stressDoc);
+  const elapsedMs = performance.now() - t0;
+  assert.equal(stressHealth.objectCount, 1000);
+  assert.ok(stressThumb.length > 5000, '1,000-object thumbnail SVG must serialize all geometry');
+  assert.ok(elapsedMs < 2000, `1,000-object audit + thumbnail exceeded budget: ${elapsedMs.toFixed(1)}ms`);
+});
+
+test('Unicode PDF fontkit embedding, WCAG AA all-theme contrast, italic fonts, trimmed SW precache, Mixed panel wiring & extracted helpers', async () => {
+  // 1. All 3 themes pass WCAG AA contrast
+  for (const theme of ['light', 'dark', 'high-contrast'] as const) {
+    const audit = auditThemeContrast(THEME_TOKEN_SETS[theme], theme);
+    assert.equal(
+      audit.allPassAA,
+      true,
+      `Theme "${theme}" failed WCAG AA: ${audit.pairs
+        .filter((p) => !p.passesAA)
+        .map((p) => `${p.pair} (${p.ratio}:1, ${p.kind})`)
+        .join(', ')}`
+    );
+  }
+
+  // 2. All 12 italic font files exist & resolveBundledFontPath selects italic variants
+  const { resolveBundledFontPath } = await import('../src/engine/fontOutlineEngine.ts');
+  const italicFonts = [
+    'PlusJakartaSans-Italic.ttf',
+    'PlusJakartaSans-BoldItalic.ttf',
+    'DMSans-Italic.ttf',
+    'DMSans-BoldItalic.ttf',
+    'Inter-Italic.ttf',
+    'Inter-BoldItalic.ttf',
+    'PlayfairDisplay-Italic.ttf',
+    'PlayfairDisplay-BoldItalic.ttf',
+    'Merriweather-Italic.ttf',
+    'Merriweather-BoldItalic.ttf',
+    'Lora-Italic.ttf',
+    'Lora-BoldItalic.ttf',
+  ];
+  for (const f of italicFonts) {
+    assert.ok(fs.existsSync(path.resolve('public/fonts', f)), `Missing italic font ${f}`);
+  }
+  assert.equal(resolveBundledFontPath('Playfair Display', 400, 'italic'), '/fonts/PlayfairDisplay-Italic.ttf');
+  assert.equal(resolveBundledFontPath('Plus Jakarta Sans', 700, 'italic'), '/fonts/PlusJakartaSans-BoldItalic.ttf');
+  assert.equal(resolveBundledFontPath('Inter', 400, 'bold italic'), '/fonts/Inter-BoldItalic.ttf');
+
+  // 3. Service worker precaches core startup fonts only
+  const swSrc = fs.readFileSync(path.resolve('public/sw.js'), 'utf8');
+  const precacheMatch = swSrc.match(/PRECACHE_ASSETS\s*=\s*\[([\s\S]*?)\]/);
+  assert.ok(precacheMatch, 'public/sw.js must define PRECACHE_ASSETS');
+  const precacheBlock = precacheMatch[1];
+  assert.ok(!precacheBlock.includes('Merriweather'), 'Secondary font Merriweather must not be precached upfront');
+  assert.ok(!precacheBlock.includes('Oswald'), 'Secondary font Oswald must not be precached upfront');
+  assert.ok(!precacheBlock.includes('Italic'), 'Italic fonts must cache lazily, not in PRECACHE_ASSETS');
+  assert.ok(precacheBlock.includes('NotoSansBengali-Regular.ttf'));
+
+  // 4. Real PDF fontkit Unicode embedding (Italic Latin + Bangla)
+  const { PdfLibWriterAdapter } = await import('../src/export/pdfLibWriter.ts');
+  const writer = new PdfLibWriterAdapter();
+  await writer.createDocument({ title: 'Unicode Font Test', colorSpaceHint: 'sRGB' });
+  await writer.addPage(
+    {
+      pageIndex: 0,
+      artboardId: 'ab_1',
+      artboardName: 'Page 1',
+      dpi: 300,
+      mediaBox: { x: 0, y: 0, width: 595, height: 842 },
+      bleedBox: { x: 0, y: 0, width: 595, height: 842 },
+      trimBox: { x: 0, y: 0, width: 595, height: 842 },
+      cropMarks: [],
+      contentShift: { tx: 0, ty: 0 },
+      rasterizeEffects: false,
+      layers: [
+        {
+          id: 'layer_1',
+          name: 'Layer 1',
+          visible: true,
+          locked: false,
+          opacity: 1,
+          blendMode: 'normal',
+          children: [
+            {
+              id: 'txt_en',
+              type: 'text',
+              name: 'Italic Heading',
+              visible: true,
+              locked: false,
+              opacity: 1,
+              blendMode: 'normal',
+              transform: { tx: 48, ty: 80, sx: 1, sy: 1, rotationDeg: 0 },
+              appearance: {
+                fill: { type: 'color', color: { space: 'hex', hex: '#111827', alpha: 1 } },
+                effects: [],
+              },
+              text: {
+                content: 'Editorial Italic Type',
+                fontFamily: 'Playfair Display',
+                fontStyle: 'italic',
+                fontSize: 28,
+                align: 'left',
+              },
+            },
+            {
+              id: 'txt_bn',
+              type: 'text',
+              name: 'Bangla Title',
+              visible: true,
+              locked: false,
+              opacity: 1,
+              blendMode: 'normal',
+              transform: { tx: 48, ty: 140, sx: 1, sy: 1, rotationDeg: 0 },
+              appearance: {
+                fill: { type: 'color', color: { space: 'hex', hex: '#0F172A', alpha: 1 } },
+                effects: [],
+              },
+              text: {
+                content: 'ভেক্টর মাস্টার',
+                fontFamily: 'Plus Jakarta Sans',
+                fontStyle: 'normal',
+                fontSize: 24,
+                align: 'left',
+              },
+            },
+          ],
+        },
+      ],
+    },
+    { schemaVersion: '1.0.0', groups: [] }
+  );
+  const pdfOut = await writer.finalize();
+  const pdfHeader = new TextDecoder().decode(pdfOut.slice(0, 5));
+  assert.equal(pdfHeader, '%PDF-', 'PdfLibWriterAdapter output must start with %PDF-');
+  const { PDFDocument } = await import('pdf-lib');
+  const loadedPdf = await PDFDocument.load(pdfOut);
+  const unpacked = new TextDecoder('latin1').decode(await loadedPdf.save({ useObjectStreams: false }));
+  assert.ok(unpacked.includes('/FontFile2'), 'PDF must embed real TrueType FontFile2 streams');
+  assert.ok(unpacked.includes('/Identity-H'), 'PDF must use Identity-H CID encoding for Unicode text');
+  assert.ok(unpacked.includes('PlayfairDisplay-Italic'), 'PDF must embed PlayfairDisplay-Italic subset');
+  assert.ok(unpacked.includes('NotoSansBengali-Regular'), 'PDF must embed NotoSansBengali-Regular subset');
+
+  // 5. Design panels wire Mixed multi-select helpers
+  const corePanelSrc = fs.readFileSync(path.resolve('src/panels/CoreDesignPanels.tsx'), 'utf8');
+  assert.ok(corePanelSrc.includes('formatMixedNumeric') && corePanelSrc.includes('resolveMixedValue'));
+  const advPanelSrc = fs.readFileSync(path.resolve('src/panels/AdvancedPanels.tsx'), 'utf8');
+  assert.ok(advPanelSrc.includes('formatMixedNumeric'));
+
+  // 6. Extracted canvas geometry & document health action helpers
+  const { collectSubtreeIds, computeObjectWorldCenter, isPointInRectBounds } = await import(
+    '../src/canvas/canvasGeometry.ts'
+  );
+  const { removeObjectFromDraft, assignFallbackFontOnDraft, simplifyObjectPathOnDraft } = await import(
+    '../src/app/documentHealthActions.ts'
+  );
+  const hDoc = createNewDocument({ name: 'Helper Check', width: 600, height: 400, starterContent: false });
+  const layerId = hDoc.layers[0].id;
+  const child = createVectorObject('rect', layerId, { x: 10, y: 20, width: 100, height: 60 });
+  const group = createVectorObject('group', layerId, { x: 0, y: 0, width: 120, height: 100, childrenIds: [child.id] });
+  const txt = createVectorObject('text', layerId, { x: 150, y: 50, width: 200, height: 40, text: 'Hi', fontFamily: 'UnknownFont' });
+  const heavyPts = Array.from({ length: 30 }, (_, i) => ({
+    id: `p_${i}`,
+    x: i * 10,
+    y: i % 2 === 0 ? 50 : 50.5,
+    inX: i * 10,
+    inY: 50,
+    outX: i * 10,
+    outY: 50,
+    pointType: 'corner' as const,
+  }));
+  const heavy = createVectorObject('path', layerId, {
+    x: 0,
+    y: 0,
+    width: 300,
+    height: 100,
+    pathData: { closed: false, points: heavyPts },
+  });
+  hDoc.objects[child.id] = child;
+  hDoc.objects[group.id] = group;
+  hDoc.objects[txt.id] = txt;
+  hDoc.objects[heavy.id] = heavy;
+  hDoc.layers[0].objectIds.push(group.id, txt.id, heavy.id);
+
+  assert.deepEqual(collectSubtreeIds(group, hDoc.objects), [group.id, child.id]);
+  assert.deepEqual(computeObjectWorldCenter(child), { x: 60, y: 50 });
+  assert.equal(isPointInRectBounds({ x: 50, y: 40 }, child), true);
+  assert.equal(isPointInRectBounds({ x: 200, y: 40 }, child), false);
+
+  assert.equal(assignFallbackFontOnDraft(hDoc, txt.id, 'Noto Sans'), true);
+  assert.equal(hDoc.objects[txt.id].fontFamily, 'Noto Sans');
+  const simpStats = simplifyObjectPathOnDraft(hDoc, heavy.id, 4.0);
+  assert.ok(simpStats.before === 30 && simpStats.after < simpStats.before, 'Collinear heavy path must simplify');
+  assert.equal(removeObjectFromDraft(hDoc, child.id), true);
+  assert.equal(child.id in hDoc.objects, false);
+  assert.equal(group.childrenIds?.includes(child.id), false);
+});
+
+test('Native-style OpenFileDialog: preview helpers, SVG sanitization, sorting, filtering & dialog wiring', async () => {
+  const ofp = await import('../src/storage/openFilePreview.ts');
+
+  // 1. Extension, category & preview support detection
+  assert.equal(ofp.getFileExtension('poster.v2.SVG'), 'svg');
+  assert.equal(ofp.getFileExtension('README'), '');
+  assert.equal(ofp.classifyFileType('logo.vmp'), 'project');
+  assert.equal(ofp.classifyFileType('icon.svg'), 'svg');
+  assert.equal(ofp.classifyFileType('photo.webp'), 'raster');
+  assert.equal(ofp.classifyFileType('brochure.pdf'), 'pdf');
+  assert.equal(ofp.classifyFileType('blueprint.dxf'), 'vector');
+  assert.equal(ofp.getPreviewSupport('logo.vmp'), 'project-thumb');
+  assert.equal(ofp.getPreviewSupport('icon.svg'), 'svg');
+  assert.equal(ofp.getPreviewSupport('photo.png'), 'raster');
+  assert.equal(ofp.getPreviewSupport('doc.pdf'), 'pdf');
+  assert.equal(ofp.getPreviewSupport('data.json'), 'text');
+
+  // 2. File type filter matching
+  assert.equal(ofp.matchesFileFilter('design.vmp', 'project'), true);
+  assert.equal(ofp.matchesFileFilter('design.png', 'project'), false);
+  assert.equal(ofp.matchesFileFilter('photo.webp', 'raster'), true);
+  assert.equal(ofp.matchesFileFilter('logo.svg', 'svg'), true);
+  assert.equal(ofp.matchesFileFilter('anything.bin', 'any'), true);
+  assert.equal(ofp.matchesFileFilter('anything.bin', 'all'), false);
+
+  // 3. Human-readable file sizes
+  assert.equal(ofp.formatFileSize(512), '512 B');
+  assert.equal(ofp.formatFileSize(2048), '2.0 KB');
+  assert.equal(ofp.formatFileSize(2 * 1024 * 1024), '2.0 MB');
+  assert.equal(ofp.formatFileSize(undefined), '—');
+
+  // 4. Folders pinned first + multi-field sorting
+  const sortedByName = ofp.sortBrowserEntries(
+    [
+      { id: 'f1', name: 'beta.svg', isFolder: false, ext: 'svg', modifiedMs: 200, sizeValue: 50 },
+      { id: 'd1', name: 'Assets', isFolder: true, ext: '', modifiedMs: 100, sizeValue: 0 },
+      { id: 'f2', name: 'alpha.png', isFolder: false, ext: 'png', modifiedMs: 300, sizeValue: 900 },
+    ],
+    'name',
+    'asc'
+  );
+  assert.deepEqual(
+    sortedByName.map((x) => x.id),
+    ['d1', 'f2', 'f1'],
+    'Folders must stay pinned above files when sorting'
+  );
+  const sortedBySizeDesc = ofp.sortBrowserEntries(sortedByName, 'size', 'desc');
+  assert.deepEqual(sortedBySizeDesc.map((x) => x.id), ['d1', 'f2', 'f1']);
+
+  // 5. XSS-safe SVG preview sanitization & project metadata extraction
+  const dirtySvg = '<svg onload="alert(1)"><script>alert(2)</script><foreignObject><b>x</b></foreignObject><a href="javascript:evil()"><rect width="10" height="10"/></a></svg>';
+  const cleanSvg = ofp.sanitizePreviewSvg(dirtySvg);
+  assert.ok(!cleanSvg.includes('<script'), 'sanitizePreviewSvg must strip <script>');
+  assert.ok(!cleanSvg.includes('<foreignObject'), 'sanitizePreviewSvg must strip <foreignObject>');
+  assert.ok(!cleanSvg.includes('onload='), 'sanitizePreviewSvg must strip event handlers');
+  assert.ok(!cleanSvg.includes('javascript:'), 'sanitizePreviewSvg must strip javascript: hrefs');
+  assert.ok(ofp.svgTextToDataUrl(dirtySvg).startsWith('data:image/svg+xml;charset=utf-8,'));
+
+  const meta = ofp.extractProjectFileMeta(
+    JSON.stringify({ name: 'Brand Kit', artboards: [{ width: 1080, height: 1080 }], objects: { a: {}, b: {} } })
+  );
+  assert.deepEqual(meta, { name: 'Brand Kit', width: 1080, height: 1080, artboardCount: 1, objectCount: 2 });
+  assert.equal(ofp.extractProjectFileMeta('{bad json'), null);
+
+  // 6. OpenFileDialog component & App wiring assertions
+  const dlgSrc = fs.readFileSync(path.resolve('src/components/OpenFileDialog.tsx'), 'utf8');
+  const previewSrc = fs.readFileSync(path.resolve('src/components/OpenFilePreviewPane.tsx'), 'utf8');
+  assert.ok(dlgSrc.includes('useFocusTrap'), 'OpenFileDialog must trap focus');
+  assert.ok(dlgSrc.includes('Navigate back') && dlgSrc.includes('Navigate forward'), 'Must include Back/Forward navigation');
+  assert.ok(dlgSrc.includes('Directory Breadcrumb') && dlgSrc.includes('showDirectoryPicker'), 'Must include breadcrumbs and local directory picker');
+  assert.ok(dlgSrc.includes('OpenFilePreviewPane') && dlgSrc.includes('svgTextToDataUrl'), 'Must delegate live preview to OpenFilePreviewPane');
+  assert.ok(previewSrc.includes('File preview pane') && !previewSrc.includes('dangerouslySetInnerHTML'), 'OpenFilePreviewPane must render accessible, XSS-safe preview pane');
+  assert.ok(dlgSrc.includes('Thumbnail grid view') && dlgSrc.includes('Details list view'), 'Must support grid and list views');
+  assert.ok(dlgSrc.includes('onDrop={handleDropFiles}'), 'Must support drag-and-drop file staging');
+  assert.ok(!dlgSrc.includes('dangerouslySetInnerHTML'), 'Must never inject raw HTML/SVG into preview');
+  const appSrc = fs.readFileSync(path.resolve('src/App.tsx'), 'utf8');
+  assert.ok(appSrc.includes('onOpenLocalFile={'), 'App.tsx must wire onOpenLocalFile into OpenFileDialog');
+});
+
+test('102. Roadmap Upgrades: TitleMenuBar cleanup, CommandPalette actions, SaveFileDialog parity, mixed panels, HarfBuzz Bangla PDF outliner & dialog chunk', async () => {
+  // 1. TitleMenuBar dead state/imports removed
+  const titleBarSrc = fs.readFileSync(path.resolve('src/components/TitleMenuBar.tsx'), 'utf8');
+  assert.ok(!titleBarSrc.includes('searchResults'), 'TitleMenuBar must remove dead searchResults state');
+  assert.ok(!titleBarSrc.includes('notifOpen'), 'TitleMenuBar must remove dead notifOpen state');
+
+  // 2. Removed actions re-homed inside CommandPaletteModal & App
+  const paletteSrc = fs.readFileSync(path.resolve('src/components/CommandPaletteModal.tsx'), 'utf8');
+  const appSrc = fs.readFileSync(path.resolve('src/App.tsx'), 'utf8');
+  assert.ok(paletteSrc.includes('Local Version History Snapshots'), 'CommandPalette must expose Version History');
+  assert.ok(paletteSrc.includes('Live Collaboration Room'), 'CommandPalette must expose Live Collaboration Room');
+  assert.ok(paletteSrc.includes('Template Studio — Fill & Merge'), 'CommandPalette must expose Template Studio');
+  assert.ok(paletteSrc.includes('New from Templates Gallery'), 'CommandPalette must expose Templates Gallery');
+  assert.ok(
+    appSrc.includes('onOpenVersionHistory={') &&
+      appSrc.includes('onOpenLiveRoom={') &&
+      appSrc.includes('onOpenTemplateStudio={') &&
+      appSrc.includes('onOpenTemplates={'),
+    'App.tsx must wire all 4 re-homed quick actions into CommandPaletteModal'
+  );
+
+  // 3. SaveFileDialog native-style parity & App preview wiring
+  const saveSrc = fs.readFileSync(path.resolve('src/components/SaveFileDialog.tsx'), 'utf8');
+  assert.ok(saveSrc.includes('Navigate back') && saveSrc.includes('Navigate forward'), 'SaveFileDialog must have Back/Forward history');
+  assert.ok(saveSrc.includes('showDirectoryPicker'), 'SaveFileDialog must support local folder browsing');
+  assert.ok(saveSrc.includes('Thumbnail grid view') && saveSrc.includes('Details list view'), 'SaveFileDialog must toggle grid/list view');
+  assert.ok(saveSrc.includes('Overwrite Comparison') && saveSrc.includes('currentPreviewSvg'), 'SaveFileDialog must show preview and overwrite comparison pane');
+  assert.ok(!saveSrc.includes('dangerouslySetInnerHTML'), 'SaveFileDialog must never inject raw HTML/SVG');
+  assert.ok(appSrc.includes('currentPreviewSvg={saveDialogState.open ?'), 'App.tsx must lazily pass currentPreviewSvg to SaveFileDialog');
+
+  // 4. Multi-select "Mixed" values across ColorPanel, AppearancePanel, and CharacterParagraphPanel
+  const coreSrc = fs.readFileSync(path.resolve('src/panels/CoreDesignPanels.tsx'), 'utf8');
+  const advSrc = fs.readFileSync(path.resolve('src/panels/AdvancedPanels.tsx'), 'utf8');
+  assert.ok(coreSrc.includes('fillColorMixed') && coreSrc.includes("placeholder={activeColorMixed ? 'Mixed' : undefined}"), 'ColorPanel must indicate mixed colors');
+  assert.ok(advSrc.includes('blendModeMixed') && advSrc.includes('Mixed Objects ('), 'AppearancePanel must indicate mixed properties');
+  assert.ok(advSrc.includes('textFamilyMixed') && advSrc.includes('textSizeMixed') && advSrc.includes('textWeightMixed'), 'CharacterParagraphPanel must indicate mixed typography');
+
+  // 5. HarfBuzz Bangla PDF outliner + PdfLibWriterAdapter integration
+  const { containsBengaliScript, precomputeHarfBuzzPdfOutlines } = await import('../src/export/pdfBanglaOutliner');
+  const { PdfLibWriterAdapter } = await import('../src/export/pdfLibWriter');
+  const { PDFDocument } = await import('pdf-lib');
+
+  assert.equal(containsBengaliScript('বাংলা ডিজাইন'), true);
+  assert.equal(containsBengaliScript('Hello Vector'), false);
+
+  const writer = new PdfLibWriterAdapter({ outlineBengaliWithHarfBuzz: true });
+  await writer.createDocument({ title: 'Bangla Outline Test', colorSpaceHint: 'sRGB' });
+  await writer.addPage(
+    {
+      pageIndex: 0,
+      artboardId: 'ab_bn',
+      artboardName: 'Bangla',
+      dpi: 300,
+      mediaBox: { x: 0, y: 0, width: 400, height: 200 },
+      bleedBox: { x: 0, y: 0, width: 400, height: 200 },
+      trimBox: { x: 0, y: 0, width: 400, height: 200 },
+      cropMarks: [],
+      contentShift: { tx: 0, ty: 0 },
+      rasterizeEffects: false,
+      layers: [
+        {
+          id: 'layer_1',
+          name: 'Layer 1',
+          visible: true,
+          locked: false,
+          opacity: 1,
+          blendMode: 'normal',
+          children: [
+            {
+              id: 'txt_bn',
+              type: 'text',
+              name: 'Bangla Heading',
+              visible: true,
+              locked: false,
+              opacity: 1,
+              blendMode: 'normal',
+              transform: { tx: 24, ty: 40, sx: 1, sy: 1, rotationDeg: 0 },
+              appearance: {
+                fill: { type: 'color', color: { space: 'hex', hex: '#111827', alpha: 1 } },
+                effects: [],
+              },
+              text: {
+                content: 'বাংলা',
+                fontFamily: 'Noto Sans Bengali',
+                fontStyle: 'normal',
+                fontSize: 36,
+                lineHeight: 44,
+                letterSpacing: 0,
+                align: 'left',
+              },
+            },
+          ],
+        },
+      ],
+    },
+    { schemaVersion: '1.0.0', groups: [] }
+  );
+  const pdfBytes = await writer.finalize();
+  assert.equal(new TextDecoder('ascii').decode(pdfBytes.slice(0, 5)), '%PDF-', 'Output must be a valid PDF');
+  const loaded = await PDFDocument.load(pdfBytes);
+  const expanded = await loaded.save({ useObjectStreams: false });
+  const pdfAscii = new TextDecoder('latin1').decode(expanded);
+  assert.ok(pdfAscii.includes('/Pages') && pdfBytes.length > 800, 'PDF must contain valid page structure');
+  assert.equal(typeof precomputeHarfBuzzPdfOutlines, 'function');
+
+  // 6. Vite chunk splitting for dialogs
+  const viteSrc = fs.readFileSync(path.resolve('vite.config.ts'), 'utf8');
+  assert.ok(viteSrc.includes("return 'chunk-dialogs'"), 'vite.config.ts must split dialog modules into chunk-dialogs');
 });
 
 async function runAll() {

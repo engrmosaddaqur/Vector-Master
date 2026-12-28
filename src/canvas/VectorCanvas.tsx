@@ -134,6 +134,7 @@ import {
   SnapReferenceLine,
 } from '../engine/snapEngine';
 import { BBox, buildSpatialIndexFromBounds } from '../engine/spatialIndex';
+import { computeCenteredArtboardView } from '../engine/viewportCulling';
 import {
   AnchorPoint,
   Artboard,
@@ -152,21 +153,7 @@ import { ToolOptions } from '../app/useVectorEditor';
 import { GRADIENT_PRESETS, SHAPE_LIBRARY } from '../presets/presetsData';
 import { PerspectiveHandleTarget, PerspectiveOverlay, PerspectivePlaneHud } from './PerspectiveOverlay';
 import { RulersOverlay } from './RulersOverlay';
-
-function collectSubtreeIds(root: VectorObject, objects: Record<string, VectorObject>): string[] {
-  const ids: string[] = [];
-  const stack = [root.id];
-  while (stack.length > 0) {
-    const id = stack.pop()!;
-    if (ids.includes(id)) continue;
-    ids.push(id);
-    const cur = objects[id];
-    if (cur?.childrenIds?.length) {
-      cur.childrenIds.forEach((cid) => stack.push(cid));
-    }
-  }
-  return ids;
-}
+import { collectSubtreeIds } from './canvasGeometry';
 
 function renderStyledLineTspans(
   lineText: string,
@@ -1373,15 +1360,50 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     }
   }, [activeTool]);
 
+  const activeArtboardRef = useRef(activeArtboard);
+  activeArtboardRef.current = activeArtboard;
+  const showRulersRef = useRef(view.showRulers);
+  showRulersRef.current = view.showRulers;
+  const prevArtboardIdRef = useRef<string | null>(activeArtboard.id);
+
+  useEffect(() => {
+    if (prevArtboardIdRef.current === activeArtboard.id) return;
+    prevArtboardIdRef.current = activeArtboard.id;
+    const el = containerRef.current;
+    if (!el) {
+      setView((v) => ({ ...v, panX: 0, panY: 0 }));
+      return;
+    }
+    const r = el.getBoundingClientRect();
+    const rulerOffset = showRulersRef.current ? 24 : 0;
+    const vpW = Math.max(120, r.width - rulerOffset);
+    const vpH = Math.max(120, r.height - rulerOffset);
+    const centered = computeCenteredArtboardView(activeArtboard, vpW, vpH);
+    setView((v) => ({ ...v, zoom: centered.zoom, panX: 0, panY: 0 }));
+  }, [activeArtboard, setView]);
+
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
     let prevRect: { left: number; top: number; width: number; height: number; winW: number; winH: number } | null = null;
     let settled = false;
+    const fitIfDefaultCentered = (width: number, height: number, forceInitialFit = false) => {
+      const ab = activeArtboardRef.current;
+      if (!ab || width < 120 || height < 120) return;
+      const rulerOffset = showRulersRef.current ? 24 : 0;
+      const centered = computeCenteredArtboardView(ab, Math.max(120, width - rulerOffset), Math.max(120, height - rulerOffset));
+      setView((v) => {
+        const isAtDefaultCenter = Math.abs(v.panX) < 0.5 && Math.abs(v.panY) < 0.5;
+        if (!forceInitialFit && !isAtDefaultCenter) return v;
+        if (Math.abs(v.zoom - centered.zoom) < 0.005 && v.panX === 0 && v.panY === 0) return v;
+        return { ...v, zoom: centered.zoom, panX: 0, panY: 0 };
+      });
+    };
     const settleRaf = requestAnimationFrame(() => {
       const r = el.getBoundingClientRect();
       prevRect = { left: r.left, top: r.top, width: r.width, height: r.height, winW: window.innerWidth, winH: window.innerHeight };
       settled = true;
+      fitIfDefaultCentered(r.width, r.height, true);
     });
     const measure = () => {
       const r = el.getBoundingClientRect();
@@ -1390,17 +1412,31 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       const winW = window.innerWidth;
       const winH = window.innerHeight;
       if (!settled || !prevRect || Math.abs(winW - prevRect.winW) >= 1 || Math.abs(winH - prevRect.winH) >= 1) {
+        const sizeChanged = !prevRect || Math.abs(r.width - prevRect.width) >= 1 || Math.abs(r.height - prevRect.height) >= 1;
         prevRect = { left: r.left, top: r.top, width: r.width, height: r.height, winW, winH };
+        if (settled && sizeChanged) {
+          fitIfDefaultCentered(r.width, r.height, false);
+        }
       } else {
         const dCenterX = r.left + r.width / 2 - (prevRect.left + prevRect.width / 2);
         const dCenterY = r.top + r.height / 2 - (prevRect.top + prevRect.height / 2);
+        const sizeChanged = Math.abs(r.width - prevRect.width) >= 1 || Math.abs(r.height - prevRect.height) >= 1;
+        prevRect = { left: r.left, top: r.top, width: r.width, height: r.height, winW, winH };
         if (Math.abs(dCenterX) >= 0.05 || Math.abs(dCenterY) >= 0.05) {
-          setView((v) => ({
-            ...v,
-            panX: v.panX - dCenterX,
-            panY: v.panY - dCenterY,
-          }));
-          prevRect = { left: r.left, top: r.top, width: r.width, height: r.height, winW, winH };
+          setView((v) => {
+            if (Math.abs(v.panX) < 0.5 && Math.abs(v.panY) < 0.5) {
+              // Keep default-centered canvas strictly centered in the viewport
+              return v;
+            }
+            return {
+              ...v,
+              panX: v.panX - dCenterX,
+              panY: v.panY - dCenterY,
+            };
+          });
+        }
+        if (sizeChanged) {
+          fitIfDefaultCentered(r.width, r.height, false);
         }
       }
       setViewportSize((prev) =>

@@ -1,3 +1,4 @@
+import fontkit from '@pdf-lib/fontkit';
 import {
   PDFDocument,
   PDFName,
@@ -14,6 +15,8 @@ import {
   type PDFFont,
   type PDFPage,
 } from 'pdf-lib';
+import { loadFontBuffer } from '../engine/fontOutlineEngine';
+import { precomputeHarfBuzzPdfOutlines } from './pdfBanglaOutliner';
 import type {
   ColorValue,
   PaintRef,
@@ -50,6 +53,11 @@ export interface PdfLibWriterOptions {
    * Optional hook converting a TextNode into vector outline SVG paths (for outlineText / Bangla HarfBuzz).
    */
   outlineTextToSvgPaths?: (node: TextNode) => string[] | null;
+  /**
+   * When true, automatically pre-shapes Bengali text nodes into HarfBuzz WASM vector outlines
+   * so complex conjuncts (juktakkhor) render identically across every PDF viewer.
+   */
+  outlineBengaliWithHarfBuzz?: boolean;
   /**
    * Clip vector content to the BleedBox (default true).
    */
@@ -352,12 +360,14 @@ export function createPdfRasterFallbackRenderer(
 
 export class PdfLibWriterAdapter implements PdfWriterAdapter {
   private doc: PDFDocument | null = null;
-  private fontCache = new Map<StandardFonts, PDFFont>();
+  private fontCache = new Map<string, PDFFont>();
+  private activePageOutliner?: (node: TextNode) => string[] | null;
 
   constructor(private readonly options: PdfLibWriterOptions = {}) {}
 
   async createDocument(meta: { title: string; colorSpaceHint: string }): Promise<void> {
     const pdfDoc = await PDFDocument.create();
+    pdfDoc.registerFontkit(fontkit);
     pdfDoc.setTitle(meta.title);
     pdfDoc.setProducer(this.options.producer ?? 'Vector Master PDF Exporter');
     pdfDoc.setSubject(`ColorSpaceHint: ${meta.colorSpaceHint}`);
@@ -367,12 +377,39 @@ export class PdfLibWriterAdapter implements PdfWriterAdapter {
 
   private async getFont(fontName: StandardFonts): Promise<PDFFont> {
     if (!this.doc) throw new Error('PdfLibWriterAdapter document not initialized.');
-    let cached = this.fontCache.get(fontName);
+    const key = `std:${fontName}`;
+    let cached = this.fontCache.get(key);
     if (!cached) {
       cached = await this.doc.embedFont(fontName);
-      this.fontCache.set(fontName, cached);
+      this.fontCache.set(key, cached);
     }
     return cached;
+  }
+
+  private async getEmbeddedUnicodeFont(
+    fontFamily: string,
+    fontStyle: string,
+    text: string
+  ): Promise<{ font: PDFFont; isUnicode: boolean }> {
+    if (!this.doc) throw new Error('PdfLibWriterAdapter document not initialized.');
+    const hasBengali = /[\u0980-\u09FF]/.test(text);
+    const effectiveFamily =
+      hasBengali && !/bengali|siliguri/i.test(fontFamily) ? 'Noto Sans Bengali' : fontFamily;
+    const sty = String(fontStyle || 'normal').toLowerCase();
+    const weight = sty.includes('bold') || sty.includes('700') || sty.includes('600') ? 700 : 400;
+    try {
+      const { urlPath, buffer } = await loadFontBuffer(effectiveFamily, weight, fontStyle);
+      const cacheKey = `ttf:${urlPath}`;
+      let cached = this.fontCache.get(cacheKey);
+      if (!cached) {
+        cached = await this.doc.embedFont(new Uint8Array(buffer), { subset: true });
+        this.fontCache.set(cacheKey, cached);
+      }
+      return { font: cached, isUnicode: true };
+    } catch {
+      const fallback = await this.getFont(pickStandardFontName(fontFamily, fontStyle));
+      return { font: fallback, isUnicode: false };
+    }
   }
 
   async addPage(spec: PdfPageSpec, swatches: SwatchesFile): Promise<void> {
@@ -418,12 +455,35 @@ export class PdfLibWriterAdapter implements PdfWriterAdapter {
         });
       }
     } else {
-      const swatchMap = buildSwatchMap(swatches);
-      for (const layer of spec.layers) {
-        if (!layer.visible) continue;
-        for (const child of layer.children) {
-          await this.drawSceneNode(page, child, swatchMap, spec.contentShift, pageHeight, layer.opacity);
+      let pageOutliner = this.options.outlineTextToSvgPaths;
+      if (!pageOutliner && this.options.outlineBengaliWithHarfBuzz) {
+        const textNodes: TextNode[] = [];
+        const collectText = (list: SceneNode[]) => {
+          for (const n of list) {
+            if (!n.visible) continue;
+            if (n.type === 'text') textNodes.push(n);
+            else if (n.type === 'group') collectText(n.children);
+          }
+        };
+        for (const layer of spec.layers) {
+          if (layer.visible) collectText(layer.children);
         }
+        pageOutliner = await precomputeHarfBuzzPdfOutlines(textNodes, spec.contentShift, pageHeight, {
+          bengaliOnly: true,
+        });
+      }
+      const prevOutliner = this.activePageOutliner;
+      this.activePageOutliner = pageOutliner;
+      try {
+        const swatchMap = buildSwatchMap(swatches);
+        for (const layer of spec.layers) {
+          if (!layer.visible) continue;
+          for (const child of layer.children) {
+            await this.drawSceneNode(page, child, swatchMap, spec.contentShift, pageHeight, layer.opacity);
+          }
+        }
+      } finally {
+        this.activePageOutliner = prevOutliner;
       }
     }
 
@@ -583,7 +643,7 @@ export class PdfLibWriterAdapter implements PdfWriterAdapter {
     };
 
     // Prefer vector glyph outlines if caller provides an OpenType/HarfBuzz outliner
-    const outlined = this.options.outlineTextToSvgPaths?.(node);
+    const outlined = (this.activePageOutliner ?? this.options.outlineTextToSvgPaths)?.(node);
     if (outlined && outlined.length > 0) {
       for (const d of outlined) {
         page.drawSvgPath(d, {
@@ -594,24 +654,42 @@ export class PdfLibWriterAdapter implements PdfWriterAdapter {
       return;
     }
 
-    const fontName = pickStandardFontName(node.text.fontFamily, node.text.fontStyle);
-    const font = await this.getFont(fontName);
+    const { font, isUnicode } = await this.getEmbeddedUnicodeFont(
+      node.text.fontFamily,
+      node.text.fontStyle,
+      node.text.content
+    );
     const size = Math.max(1, node.text.fontSize * Math.abs(node.transform.sy || 1));
     const p = applyTransformPoint(0, node.text.fontSize, node.transform, shift, pageHeight);
     const lines = node.text.content.split(/\r?\n/);
     const lineStep = node.text.lineHeight ?? size * 1.25;
 
     for (let i = 0; i < lines.length; i += 1) {
-      const safeLine = sanitizeWinAnsiText(lines[i]);
+      const rawLine = lines[i];
+      const safeLine = isUnicode ? rawLine : sanitizeWinAnsiText(rawLine);
       if (!safeLine) continue;
-      page.drawText(safeLine, {
-        x: p.x,
-        y: p.y - i * lineStep,
-        size,
-        font,
-        color: fill.color,
-        opacity: fill.opacity * opacity,
-      });
+      try {
+        page.drawText(safeLine, {
+          x: p.x,
+          y: p.y - i * lineStep,
+          size,
+          font,
+          color: fill.color,
+          opacity: fill.opacity * opacity,
+        });
+      } catch {
+        const stdFont = await this.getFont(pickStandardFontName(node.text.fontFamily, node.text.fontStyle));
+        const fallbackLine = sanitizeWinAnsiText(rawLine);
+        if (!fallbackLine) continue;
+        page.drawText(fallbackLine, {
+          x: p.x,
+          y: p.y - i * lineStep,
+          size,
+          font: stdFont,
+          color: fill.color,
+          opacity: fill.opacity * opacity,
+        });
+      }
     }
   }
 

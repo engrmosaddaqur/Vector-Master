@@ -46,7 +46,7 @@ import {
 } from '../engine/templateFillEngine';
 import { saveUserTemplateFromDoc } from '../engine/templateMetaStore';
 import { VectorDocument } from '../engine/types';
-import { renderDocumentThumbnailSvg } from '../export/exportEngine';
+import { renderDocumentThumbnailSvg } from '../export/svgThumbnails';
 import {
   exportStudioBackupJson,
   importStudioBackupJson,

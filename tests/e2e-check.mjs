@@ -158,20 +158,71 @@ async function checkPlaywrightIfAvailable() {
   try {
     const { chromium } = await import('playwright');
     const browser = await chromium.launch({ headless: true });
-    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-    await page.goto(baseUrl, { waitUntil: 'networkidle' });
-    await page.waitForSelector('[data-vm-canvas-viewport="true"]', { timeout: 10000 });
-    await page.keyboard.press('Control+k');
-    await page.waitForSelector('[aria-label="Command Palette"]', { timeout: 5000 });
-    await page.keyboard.press('Escape');
-    const hasOldRibbon = await page.locator('text=Hide Std').count();
-    if (hasOldRibbon > 0) {
-      throw new Error('Retired StudioRibbon should not render');
+    try {
+      const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+      await page.goto(baseUrl, { waitUntil: 'networkidle' });
+      await page.waitForSelector('[data-vm-canvas-viewport="true"]', { timeout: 10000 });
+      await page.waitForTimeout(300);
+
+      // 1. Default canvas centering check on desktop viewport
+      const centering = await page.evaluate(() => {
+        const vp = document.querySelector('[data-vm-canvas-viewport="true"]');
+        const stage = vp?.querySelector('[class*="shrink-0"]');
+        if (!vp || !stage) return null;
+        const vr = vp.getBoundingClientRect();
+        const sr = stage.getBoundingClientRect();
+        return {
+          dx: Math.abs(sr.left + sr.width / 2 - (vr.left + vr.width / 2)),
+          dy: Math.abs(sr.top + sr.height / 2 - (vr.top + vr.height / 2)),
+        };
+      });
+      if (centering && (centering.dx > 40 || centering.dy > 40)) {
+        throw new Error(`Expected default canvas centered, got delta ${JSON.stringify(centering)}`);
+      }
+
+      // 2. Loaded core fonts verification
+      const loadedFamilies = await page.evaluate(async () => {
+        await document.fonts.ready;
+        return Array.from(document.fonts)
+          .filter((f) => f.status === 'loaded')
+          .map((f) => f.family.replace(/['"]/g, ''));
+      });
+      if (!loadedFamilies.some((f) => /Plus Jakarta Sans|Noto Sans/i.test(f))) {
+        console.warn(`Warning: expected core bundled font loaded, saw: ${loadedFamilies.join(', ')}`);
+      }
+
+      // 3. Command Palette & Document Health modal open/close check
+      await page.keyboard.press('Control+k');
+      await page.waitForSelector('[aria-label="Command Palette"]', { timeout: 5000 });
+      await page.keyboard.type('Document Health');
+      await page.keyboard.press('Enter');
+      await page.waitForSelector('text=Document Health Inspector', { timeout: 5000 });
+      await page.keyboard.press('Escape');
+
+      const hasOldRibbon = await page.locator('text=Hide Std').count();
+      if (hasOldRibbon > 0) {
+        throw new Error('Retired StudioRibbon should not render');
+      }
+
+      // 4. Multi-monitor popout check
+      await page.goto(`${baseUrl}/?popout=layers`, { waitUntil: 'networkidle' });
+      await page.waitForTimeout(250);
+
+      // 5. Mobile viewport sanity (zero horizontal overflow)
+      const mobilePage = await browser.newPage({ viewport: { width: 390, height: 844 } });
+      await mobilePage.goto(baseUrl, { waitUntil: 'networkidle' });
+      await mobilePage.waitForSelector('[data-vm-canvas-viewport="true"]', { timeout: 10000 });
+      const overflow = await mobilePage.evaluate(
+        () => document.documentElement.scrollWidth - window.innerWidth
+      );
+      if (overflow > 1) {
+        throw new Error(`Mobile horizontal overflow detected: +${overflow}px`);
+      }
+      await mobilePage.close();
+      console.log('Playwright Browser E2E verification passed!');
+    } finally {
+      await browser.close();
     }
-    await page.goto(`${baseUrl}/?popout=layers`, { waitUntil: 'networkidle' });
-    await page.waitForTimeout(250);
-    await browser.close();
-    console.log('Playwright Browser E2E verification passed!');
   } catch (err) {
     if (
       err &&

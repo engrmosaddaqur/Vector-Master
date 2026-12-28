@@ -7,6 +7,8 @@ import {
   AlignStartHorizontal,
   AlignStartVertical,
   ArrowLeftRight,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Crosshair,
   Eye,
@@ -60,6 +62,7 @@ import {
   STROKE_PRESETS,
 } from '../presets/presetsData';
 import { ComponentEditControls } from '../components/ComponentEditControls';
+import { formatMixedNumeric, resolveMixedValue } from '../app/multiSelectValues';
 
 interface SharedPanelProps {
   doc: VectorDocument;
@@ -175,24 +178,150 @@ export const PropertiesPanel: React.FC<SharedPanelProps> = ({
   onApplyLiveCompound,
 }) => {
   const [tracing, setTracing] = useState(false);
+  const [openGeneral, setOpenGeneral] = useState(true);
+  const [openStats, setOpenStats] = useState(true);
   const obj = selectedObjects[0];
   if (!obj) {
+    const objectCount = Object.keys(doc.objects).length;
+    const activeLayer = doc.layers.find((l) => l.id === doc.activeLayerId) ?? doc.layers[0];
+    const gradientCount = Object.keys(doc.gradients ?? {}).length;
+    const symbolCount = Object.keys(doc.symbols ?? {}).length;
+    const textStyleCount = (doc.textStyles ?? []).length;
     return (
-      <div className="p-3 text-xs text-[var(--vm-text-muted)] space-y-2">
-        <p>Select any object on the artboard to inspect and edit its position, size, fill, stroke, and effects.</p>
+      <div className="p-2.5 text-xs space-y-2.5">
+        <div className="vm-cad-card px-2.5 py-2 flex items-center justify-between gap-2 border border-[var(--vm-border)] rounded-md bg-[var(--vm-bg-elevated)]/60">
+          <span className="font-semibold text-[var(--vm-text-primary)]">No Selection</span>
+          <span className="text-[11px] font-mono-tabular text-[var(--vm-text-muted)]">
+            {objectCount} {objectCount === 1 ? 'object' : 'objects'}
+          </span>
+        </div>
+
+        <section className="vm-cad-card overflow-hidden border border-[var(--vm-border)] rounded-md bg-[var(--vm-bg-app)]">
+          <button
+            type="button"
+            onClick={() => setOpenGeneral((v) => !v)}
+            className="w-full px-2.5 py-1.5 flex items-center justify-between border-b border-[var(--vm-border)] text-[11px] font-semibold vm-cad-heading text-sky-400"
+          >
+            <span>General</span>
+            {openGeneral ? (
+              <ChevronUp className="w-3.5 h-3.5 text-[var(--vm-text-muted)]" />
+            ) : (
+              <ChevronDown className="w-3.5 h-3.5 text-[var(--vm-text-muted)]" />
+            )}
+          </button>
+          {openGeneral && (
+            <dl className="divide-y divide-[var(--vm-border)]/80 text-[11px]">
+              <div className="px-2.5 py-1.5 flex items-center justify-between gap-2">
+                <dt className="text-[var(--vm-text-muted)] shrink-0">Active Layer</dt>
+                <dd className="font-mono-tabular text-[var(--vm-text-primary)] truncate">
+                  {activeLayer?.name ?? 'Layer 1'}
+                </dd>
+              </div>
+              <div className="px-2.5 py-1.5 flex items-center justify-between gap-2">
+                <dt className="text-[var(--vm-text-muted)] shrink-0">Color Mode</dt>
+                <dd className="font-mono-tabular uppercase text-[var(--vm-text-primary)]">{doc.colorMode}</dd>
+              </div>
+              <div className="px-2.5 py-1.5 flex items-center justify-between gap-2">
+                <dt className="text-[var(--vm-text-muted)] shrink-0">Units</dt>
+                <dd className="font-mono-tabular text-[var(--vm-text-primary)]">
+                  {doc.units} ({doc.resolution} ppi)
+                </dd>
+              </div>
+              <div className="px-2.5 py-1.5 flex items-center justify-between gap-2">
+                <dt className="text-[var(--vm-text-muted)] shrink-0">Canvas Size</dt>
+                <dd className="font-mono-tabular text-[var(--vm-text-primary)]">
+                  {Math.round(activeArtboard.width)} × {Math.round(activeArtboard.height)}
+                </dd>
+              </div>
+              <div className="px-2.5 py-1.5 flex items-center justify-between gap-2">
+                <dt className="text-[var(--vm-text-muted)] shrink-0">Grid Size</dt>
+                <dd className="font-mono-tabular text-[var(--vm-text-primary)]">{doc.gridSize} px</dd>
+              </div>
+              <div className="px-2.5 py-1.5 flex items-center justify-between gap-2">
+                <dt className="text-[var(--vm-text-muted)] shrink-0">File</dt>
+                <dd className="font-mono-tabular text-[var(--vm-text-primary)] truncate max-w-[140px]">
+                  {doc.name}
+                </dd>
+              </div>
+            </dl>
+          )}
+        </section>
+
+        <section className="vm-cad-card overflow-hidden border border-[var(--vm-border)] rounded-md bg-[var(--vm-bg-app)]">
+          <button
+            type="button"
+            onClick={() => setOpenStats((v) => !v)}
+            className="w-full px-2.5 py-1.5 flex items-center justify-between border-b border-[var(--vm-border)] text-[11px] font-semibold vm-cad-heading text-sky-400"
+          >
+            <span>Document Statistics</span>
+            <span className="flex items-center gap-1.5 font-mono-tabular text-[10.5px] text-[var(--vm-text-muted)]">
+              <span>{objectCount}</span>
+              {openStats ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+            </span>
+          </button>
+          {openStats && (
+            <dl className="divide-y divide-[var(--vm-border)]/80 text-[11px]">
+              <div className="px-2.5 py-1.5 flex items-center justify-between">
+                <dt className="text-[var(--vm-text-muted)]">Objects</dt>
+                <dd className="font-mono-tabular text-[var(--vm-text-primary)]">{objectCount}</dd>
+              </div>
+              <div className="px-2.5 py-1.5 flex items-center justify-between">
+                <dt className="text-[var(--vm-text-muted)]">Layers</dt>
+                <dd className="font-mono-tabular text-[var(--vm-text-primary)]">{doc.layers.length}</dd>
+              </div>
+              <div className="px-2.5 py-1.5 flex items-center justify-between">
+                <dt className="text-[var(--vm-text-muted)]">Artboards</dt>
+                <dd className="font-mono-tabular text-[var(--vm-text-primary)]">{doc.artboards.length}</dd>
+              </div>
+              <div className="px-2.5 py-1.5 flex items-center justify-between">
+                <dt className="text-[var(--vm-text-muted)]">Swatches</dt>
+                <dd className="font-mono-tabular text-[var(--vm-text-primary)]">{doc.swatches.length}</dd>
+              </div>
+              <div className="px-2.5 py-1.5 flex items-center justify-between">
+                <dt className="text-[var(--vm-text-muted)]">Gradients</dt>
+                <dd className="font-mono-tabular text-[var(--vm-text-primary)]">{gradientCount}</dd>
+              </div>
+              <div className="px-2.5 py-1.5 flex items-center justify-between">
+                <dt className="text-[var(--vm-text-muted)]">Symbols</dt>
+                <dd className="font-mono-tabular text-[var(--vm-text-primary)]">{symbolCount}</dd>
+              </div>
+              <div className="px-2.5 py-1.5 flex items-center justify-between">
+                <dt className="text-[var(--vm-text-muted)]">Text Styles</dt>
+                <dd className="font-mono-tabular text-[var(--vm-text-primary)]">{textStyleCount}</dd>
+              </div>
+            </dl>
+          )}
+        </section>
       </div>
     );
   }
 
+  const nameMixed = resolveMixedValue(selectedObjects, (o) => o.name);
+  const cornerMixed = obj.type === 'rect' ? formatMixedNumeric(selectedObjects.filter((o) => o.type === 'rect'), (o) => o.rx ?? 0) : '';
+  const transformFields = [
+    { label: 'X', getter: (o: VectorObject) => Math.round(o.x), val: Math.round(obj.x), set: (v: number) => onUpdateSelected({ x: v }, 'Set X') },
+    { label: 'Y', getter: (o: VectorObject) => Math.round(o.y), val: Math.round(obj.y), set: (v: number) => onUpdateSelected({ y: v }, 'Set Y') },
+    { label: 'W', getter: (o: VectorObject) => Math.round(o.width), val: Math.round(obj.width), set: (v: number) => onUpdateSelected({ width: Math.max(1, v) }, 'Set Width') },
+    { label: 'H', getter: (o: VectorObject) => Math.round(o.height), val: Math.round(obj.height), set: (v: number) => onUpdateSelected({ height: Math.max(1, v) }, 'Set Height') },
+    { label: 'Rot °', getter: (o: VectorObject) => Math.round(o.rotation), val: Math.round(obj.rotation), set: (v: number) => onUpdateSelected({ rotation: v }, 'Set Rotation') },
+    { label: 'Opacity %', getter: (o: VectorObject) => Math.round(o.opacity * 100), val: Math.round(obj.opacity * 100), set: (v: number) => onUpdateSelected({ opacity: Math.max(0, Math.min(1, v / 100)) }, 'Set Opacity') },
+  ];
+
   return (
     <div className="p-3 space-y-4 text-xs">
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between gap-2">
         <input
           type="text"
-          value={obj.name}
+          value={nameMixed.mixed ? '' : obj.name}
+          placeholder={nameMixed.mixed ? 'Mixed Names' : 'Object name'}
           onChange={(e) => onUpdateSelected({ name: e.target.value }, 'Rename Object')}
-          className="w-full px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] text-[var(--vm-text-primary)] font-medium"
+          className="w-full px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] text-[var(--vm-text-primary)] font-medium placeholder:text-[var(--vm-text-muted)]"
         />
+        {selectedObjects.length > 1 && (
+          <span className="shrink-0 text-[10px] font-mono-tabular px-1.5 py-0.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] text-[var(--vm-text-secondary)]">
+            {selectedObjects.length}
+          </span>
+        )}
       </div>
 
       {/* Dedicated Component Editing Controls (Line, Rect, Ellipse, Polygon, Star, Path, Text, Image, Group, Multi-Select Shape Builder) */}
@@ -214,26 +343,32 @@ export const PropertiesPanel: React.FC<SharedPanelProps> = ({
 
       {/* Geometry */}
       <div className="space-y-1.5">
-        <div className="text-[11px] font-semibold text-[var(--vm-text-secondary)]">Transform</div>
+        <div className="flex items-center justify-between">
+          <div className="text-[11px] font-semibold text-[var(--vm-text-secondary)]">Transform</div>
+          {selectedObjects.length > 1 && transformFields.some((f) => formatMixedNumeric(selectedObjects, f.getter) === 'Mixed') && (
+            <span className="text-[10px] text-[var(--vm-text-muted)]">Mixed values</span>
+          )}
+        </div>
         <div className="grid grid-cols-2 gap-2">
-          {[
-            { label: 'X', val: Math.round(obj.x), set: (v: number) => onUpdateSelected({ x: v }, 'Set X') },
-            { label: 'Y', val: Math.round(obj.y), set: (v: number) => onUpdateSelected({ y: v }, 'Set Y') },
-            { label: 'W', val: Math.round(obj.width), set: (v: number) => onUpdateSelected({ width: Math.max(1, v) }, 'Set Width') },
-            { label: 'H', val: Math.round(obj.height), set: (v: number) => onUpdateSelected({ height: Math.max(1, v) }, 'Set Height') },
-            { label: 'Rot °', val: Math.round(obj.rotation), set: (v: number) => onUpdateSelected({ rotation: v }, 'Set Rotation') },
-            { label: 'Opacity %', val: Math.round(obj.opacity * 100), set: (v: number) => onUpdateSelected({ opacity: Math.max(0, Math.min(1, v / 100)) }, 'Set Opacity') },
-          ].map((f) => (
-            <label key={f.label} className="flex items-center justify-between gap-1 px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)]">
-              <span className="text-[11px] text-[var(--vm-text-muted)]">{f.label}</span>
-              <input
-                type="number"
-                value={f.val}
-                onChange={(e) => f.set(Number(e.target.value) || 0)}
-                className="w-14 text-right bg-transparent font-mono-tabular text-[var(--vm-text-primary)] focus:outline-none"
-              />
-            </label>
-          ))}
+          {transformFields.map((f) => {
+            const mixedLabel = formatMixedNumeric(selectedObjects, f.getter);
+            const isMixed = mixedLabel === 'Mixed';
+            return (
+              <label key={f.label} className="flex items-center justify-between gap-1 px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)]">
+                <span className="text-[11px] text-[var(--vm-text-muted)]">{f.label}</span>
+                <input
+                  type="number"
+                  value={isMixed ? '' : f.val}
+                  placeholder={isMixed ? 'Mixed' : undefined}
+                  onChange={(e) => {
+                    if (e.target.value === '') return;
+                    f.set(Number(e.target.value) || 0);
+                  }}
+                  className="w-14 text-right bg-transparent font-mono-tabular text-[var(--vm-text-primary)] placeholder:text-[var(--vm-text-muted)] focus:outline-none"
+                />
+              </label>
+            );
+          })}
         </div>
         {obj.type === 'rect' && (
           <label className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)]">
@@ -241,12 +376,14 @@ export const PropertiesPanel: React.FC<SharedPanelProps> = ({
             <input
               type="number"
               min={0}
-              value={obj.rx ?? 0}
+              value={cornerMixed === 'Mixed' ? '' : (obj.rx ?? 0)}
+              placeholder={cornerMixed === 'Mixed' ? 'Mixed' : undefined}
               onChange={(e) => {
+                if (e.target.value === '') return;
                 const r = Math.max(0, Number(e.target.value) || 0);
                 onUpdateSelected({ rx: r, ry: r }, 'Corner Radius');
               }}
-              className="w-16 text-right bg-transparent font-mono-tabular text-[var(--vm-text-primary)] focus:outline-none"
+              className="w-16 text-right bg-transparent font-mono-tabular text-[var(--vm-text-primary)] placeholder:text-[var(--vm-text-muted)] focus:outline-none"
             />
           </label>
         )}
@@ -1409,6 +1546,12 @@ export const ColorPanel: React.FC<SharedPanelProps> = ({
   const [harmonyScheme, setHarmonyScheme] = useState<ColorHarmonyScheme>('analogous');
   const [pickingSpectrum, setPickingSpectrum] = useState(false);
   const obj = selectedObjects[0];
+  const fillColorMixed = selectedObjects.length > 1 && resolveMixedValue(selectedObjects, (o) => normalizeHex(o.fill.color)).mixed;
+  const strokeColorMixed = selectedObjects.length > 1 && resolveMixedValue(selectedObjects, (o) => normalizeHex(o.stroke.color)).mixed;
+  const fillNoneMixed = selectedObjects.length > 1 && resolveMixedValue(selectedObjects, (o) => o.fill.type === 'none').mixed;
+  const strokeNoneMixed = selectedObjects.length > 1 && resolveMixedValue(selectedObjects, (o) => o.stroke.type === 'none').mixed;
+  const activeColorMixed = target === 'fill' ? fillColorMixed : strokeColorMixed;
+  const activeNoneMixed = target === 'fill' ? fillNoneMixed : strokeNoneMixed;
   const fillHex = normalizeHex(obj?.fill.color ?? defaultFillColor);
   const strokeHex = normalizeHex(obj?.stroke.color ?? defaultStrokeColor);
   const activeHex = target === 'fill' ? fillHex : strokeHex;
@@ -1418,8 +1561,8 @@ export const ColorPanel: React.FC<SharedPanelProps> = ({
   const [hexDraft, setHexDraft] = useState(() => normalizeHex(activeHex).replace('#', ''));
 
   useEffect(() => {
-    setHexDraft(normalizeHex(activeHex).replace('#', ''));
-  }, [activeHex, target]);
+    setHexDraft(activeColorMixed ? '' : normalizeHex(activeHex).replace('#', ''));
+  }, [activeColorMixed, activeHex, target]);
 
   const applyHex = (hex: string) => {
     const clean = normalizeHex(hex);
@@ -1463,6 +1606,12 @@ export const ColorPanel: React.FC<SharedPanelProps> = ({
 
   return (
     <div className="p-2.5 space-y-2 text-xs">
+      {(activeColorMixed || activeNoneMixed) && (
+        <div className="px-2 py-0.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] text-[10px] text-[var(--vm-text-secondary)] flex items-center justify-between">
+          <span>Mixed {target} across {selectedObjects.length} objects</span>
+          <span className="font-mono text-[var(--vm-text-muted)]">Mixed</span>
+        </div>
+      )}
       {/* Top Row: Classic Fill/Stroke overlapping switcher + Mode Tabs + None/Black/White chips */}
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
@@ -1704,6 +1853,7 @@ export const ColorPanel: React.FC<SharedPanelProps> = ({
           <input
             type="text"
             value={hexDraft}
+            placeholder={activeColorMixed ? 'Mixed' : undefined}
             onChange={(e) => {
               const cleaned = e.target.value.replace(/[^0-9a-fA-F]/g, '').slice(0, 6);
               setHexDraft(cleaned);
@@ -1719,6 +1869,8 @@ export const ColorPanel: React.FC<SharedPanelProps> = ({
                 setHexDraft(expanded);
               } else if (hexDraft.length === 6) {
                 applyHex(`#${hexDraft}`);
+              } else if (activeColorMixed) {
+                setHexDraft('');
               } else {
                 setHexDraft(normalizeHex(activeHex).replace('#', ''));
               }
@@ -2372,6 +2524,8 @@ export const SwatchesPanel: React.FC<SharedPanelProps> = ({
 export const StrokePanel: React.FC<SharedPanelProps> = ({ selectedObjects, onUpdateSelected, onOutlineStroke }) => {
   const obj = selectedObjects[0];
   if (!obj) return <div className="p-3 text-xs text-[var(--vm-text-muted)]">Select an object to configure stroke settings.</div>;
+  const strokeWidthMixed = formatMixedNumeric(selectedObjects, (o) => o.stroke.width, '', 1) === 'Mixed';
+  const strokeAlignMixed = resolveMixedValue(selectedObjects, (o) => o.stroke.align ?? 'center');
 
   return (
     <div className="p-3 space-y-3 text-xs">
@@ -2381,20 +2535,25 @@ export const StrokePanel: React.FC<SharedPanelProps> = ({ selectedObjects, onUpd
           type="number"
           min={0}
           max={100}
-          value={obj.stroke.width}
+          value={strokeWidthMixed ? '' : obj.stroke.width}
+          placeholder={strokeWidthMixed ? 'Mixed' : undefined}
           onChange={(e) => {
+            if (e.target.value === '') return;
             const w = Math.max(0, Number(e.target.value) || 0);
             onUpdateSelected((o) => ({ stroke: { ...o.stroke, type: w === 0 ? 'none' : 'solid', width: w } }), 'Stroke Weight');
           }}
-          className="w-16 px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] text-right font-mono-tabular"
+          className="w-16 px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] text-right font-mono-tabular placeholder:text-[var(--vm-text-muted)]"
         />
       </label>
 
       <div className="space-y-1">
-        <span className="text-[var(--vm-text-secondary)]">Align Stroke</span>
+        <div className="flex items-center justify-between">
+          <span className="text-[var(--vm-text-secondary)]">Align Stroke</span>
+          {strokeAlignMixed.mixed && <span className="text-[10px] text-[var(--vm-text-muted)]">Mixed</span>}
+        </div>
         <div className="grid grid-cols-3 gap-1">
           {(['center', 'inside', 'outside'] as StrokeAlignMode[]).map((align) => {
-            const active = (obj.stroke.align ?? 'center') === align;
+            const active = !strokeAlignMixed.mixed && strokeAlignMixed.value === align;
             return (
               <button
                 key={align}

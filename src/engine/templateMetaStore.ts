@@ -1,4 +1,4 @@
-import { renderDocumentThumbnailSvg } from '../export/exportEngine';
+import { renderDocumentThumbnailSvg } from '../export/svgThumbnails';
 import { DesignTemplate } from '../presets/templateHelpers';
 import { VectorDocument } from './types';
 

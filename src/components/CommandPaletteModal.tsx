@@ -62,6 +62,11 @@ export interface CommandPaletteModalProps {
   onToggleTheme: () => void;
   onOpenShortcutManager?: () => void;
   onOpenSoftProof?: () => void;
+  onOpenDocumentHealth?: () => void;
+  onOpenVersionHistory?: () => void;
+  onOpenLiveRoom?: () => void;
+  onOpenTemplateStudio?: () => void;
+  onOpenTemplates?: () => void;
   onToggleHighContrast?: () => void;
   recentProjects: ProjectSummary[];
   onOpenRecentProject: (projectId: string, name: string) => void;
@@ -80,6 +85,11 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   onToggleTheme,
   onOpenShortcutManager,
   onOpenSoftProof,
+  onOpenDocumentHealth,
+  onOpenVersionHistory,
+  onOpenLiveRoom,
+  onOpenTemplateStudio,
+  onOpenTemplates,
   onToggleHighContrast,
   recentProjects,
   onOpenRecentProject,
@@ -145,6 +155,61 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
               category: 'View',
               kind: 'command' as const,
               run: onOpenSoftProof,
+            },
+          ]
+        : []),
+      ...(onOpenDocumentHealth
+        ? [
+            {
+              id: 'quick:document-health',
+              label: 'Document Health Inspector & One-Click Fixes',
+              category: 'File',
+              kind: 'command' as const,
+              run: onOpenDocumentHealth,
+            },
+          ]
+        : []),
+      ...(onOpenVersionHistory
+        ? [
+            {
+              id: 'quick:version-history',
+              label: 'Local Version History Snapshots',
+              category: 'File',
+              kind: 'command' as const,
+              run: onOpenVersionHistory,
+            },
+          ]
+        : []),
+      ...(onOpenLiveRoom
+        ? [
+            {
+              id: 'quick:live-collab',
+              label: 'Live Collaboration Room',
+              category: 'Workspace',
+              kind: 'workspace' as const,
+              run: onOpenLiveRoom,
+            },
+          ]
+        : []),
+      ...(onOpenTemplateStudio
+        ? [
+            {
+              id: 'quick:template-studio',
+              label: 'Template Studio — Fill & Merge',
+              category: 'File',
+              kind: 'command' as const,
+              run: onOpenTemplateStudio,
+            },
+          ]
+        : []),
+      ...(onOpenTemplates
+        ? [
+            {
+              id: 'quick:templates-gallery',
+              label: 'New from Templates Gallery',
+              category: 'File',
+              kind: 'command' as const,
+              run: onOpenTemplates,
             },
           ]
         : []),
@@ -215,6 +280,11 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     onToggleTheme,
     onOpenShortcutManager,
     onOpenSoftProof,
+    onOpenDocumentHealth,
+    onOpenVersionHistory,
+    onOpenLiveRoom,
+    onOpenTemplateStudio,
+    onOpenTemplates,
     onToggleHighContrast,
     recentProjects,
   ]);

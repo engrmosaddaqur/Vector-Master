@@ -12,7 +12,6 @@ import {
   AlignStartHorizontal,
   AlignStartVertical,
   Ban,
-  Bell,
   Bold,
   BringToFront,
   Check,
@@ -25,37 +24,27 @@ import {
   FlipHorizontal2,
   FlipVertical2,
   Group,
-  HelpCircle,
-  History,
   Home,
   Italic,
-  LayoutTemplate,
   Link,
   Lock,
   Minus,
   Moon,
   QrCode,
-  Redo2,
   RotateCcw,
   RotateCw,
-  Save,
   Scissors,
-  Search,
   SendToBack,
-  Sparkles,
   Square,
   SquaresExclude,
   SquaresIntersect,
   SquaresSubtract,
   Sun,
   Trash2,
-  Undo2,
   Underline,
   Ungroup,
   Unlink,
   Unlock,
-  Users,
-  Wand2,
   X,
 } from 'lucide-react';
 import { getLineMetrics } from '../engine/shapeBuilderEngine';
@@ -248,28 +237,12 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
   const [openMenu, setOpenMenu] = useState<{ name: string; top: number; left: number } | null>(null);
   const shortcutBadges = useMemo(() => buildShortcutBadgeMap(), [openMenu]);
   const [openSubmenu, setOpenSubmenu] = useState<{ id: string; top: number; left: number; items: MenuItemSchema[] } | null>(null);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [searchOpen, setSearchOpen] = useState(false);
-  const [notifOpen, setNotifOpen] = useState(false);
-  const notifRef = useRef<HTMLDivElement>(null);
   const [aspectLocked, setAspectLocked] = useState(false);
   const [alignMenuOpen, setAlignMenuOpen] = useState(false);
   const [quickAlignTarget, setQuickAlignTarget] = useState<'selection' | 'artboard' | 'keyObject'>('selection');
   const [quickKeyId, setQuickKeyId] = useState('');
   const [quickSpacingPx, setQuickSpacingPx] = useState(16);
-
-  useEffect(() => {
-    if (!notifOpen) return;
-    const onDown = (e: MouseEvent) => {
-      if (notifRef.current && !notifRef.current.contains(e.target as Node)) {
-        setNotifOpen(false);
-      }
-    };
-    window.addEventListener('mousedown', onDown);
-    return () => window.removeEventListener('mousedown', onDown);
-  }, [notifOpen]);
   const menuContainerRef = useRef<HTMLDivElement>(null);
-  const searchRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const handleOutside = (e: MouseEvent) => {
@@ -277,15 +250,11 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
         setOpenMenu(null);
         setOpenSubmenu(null);
       }
-      if (searchRef.current && !searchRef.current.contains(e.target as Node)) {
-        setSearchOpen(false);
-      }
     };
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setOpenMenu(null);
         setOpenSubmenu(null);
-        setSearchOpen(false);
       }
     };
     const handleResize = () => {
@@ -507,40 +476,6 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
     onAction(actionId);
   };
 
-  // Searchable command & tool palette powered by single-source-of-truth MENU_REGISTRY
-  const searchResults = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return [];
-    const results: Array<{ id: string; group: string; label: string; badge?: string; run: () => void }> = [];
-    for (const tool of ALL_TOOLS) {
-      if (tool.name.toLowerCase().includes(q) || tool.description.toLowerCase().includes(q)) {
-        results.push({
-          id: `tool_${tool.id}`,
-          group: 'Tool',
-          label: tool.name,
-          badge: shortcutBadges[`tool.${tool.id}`] ?? tool.shortcut,
-          run: () => onSelectTool(tool.id),
-        });
-      }
-    }
-    for (const cmd of FLATTENED_MENU_COMMANDS) {
-      if (cmd.label.toLowerCase().includes(q) || cmd.pathLabel.toLowerCase().includes(q)) {
-        const state = evaluateMenuItem(cmd.schema, evalCtx);
-        if (!state.disabled) {
-          results.push({
-            id: `menu_${cmd.menu}_${cmd.id}`,
-            group: cmd.menu,
-            label: cmd.pathLabel,
-            badge: cmd.shortcut,
-            run: () => runMenuActionId(cmd.id),
-          });
-        }
-      }
-    }
-    return results.slice(0, 14);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searchQuery, evalCtx]);
-
   const currentFillHex = normalizeHex(firstSel?.fill.color || toolOptions.defaultFill);
   const currentStrokeHex = normalizeHex(firstSel?.stroke.color || toolOptions.defaultStroke);
   const strokeIsNone = firstSel ? firstSel.stroke.type === 'none' : Boolean(toolOptions.defaultStrokeNone);
@@ -558,8 +493,6 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
         : currentDash[0] <= 3
           ? 'dotted'
           : 'dashed';
-
-  const activeModeMeta = EDITING_MODES.find((m) => m.id === activeEditingMode) ?? EDITING_MODES[0];
 
   const renderMenuItemButton = (item: MenuItemSchema, isSubmenuRow = false) => {
     const state = evaluateMenuItem(item, evalCtx);
@@ -728,265 +661,10 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
               </div>
             )}
           </div>
-
-          {/* Dynamic Editing Mode Switcher (Vector / Type / Trace / Layout / Export) */}
-          {onChangeEditingMode && (
-            <select
-              aria-label="Editing Mode"
-              value={activeEditingMode}
-              onChange={(e) => onChangeEditingMode(e.target.value as EditingMode)}
-              title={`Editing Mode: ${activeModeMeta.description}`}
-              className={`hidden sm:block ml-1 px-1.5 py-0.5 rounded text-[10px] font-semibold border focus:outline-none cursor-pointer ${activeModeMeta.accentClass}`}
-            >
-              {EDITING_MODES.map((m) => (
-                <option key={m.id} value={m.id} className="bg-[var(--vm-bg-panel)] text-[var(--vm-text-primary)]">
-                  Mode: {m.shortLabel}
-                </option>
-              ))}
-            </select>
-          )}
         </div>
 
-        {/* Right Controls: Undo/Redo, Save, Workspace Mode/Preset, Command Search, Theme, Window Controls */}
+        {/* Right Controls: Theme, Ribbon Collapse, Window Controls */}
         <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={onUndo}
-            disabled={!canUndo}
-            title="Undo (Ctrl+Z)"
-            className="p-1 rounded text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)] disabled:opacity-30"
-          >
-            <Undo2 className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={onRedo}
-            disabled={!canRedo}
-            title="Redo (Ctrl+Shift+Z)"
-            className="p-1 rounded text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)] disabled:opacity-30"
-          >
-            <Redo2 className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => onAction('file:save')}
-            title={isDirty ? 'Unsaved changes — Click to Save (Ctrl+S)' : 'All changes saved — Click to Save (Ctrl+S)'}
-            className="px-2 py-0.5 rounded text-[11px] font-medium bg-[var(--vm-bg-elevated)] hover:bg-sky-500/20 border border-[var(--vm-border)] flex items-center gap-1 whitespace-nowrap"
-          >
-            <Save className={`w-3 h-3 ${isDirty ? 'text-amber-400' : 'text-sky-400'}`} />
-            <span className="hidden sm:inline">{isDirty ? 'Save*' : 'Saved'}</span>
-          </button>
-          {onToggleLiveSync && (
-            <button
-              type="button"
-              onClick={onToggleLiveSync}
-              title={liveSyncEnabled ? 'Live Cross-Tab Sync Enabled (Click to Pause)' : 'Live Cross-Tab Sync Paused (Click to Enable)'}
-              className={`hidden xl:flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono-tabular border whitespace-nowrap transition-colors ${
-                liveSyncEnabled
-                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
-                  : 'bg-[var(--vm-bg-elevated)] border-[var(--vm-border)] text-[var(--vm-text-muted)]'
-              }`}
-            >
-              <span>{liveSyncEnabled ? 'SYNC ON' : 'SYNC OFF'}</span>
-            </button>
-          )}
-
-          {/* Workspace Selector */}
-          <select
-            value={workspaceMode}
-            onChange={(e) => {
-              const v = e.target.value;
-              if (v === '__save_workspace__') {
-                onSaveCustomWorkspace?.();
-                return;
-              }
-              if (v.startsWith('cw:')) {
-                onApplyCustomWorkspace?.(v.slice(3));
-                return;
-              }
-              if (v === 'beginner' || v === 'standard' || v === 'professional') {
-                setWorkspaceMode(v);
-              } else if (v === 'essentials' || v === 'illustration' || v === 'typography' || v === 'printing') {
-                onApplyPresetWorkspace?.(v);
-              }
-            }}
-            title="Workspace Mode & Layout"
-            className="hidden md:block px-2 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] text-[11px] text-[var(--vm-text-secondary)] focus:outline-none"
-          >
-            <option value="standard">Classic Workspace</option>
-            <option value="professional">Advanced Designer</option>
-            <option value="beginner">Minimal Guided</option>
-            {onApplyPresetWorkspace && (
-              <>
-                <option value="essentials">Essentials</option>
-                <option value="illustration">Illustration Workspace</option>
-                <option value="typography">Typography Workspace</option>
-                <option value="printing">Printing &amp; Proofing</option>
-              </>
-            )}
-            {customWorkspaces.length > 0 && (
-              <optgroup label="Custom Workspaces">
-                {customWorkspaces.map((cw) => (
-                  <option key={cw.id} value={`cw:${cw.id}`}>
-                    {cw.name}
-                  </option>
-                ))}
-              </optgroup>
-            )}
-            {onSaveCustomWorkspace && (
-              <option value="__save_workspace__">+ Save Current Workspace...</option>
-            )}
-          </select>
-
-          {/* Interactive Command / Tool Search */}
-          <div ref={searchRef} className="relative hidden lg:block">
-            <Search className="w-3 h-3 absolute left-2 top-1/2 -translate-y-1/2 text-[var(--vm-text-muted)]" />
-            <input
-              type="text"
-              value={searchQuery}
-              onFocus={() => setSearchOpen(true)}
-              onChange={(e) => {
-                setSearchQuery(e.target.value);
-                setSearchOpen(true);
-              }}
-              placeholder="Search tools & commands..."
-              className="w-44 pl-6 pr-2 py-0.5 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] text-[11px] focus:outline-none focus:border-sky-500"
-            />
-            {searchOpen && searchResults.length > 0 && (
-              <div className="fixed z-50 mt-1 w-72 right-16 py-1 rounded-lg bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] shadow-2xl max-h-80 overflow-y-auto">
-                {searchResults.map((r) => (
-                  <button
-                    key={r.id}
-                    type="button"
-                    onClick={() => {
-                      r.run();
-                      setSearchQuery('');
-                      setSearchOpen(false);
-                    }}
-                    className="w-full px-3 py-1.5 text-left text-xs flex items-center justify-between hover:bg-sky-500/15"
-                  >
-                    <span className="truncate">
-                      <span className="text-[10px] text-sky-400 mr-1.5">[{r.group}]</span>
-                      <span>{r.label}</span>
-                    </span>
-                    {r.badge && <span className="text-[10px] font-mono-tabular text-[var(--vm-text-muted)]">{r.badge}</span>}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <button
-            type="button"
-            onClick={onOpenTemplates}
-            title="New / Templates"
-            className="px-2 py-0.5 rounded text-[11px] font-medium bg-sky-600 hover:bg-sky-500 text-white flex items-center gap-1 whitespace-nowrap shrink-0"
-          >
-            <LayoutTemplate className="w-3 h-3" />
-            <span className="hidden xl:inline">Templates</span>
-          </button>
-
-          {onOpenTemplateStudio && (
-            <button
-              type="button"
-              onClick={onOpenTemplateStudio}
-              title="Template Studio — Fill & Replace, Brand Kit, Mail Merge, Print Sheet & Backup"
-              className="px-2 py-0.5 rounded text-[11px] font-medium border border-[var(--vm-border)] bg-[var(--vm-bg-elevated)] hover:border-sky-500/70 text-[var(--vm-text-primary)] flex items-center gap-1 whitespace-nowrap shrink-0"
-            >
-              <Wand2 className="w-3 h-3 text-sky-400" />
-              <span className="hidden 2xl:inline">Fill &amp; Merge</span>
-            </button>
-          )}
-
-          {onOpenVersionHistory && (
-            <button
-              type="button"
-              onClick={onOpenVersionHistory}
-              title="Local Version History Snapshots"
-              aria-label="Version History"
-              className="p-1 rounded text-[var(--vm-text-secondary)] hover:text-sky-300 hover:bg-[var(--vm-bg-elevated)]"
-            >
-              <History className="w-3.5 h-3.5" />
-            </button>
-          )}
-
-          {onOpenLiveRoom && (
-            <button
-              type="button"
-              onClick={onOpenLiveRoom}
-              title="Live Collaboration Room"
-              aria-label="Live Collaboration Room"
-              className={`px-1.5 py-0.5 rounded flex items-center gap-1 text-[10px] font-medium ${
-                collabPeerCount > 0
-                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                  : 'text-[var(--vm-text-secondary)] hover:text-emerald-300 hover:bg-[var(--vm-bg-elevated)]'
-              }`}
-            >
-              <Users className="w-3.5 h-3.5" />
-              {collabPeerCount > 0 && <span className="font-mono-tabular">{collabPeerCount}</span>}
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={onOpenAi}
-            title="AI Design Assistant"
-            className="p-1 rounded text-sky-400 hover:bg-sky-500/15"
-          >
-            <Sparkles className="w-3.5 h-3.5" />
-          </button>
-
-          <div ref={notifRef} className="relative">
-            <button
-              type="button"
-              onClick={() => setNotifOpen((v) => !v)}
-              title="Notification Center"
-              aria-label="Notification Center"
-              className="p-1 rounded text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)] relative"
-            >
-              <Bell className="w-3.5 h-3.5" />
-            </button>
-            {notifOpen && (
-              <div className="fixed right-20 top-8 z-[95] w-72 rounded-lg border border-[var(--vm-border)] bg-[var(--vm-bg-panel)] shadow-2xl overflow-hidden">
-                <div className="px-3 py-2 border-b border-[var(--vm-border)] flex items-center justify-between">
-                  <span className="text-[11px] font-semibold">Notifications</span>
-                  {notifications.length > 0 && onClearNotifications && (
-                    <button
-                      type="button"
-                      onClick={onClearNotifications}
-                      className="text-[10px] text-sky-400 hover:underline"
-                    >
-                      Clear all
-                    </button>
-                  )}
-                </div>
-                <div className="max-h-56 overflow-y-auto divide-y divide-[var(--vm-border)]/50">
-                  {notifications.length === 0 ? (
-                    <div className="px-3 py-5 text-center text-[11px] text-[var(--vm-text-muted)]">
-                      No recent notifications.
-                    </div>
-                  ) : (
-                    notifications.map((n) => (
-                      <div key={n.id} className="px-3 py-2 text-[11px]">
-                        <div className="text-[var(--vm-text-primary)]">{n.text}</div>
-                        <div className="text-[10px] text-[var(--vm-text-muted)] font-mono-tabular mt-0.5">{n.time}</div>
-                      </div>
-                    ))
-                  )}
-                </div>
-              </div>
-            )}
-          </div>
-
-          <button
-            type="button"
-            onClick={() => onAction('help:docs')}
-            title="Help & Support"
-            aria-label="Help and Support"
-            className="p-1 rounded text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]"
-          >
-            <HelpCircle className="w-3.5 h-3.5" />
-          </button>
 
           <button
             type="button"

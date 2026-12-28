@@ -7,6 +7,7 @@ import {
 } from '../engine/colorEngine';
 import { BUILTIN_ACTIONS, executeActionMacroOnDoc } from '../engine/actionsEngine';
 import { BUILTIN_GRAPHIC_STYLES } from '../engine/appearanceStackEngine';
+import { formatMixedNumeric, resolveMixedValue } from '../app/multiSelectValues';
 import { createDefaultFill, createDefaultStroke, createVectorObject } from '../engine/documentFactory';
 import {
   DEFAULT_DROP_SHADOW,
@@ -132,6 +133,11 @@ export const TransformPanel: React.FC<AdvancedPanelProps> = ({ selectedObjects, 
   const obj = selectedObjects[0];
   if (!obj) return <div className="p-3 text-xs text-[var(--vm-text-muted)]">Select an object for precision transforms.</div>;
 
+  const scaleXMixed = formatMixedNumeric(selectedObjects, (o) => Math.round((o.scaleX || 1) * 100)) === 'Mixed';
+  const scaleYMixed = formatMixedNumeric(selectedObjects, (o) => Math.round((o.scaleY || 1) * 100)) === 'Mixed';
+  const shearXMixed = formatMixedNumeric(selectedObjects, (o) => o.skewX || 0) === 'Mixed';
+  const shearYMixed = formatMixedNumeric(selectedObjects, (o) => o.skewY || 0) === 'Mixed';
+
   return (
     <div className="p-3 space-y-3 text-xs">
       <div className="space-y-1.5">
@@ -154,18 +160,26 @@ export const TransformPanel: React.FC<AdvancedPanelProps> = ({ selectedObjects, 
           <span className="text-[11px] text-[var(--vm-text-muted)]">Scale X (%)</span>
           <input
             type="number"
-            value={Math.round((obj.scaleX || 1) * 100)}
-            onChange={(e) => onUpdateSelected({ scaleX: (Number(e.target.value) || 100) / 100 }, 'Scale X')}
-            className="w-full px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] font-mono-tabular"
+            value={scaleXMixed ? '' : Math.round((obj.scaleX || 1) * 100)}
+            placeholder={scaleXMixed ? 'Mixed' : undefined}
+            onChange={(e) => {
+              if (e.target.value === '') return;
+              onUpdateSelected({ scaleX: (Number(e.target.value) || 100) / 100 }, 'Scale X');
+            }}
+            className="w-full px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] font-mono-tabular placeholder:text-[var(--vm-text-muted)]"
           />
         </label>
         <label className="space-y-1">
           <span className="text-[11px] text-[var(--vm-text-muted)]">Scale Y (%)</span>
           <input
             type="number"
-            value={Math.round((obj.scaleY || 1) * 100)}
-            onChange={(e) => onUpdateSelected({ scaleY: (Number(e.target.value) || 100) / 100 }, 'Scale Y')}
-            className="w-full px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] font-mono-tabular"
+            value={scaleYMixed ? '' : Math.round((obj.scaleY || 1) * 100)}
+            placeholder={scaleYMixed ? 'Mixed' : undefined}
+            onChange={(e) => {
+              if (e.target.value === '') return;
+              onUpdateSelected({ scaleY: (Number(e.target.value) || 100) / 100 }, 'Scale Y');
+            }}
+            className="w-full px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] font-mono-tabular placeholder:text-[var(--vm-text-muted)]"
           />
         </label>
         <label className="space-y-1">
@@ -174,9 +188,13 @@ export const TransformPanel: React.FC<AdvancedPanelProps> = ({ selectedObjects, 
             type="number"
             min={-60}
             max={60}
-            value={obj.skewX || 0}
-            onChange={(e) => onUpdateSelected({ skewX: Number(e.target.value) || 0 }, 'Shear X')}
-            className="w-full px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] font-mono-tabular"
+            value={shearXMixed ? '' : (obj.skewX || 0)}
+            placeholder={shearXMixed ? 'Mixed' : undefined}
+            onChange={(e) => {
+              if (e.target.value === '') return;
+              onUpdateSelected({ skewX: Number(e.target.value) || 0 }, 'Shear X');
+            }}
+            className="w-full px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] font-mono-tabular placeholder:text-[var(--vm-text-muted)]"
           />
         </label>
         <label className="space-y-1">
@@ -185,9 +203,13 @@ export const TransformPanel: React.FC<AdvancedPanelProps> = ({ selectedObjects, 
             type="number"
             min={-60}
             max={60}
-            value={obj.skewY || 0}
-            onChange={(e) => onUpdateSelected({ skewY: Number(e.target.value) || 0 }, 'Shear Y')}
-            className="w-full px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] font-mono-tabular"
+            value={shearYMixed ? '' : (obj.skewY || 0)}
+            placeholder={shearYMixed ? 'Mixed' : undefined}
+            onChange={(e) => {
+              if (e.target.value === '') return;
+              onUpdateSelected({ skewY: Number(e.target.value) || 0 }, 'Shear Y');
+            }}
+            className="w-full px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] font-mono-tabular placeholder:text-[var(--vm-text-muted)]"
           />
         </label>
       </div>
@@ -464,6 +486,10 @@ export const AppearancePanel: React.FC<AdvancedPanelProps> = ({
   const [rememberedGlowAngle, setRememberedGlowAngle] = useState(45);
   const [rememberedInnerShadowAngle, setRememberedInnerShadowAngle] = useState(90);
   const obj = selectedObjects[0];
+  const blendModeMixed = resolveMixedValue(selectedObjects, (o) => o.blendMode);
+  const strokeWidthMixed = formatMixedNumeric(selectedObjects, (o) => o.stroke.width, '', 1) === 'Mixed';
+  const strokeColorMixed = selectedObjects.length > 1 && resolveMixedValue(selectedObjects, (o) => normalizeHex(o.stroke.color)).mixed;
+  const fillColorMixed = selectedObjects.length > 1 && resolveMixedValue(selectedObjects, (o) => normalizeHex(o.fill.color)).mixed;
   const strokeColor = normalizeHex(obj?.stroke.color ?? defaultStrokeColor);
   const strokeWidth = obj ? obj.stroke.width : defaultStrokeWidth;
   const fillColor = normalizeHex(obj?.fill.color ?? defaultFillColor);
@@ -476,19 +502,30 @@ export const AppearancePanel: React.FC<AdvancedPanelProps> = ({
       <div className="px-2.5 py-1.5 border-b border-[var(--vm-border-subtle)] flex items-center justify-between bg-[var(--vm-bg-panel)]">
         <div className="flex items-center gap-2 min-w-0">
           <span
-            className="w-4 h-4 rounded-[1px] border border-[var(--vm-border)] shrink-0"
-            style={{ backgroundColor: fillNone ? '#ffffff' : fillColor }}
-          />
+            className="w-4 h-4 rounded-[1px] border border-[var(--vm-border)] shrink-0 flex items-center justify-center text-[8px] font-mono"
+            style={{ backgroundColor: fillColorMixed ? 'transparent' : fillNone ? '#ffffff' : fillColor }}
+            title={fillColorMixed ? 'Mixed Fill Colors' : undefined}
+          >
+            {fillColorMixed ? '?' : ''}
+          </span>
           <span className="font-medium truncate text-[var(--vm-text-primary)]">
-            {obj ? obj.name : 'No Selection (Default)'}
+            {selectedObjects.length > 1
+              ? `Mixed Objects (${selectedObjects.length})`
+              : obj
+                ? obj.name
+                : 'No Selection (Default)'}
           </span>
         </div>
         {obj && (
           <select
-            value={obj.blendMode}
-            onChange={(e) => onUpdateSelected({ blendMode: e.target.value as VectorObject['blendMode'] }, 'Blend Mode')}
+            value={blendModeMixed.mixed ? '__mixed__' : obj.blendMode}
+            onChange={(e) => {
+              if (e.target.value === '__mixed__') return;
+              onUpdateSelected({ blendMode: e.target.value as VectorObject['blendMode'] }, 'Blend Mode');
+            }}
             className="px-1 py-0.5 rounded-xs bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-[10px] capitalize"
           >
+            {blendModeMixed.mixed && <option value="__mixed__">Mixed</option>}
             {['normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten'].map((bm) => (
               <option key={bm} value={bm}>{bm}</option>
             ))}
@@ -520,16 +557,20 @@ export const AppearancePanel: React.FC<AdvancedPanelProps> = ({
                 className="opacity-0 w-full h-full cursor-pointer"
               />
               <span
-                className="absolute inset-0 pointer-events-none"
-                style={{ backgroundColor: strokeNone ? '#ffffff' : strokeColor }}
-              />
+                className="absolute inset-0 pointer-events-none flex items-center justify-center text-[8px] font-mono"
+                style={{ backgroundColor: strokeColorMixed ? 'transparent' : strokeNone ? '#ffffff' : strokeColor }}
+              >
+                {strokeColorMixed ? '?' : ''}
+              </span>
             </label>
             <input
               type="number"
               min={0}
               max={64}
-              value={strokeWidth}
+              value={strokeWidthMixed ? '' : strokeWidth}
+              placeholder={strokeWidthMixed ? 'Mixed' : undefined}
               onChange={(e) => {
+                if (e.target.value === '') return;
                 const w = Math.max(0, Number(e.target.value) || 0);
                 if (obj) {
                   onUpdateSelected((o) => ({ stroke: { ...o.stroke, type: w === 0 ? 'none' : 'solid', width: w } }), 'Stroke Width');
@@ -2031,6 +2072,15 @@ export const CharacterParagraphPanel: React.FC<AdvancedPanelProps> = ({
   } | null>(null);
   const obj = selectedObjects.find((o) => o.type === 'text');
   const selectedTextFrames = selectedObjects.filter((o) => o.type === 'text');
+  const textFamilyMixed =
+    selectedTextFrames.length > 1 &&
+    resolveMixedValue(selectedTextFrames, (o) => o.fontFamily ?? 'Plus Jakarta Sans').mixed;
+  const textSizeMixed =
+    selectedTextFrames.length > 1 &&
+    resolveMixedValue(selectedTextFrames, (o) => o.fontSize ?? 24).mixed;
+  const textWeightMixed =
+    selectedTextFrames.length > 1 &&
+    resolveMixedValue(selectedTextFrames, (o) => o.fontWeight ?? 600).mixed;
   const allFontFamilies = useMemo(
     () => Array.from(new Set([...AVAILABLE_FONTS, ...customFontFamilies])),
     [customFontFamilies]
@@ -2126,10 +2176,14 @@ export const CharacterParagraphPanel: React.FC<AdvancedPanelProps> = ({
           </label>
         </div>
         <select
-          value={obj.fontFamily ?? 'Plus Jakarta Sans'}
-          onChange={(e) => onUpdateSelected({ fontFamily: e.target.value }, 'Font Family')}
+          value={textFamilyMixed ? '__mixed__' : obj.fontFamily ?? 'Plus Jakarta Sans'}
+          onChange={(e) => {
+            if (e.target.value === '__mixed__') return;
+            onUpdateSelected({ fontFamily: e.target.value }, 'Font Family');
+          }}
           className="w-full px-2 py-1.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)]"
         >
+          {textFamilyMixed && <option value="__mixed__">Mixed</option>}
           {allFontFamilies.map((f) => (
             <option key={f} value={f}>{f}</option>
           ))}
@@ -2174,18 +2228,26 @@ export const CharacterParagraphPanel: React.FC<AdvancedPanelProps> = ({
             type="number"
             min={6}
             max={400}
-            value={obj.fontSize ?? 24}
-            onChange={(e) => onUpdateSelected({ fontSize: Math.max(6, Number(e.target.value) || 24) }, 'Font Size')}
+            value={textSizeMixed ? '' : obj.fontSize ?? 24}
+            placeholder={textSizeMixed ? 'Mixed' : undefined}
+            onChange={(e) => {
+              if (!e.target.value) return;
+              onUpdateSelected({ fontSize: Math.max(6, Number(e.target.value) || 24) }, 'Font Size');
+            }}
             className="w-full px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] font-mono-tabular"
           />
         </label>
         <label className="space-y-1">
           <span className="text-[11px] text-[var(--vm-text-muted)]">Weight</span>
           <select
-            value={String(obj.fontWeight ?? 600)}
-            onChange={(e) => onUpdateSelected({ fontWeight: Number(e.target.value) }, 'Font Weight')}
+            value={textWeightMixed ? '__mixed__' : String(obj.fontWeight ?? 600)}
+            onChange={(e) => {
+              if (e.target.value === '__mixed__') return;
+              onUpdateSelected({ fontWeight: Number(e.target.value) }, 'Font Weight');
+            }}
             className="w-full px-2 py-1 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)]"
           >
+            {textWeightMixed && <option value="__mixed__">Mixed</option>}
             <option value="400">Regular (400)</option>
             <option value="500">Medium (500)</option>
             <option value="600">SemiBold (600)</option>

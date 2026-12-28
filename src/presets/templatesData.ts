@@ -1,6 +1,6 @@
 import { createDefaultFill, createDefaultStroke, createVectorObject } from '../engine/documentFactory';
 import { VectorObject } from '../engine/types';
-import { renderDocumentThumbnailSvg } from '../export/exportEngine';
+import { renderDocumentThumbnailSvg } from '../export/svgThumbnails';
 import { BANNERS_PACK } from './packs/bannersPack';
 import { BILINGUAL_PACK } from './packs/bilingualPack';
 import { BOOKLETS_PACK } from './packs/bookletsPack';

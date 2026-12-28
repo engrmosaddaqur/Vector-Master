@@ -4,7 +4,7 @@ import {
   restoreTemplateMetaSnapshot,
   TemplateMetaSnapshot,
 } from '../engine/templateMetaStore';
-import { renderDocumentThumbnailSvg } from '../export/exportEngine';
+import { renderDocumentThumbnailSvg } from '../export/svgThumbnails';
 
 const DB_NAME = 'vector_master_db';
 const DB_VERSION = 2;

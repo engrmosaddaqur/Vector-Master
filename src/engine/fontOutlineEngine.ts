@@ -112,22 +112,79 @@ export function wrapTextLines(
   return out.length > 0 ? out : [''];
 }
 
-function resolveBundledFontPath(fontFamily = 'Plus Jakarta Sans', weight: number | string = 400): string {
-  const isBold = Number(weight) >= 600 || String(weight).toLowerCase() === 'bold';
+export function resolveBundledFontPath(
+  fontFamily = 'Plus Jakarta Sans',
+  weight: number | string = 400,
+  fontStyle = 'normal'
+): string {
+  const isBold = Number(weight) >= 600 || String(weight).toLowerCase() === 'bold' || String(fontStyle).toLowerCase().includes('bold');
+  const isItalic = String(fontStyle).toLowerCase().includes('italic') || String(fontStyle).toLowerCase().includes('oblique');
   const fam = fontFamily.toLowerCase();
-  if (fam.includes('bengali') || fam.includes('siliguri')) {
+  if (fam.includes('siliguri')) {
+    return isBold ? '/fonts/HindSiliguri-Bold.ttf' : '/fonts/HindSiliguri-Regular.ttf';
+  }
+  if (fam.includes('bengali')) {
     return isBold ? '/fonts/NotoSansBengali-Bold.ttf' : '/fonts/NotoSansBengali-Regular.ttf';
   }
-  if (fam.includes('mono')) {
-    return '/fonts/JetBrainsMono-Regular.ttf';
+  if (fam.includes('fira code') || fam.includes('firacode')) {
+    return isBold ? '/fonts/FiraCode-Bold.ttf' : '/fonts/FiraCode-Regular.ttf';
   }
-  if (fam.includes('serif') || fam.includes('playfair') || fam.includes('lora')) {
+  if (fam.includes('jetbrains') || fam.includes('mono')) {
+    return isBold ? '/fonts/JetBrainsMono-Bold.ttf' : '/fonts/JetBrainsMono-Regular.ttf';
+  }
+  if (fam.includes('plus jakarta')) {
+    if (isItalic) return isBold ? '/fonts/PlusJakartaSans-BoldItalic.ttf' : '/fonts/PlusJakartaSans-Italic.ttf';
+    return isBold ? '/fonts/PlusJakartaSans-Bold.ttf' : '/fonts/PlusJakartaSans-Regular.ttf';
+  }
+  if (fam.includes('dm sans')) {
+    if (isItalic) return isBold ? '/fonts/DMSans-BoldItalic.ttf' : '/fonts/DMSans-Italic.ttf';
+    return isBold ? '/fonts/DMSans-Bold.ttf' : '/fonts/DMSans-Regular.ttf';
+  }
+  if (fam.includes('outfit')) {
+    return isBold ? '/fonts/Outfit-Bold.ttf' : '/fonts/Outfit-Regular.ttf';
+  }
+  if (fam.includes('oswald')) {
+    return isBold ? '/fonts/Oswald-Bold.ttf' : '/fonts/Oswald-Regular.ttf';
+  }
+  if (fam.includes('inter')) {
+    if (isItalic) return isBold ? '/fonts/Inter-BoldItalic.ttf' : '/fonts/Inter-Italic.ttf';
+    return isBold ? '/fonts/Inter-Bold.ttf' : '/fonts/Inter-Regular.ttf';
+  }
+  if (fam.includes('roboto')) {
+    return isBold ? '/fonts/Roboto-Bold.ttf' : '/fonts/Roboto-Regular.ttf';
+  }
+  if (fam.includes('poppins')) {
+    return isBold ? '/fonts/Poppins-Bold.ttf' : '/fonts/Poppins-Regular.ttf';
+  }
+  if (fam.includes('montserrat')) {
+    return isBold ? '/fonts/Montserrat-Bold.ttf' : '/fonts/Montserrat-Regular.ttf';
+  }
+  if (fam.includes('space grotesk')) {
+    return isBold ? '/fonts/SpaceGrotesk-Bold.ttf' : '/fonts/SpaceGrotesk-Regular.ttf';
+  }
+  if (fam.includes('playfair')) {
+    if (isItalic) return isBold ? '/fonts/PlayfairDisplay-BoldItalic.ttf' : '/fonts/PlayfairDisplay-Italic.ttf';
+    return isBold ? '/fonts/PlayfairDisplay-Bold.ttf' : '/fonts/PlayfairDisplay-Regular.ttf';
+  }
+  if (fam.includes('merriweather')) {
+    if (isItalic) return isBold ? '/fonts/Merriweather-BoldItalic.ttf' : '/fonts/Merriweather-Italic.ttf';
+    return isBold ? '/fonts/Merriweather-Bold.ttf' : '/fonts/Merriweather-Regular.ttf';
+  }
+  if (fam.includes('lora')) {
+    if (isItalic) return isBold ? '/fonts/Lora-BoldItalic.ttf' : '/fonts/Lora-Italic.ttf';
+    return isBold ? '/fonts/Lora-Bold.ttf' : '/fonts/Lora-Regular.ttf';
+  }
+  if (fam.includes('serif') || fam.includes('georgia')) {
     return '/fonts/DejaVuSerif.ttf';
   }
   return isBold ? '/fonts/NotoSans-Bold.ttf' : '/fonts/NotoSans-Regular.ttf';
 }
 
-export async function loadFontBuffer(fontFamily?: string, weight?: number | string): Promise<{ urlPath: string; buffer: ArrayBuffer }> {
+export async function loadFontBuffer(
+  fontFamily?: string,
+  weight?: number | string,
+  fontStyle?: string
+): Promise<{ urlPath: string; buffer: ArrayBuffer }> {
   if (fontFamily) {
     const exactKey = customBufferKey(fontFamily, weight);
     const exactBuf = fontBufferCache.get(exactKey);
@@ -137,7 +194,7 @@ export async function loadFontBuffer(fontFamily?: string, weight?: number | stri
     if (anyBuf) return { urlPath: anyKey, buffer: anyBuf };
   }
 
-  const urlPath = resolveBundledFontPath(fontFamily, weight);
+  const urlPath = resolveBundledFontPath(fontFamily, weight, fontStyle);
   const cached = fontBufferCache.get(urlPath);
   if (cached) return { urlPath, buffer: cached };
 
@@ -156,7 +213,6 @@ export async function loadFontBuffer(fontFamily?: string, weight?: number | stri
     const nodeBuf = await fs.readFile(diskPath);
     buffer = nodeBuf.buffer.slice(nodeBuf.byteOffset, nodeBuf.byteOffset + nodeBuf.byteLength);
   }
-
   fontBufferCache.set(urlPath, buffer);
   return { urlPath, buffer };
 }

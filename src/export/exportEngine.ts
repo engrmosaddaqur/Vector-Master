@@ -6,7 +6,7 @@ import { runPathfinderOperation } from '../engine/booleanOps';
 import { buildBrushRenderPaths } from '../engine/brushEngine';
 import { hexToCmyk, hexToRgb } from '../engine/colorEngine';
 import { hasActiveObjectEffects } from '../engine/effectsEngine';
-import { convertTextObjectToGlyphOutlines, wrapTextLines } from '../engine/fontOutlineEngine';
+import { buildFontFeatureStyleStrings, convertTextObjectToGlyphOutlines, wrapTextLines } from '../engine/fontOutlineEngine';
 import { renderPatternDefToSvg } from '../engine/patternEngine';
 import {
   buildVariableWidthOutlinePathData,
@@ -578,10 +578,25 @@ function renderObjectToSvg(obj: VectorObject, doc: VectorDocument): string {
     baseSvg = `<image href="${obj.src}" x="0" y="0" width="${obj.width}" height="${obj.height}" preserveAspectRatio="none"${shapeAttrs} />`;
   } else if (obj.type === 'text') {
     const fs = obj.fontSize ?? 24;
+    const effectiveWeight = obj.fontVariationAxes?.wght ?? obj.fontWeight;
+    const otStyles = buildFontFeatureStyleStrings(obj);
+    const styleParts: string[] = [];
+    if (obj.verticalText) styleParts.push('writing-mode: vertical-rl');
+    if (otStyles.fontVariationSettings) {
+      styleParts.push(`font-variation-settings: ${otStyles.fontVariationSettings}`);
+    }
+    if (otStyles.fontFeatureSettings) {
+      styleParts.push(`font-feature-settings: ${otStyles.fontFeatureSettings}`);
+    }
+    if (otStyles.fontVariantCaps && otStyles.fontVariantCaps !== 'normal') {
+      styleParts.push(`font-variant-caps: ${otStyles.fontVariantCaps}`);
+    }
+    const textStyleAttr = styleParts.length > 0 ? ` style="${escapeXml(styleParts.join('; '))}"` : '';
+
     if (obj.textOnPathData) {
       const tpId = `exp_tpath_${obj.id}`;
       const startOffset = Math.max(0, Math.min(95, obj.textPathStartOffset ?? 5));
-      baseSvg = `<g${shapeAttrs}><path id="${tpId}" d="${pathDataToSvgD(obj.textOnPathData)}" fill="none" stroke="none" /><text fill="${fillVal}" font-family="${escapeXml(obj.fontFamily ?? 'Plus Jakarta Sans')}" font-size="${fs}" font-weight="${obj.fontWeight ?? 600}"><textPath href="#${tpId}" startOffset="${startOffset}%">${escapeXml(obj.text ?? '')}</textPath></text></g>`;
+      baseSvg = `<g${shapeAttrs}><path id="${tpId}" d="${pathDataToSvgD(obj.textOnPathData)}" fill="none" stroke="none" /><text fill="${fillVal}" font-family="${escapeXml(obj.fontFamily ?? 'Plus Jakarta Sans')}" font-size="${fs}" font-weight="${effectiveWeight ?? 600}" font-style="${obj.fontStyle ?? 'normal'}"${textStyleAttr}><textPath href="#${tpId}" startOffset="${startOffset}%">${escapeXml(obj.text ?? '')}</textPath></text></g>`;
     } else {
       const isArea = obj.textBoxMode === 'area' && obj.width > 12;
       const colCount = isArea && (obj.textColumns ?? 1) > 1 ? Math.min(4, Math.max(1, obj.textColumns ?? 1)) : 1;
@@ -589,7 +604,6 @@ function renderObjectToSvg(obj: VectorObject, doc: VectorDocument): string {
       const anchor = align === 'center' ? 'middle' : align === 'right' ? 'end' : 'start';
       const lh = fs * (obj.lineHeight ?? 1.3);
       const deco = obj.textDecoration && obj.textDecoration !== 'none' ? ` text-decoration="${obj.textDecoration}"` : '';
-      const vertStyle = obj.verticalText ? ' style="writing-mode: vertical-rl;"' : '';
 
       if (colCount > 1) {
         const colLayouts = layoutMultiColumnAreaText(
@@ -616,7 +630,7 @@ function renderObjectToSvg(obj: VectorObject, doc: VectorDocument): string {
             tspans.push(`<tspan ${attrs}>${inner}</tspan>`);
           });
         });
-        baseSvg = `<text y="0" fill="${fillVal}" ${strokeAttrs} font-family="${escapeXml(obj.fontFamily ?? 'Plus Jakarta Sans')}" font-size="${fs}" font-weight="${obj.fontWeight ?? 400}" font-style="${obj.fontStyle ?? 'normal'}"${deco} text-anchor="${anchor}" letter-spacing="${obj.letterSpacing ?? 0}"${vertStyle}${shapeAttrs}>${tspans.join('')}</text>`;
+        baseSvg = `<text y="0" fill="${fillVal}" ${strokeAttrs} font-family="${escapeXml(obj.fontFamily ?? 'Plus Jakarta Sans')}" font-size="${fs}" font-weight="${effectiveWeight ?? 400}" font-style="${obj.fontStyle ?? 'normal'}"${deco} text-anchor="${anchor}" letter-spacing="${obj.letterSpacing ?? 0}"${textStyleAttr}${shapeAttrs}>${tspans.join('')}</text>`;
       } else {
         const lines = isArea
           ? wrapTextLines(obj.text ?? '', obj.width, fs, obj.letterSpacing ?? 0)
@@ -630,7 +644,7 @@ function renderObjectToSvg(obj: VectorObject, doc: VectorDocument): string {
             return `<tspan x="${textX}" dy="${idx === 0 ? fs : lh}">${inner}</tspan>`;
           })
           .join('');
-        baseSvg = `<text y="0" fill="${fillVal}" ${strokeAttrs} font-family="${escapeXml(obj.fontFamily ?? 'Plus Jakarta Sans')}" font-size="${fs}" font-weight="${obj.fontWeight ?? 400}" font-style="${obj.fontStyle ?? 'normal'}"${deco} text-anchor="${anchor}" letter-spacing="${obj.letterSpacing ?? 0}"${vertStyle}${shapeAttrs}>${tspans}</text>`;
+        baseSvg = `<text y="0" fill="${fillVal}" ${strokeAttrs} font-family="${escapeXml(obj.fontFamily ?? 'Plus Jakarta Sans')}" font-size="${fs}" font-weight="${effectiveWeight ?? 400}" font-style="${obj.fontStyle ?? 'normal'}"${deco} text-anchor="${anchor}" letter-spacing="${obj.letterSpacing ?? 0}"${textStyleAttr}${shapeAttrs}>${tspans}</text>`;
       }
     }
   }
@@ -781,22 +795,7 @@ export function serializeArtboardToSvg(
 </svg>`;
 }
 
-/**
- * Generates an inline SVG thumbnail preview for Start Screen / Recent Projects cards
- * with unique SVG def IDs scoped to the document ID so multiple cards never collide in the DOM.
- */
-export function renderDocumentThumbnailSvg(doc: VectorDocument): string {
-  const artboard = doc.artboards.find((a) => a.id === doc.activeArtboardId) ?? doc.artboards[0];
-  if (!artboard) return '';
-  const ns = `thumb_${doc.id.replace(/[^a-zA-Z0-9_-]/g, '')}_`;
-  const raw = serializeArtboardToSvg(doc, artboard, [], false)
-    .replace(/<\?xml[^?]*\?>\s*/i, '')
-    .replace(/\swidth="[^"]*"\s+height="[^"]*"/, ' width="100%" height="100%" preserveAspectRatio="xMidYMid meet"')
-    .replace(/id="(grad_|fx_|clip_|mk_|exp_tpath_|mesh_)/g, `id="${ns}$1`)
-    .replace(/url\(#(grad_|fx_|clip_|mk_|mesh_)/g, `url(#${ns}$1`)
-    .replace(/href="#(exp_tpath_)/g, `href="#${ns}$1`);
-  return raw;
-}
+export { renderDocumentThumbnailSvg } from './svgThumbnails';
 
 export function serializeDocumentToDxf(doc: VectorDocument): string {
   const entities: string[] = [];

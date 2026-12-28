@@ -49,6 +49,15 @@ import type { TemplateStudioTab } from './components/TemplateStudioModal';
 const TemplateStudioModal = lazy(() =>
   import('./components/TemplateStudioModal').then((m) => ({ default: m.TemplateStudioModal }))
 );
+const DocumentHealthModal = lazy(() =>
+  import('./components/DocumentHealthModal').then((m) => ({ default: m.DocumentHealthModal }))
+);
+import { analyzeDocumentHealth } from './engine/documentHealthEngine';
+import {
+  assignFallbackFontOnDraft,
+  removeObjectFromDraft,
+  simplifyObjectPathOnDraft,
+} from './app/documentHealthActions';
 import { ContextRibbon } from './components/ContextRibbon';
 import {
   DEFAULT_MODULAR_TOOLBARS,
@@ -60,7 +69,7 @@ import {
   saveModularToolbarsState,
 } from './components/ModularToolbars';
 import { CommandAndLayoutBar, CommandSuggestion } from './components/CommandAndLayoutBar';
-import { renderDocumentThumbnailSvg } from './export/exportEngine';
+import { renderDocumentThumbnailSvg } from './export/svgThumbnails';
 import { TitleMenuBar } from './components/TitleMenuBar';
 import { ToolsLayoutMode, ToolsSidebar } from './components/ToolsSidebar';
 import { ExactShapeCreateParams, UniversalToolDialog } from './components/UniversalToolDialog';
@@ -82,7 +91,7 @@ import {
   rememberLastTransform,
 } from './tools/universalToolSystem';
 import { registerCustomFontBuffer } from './engine/fontOutlineEngine';
-import { nextId, shapeToPathData } from './engine/pathEngine';
+import { nextId, shapeToPathData, simplifyPathData } from './engine/pathEngine';
 import { FreeDistortPresetId, buildFreeDistortPresetQuad } from './engine/dynamicWidgetsEngine';
 import { applyNonDestructiveFreeDistort, resetFreeDistortObject } from './engine/liveDistortEngine';
 import { validateAndSanitizeSvgImport } from './engine/svgInteropValidator';
@@ -764,6 +773,8 @@ export default function App() {
   const [windowManagerOpen, setWindowManagerOpen] = useState(false);
   const [shortcutManagerOpen, setShortcutManagerOpen] = useState(false);
   const [softProofOpen, setSoftProofOpen] = useState(false);
+  const [documentHealthOpen, setDocumentHealthOpen] = useState(false);
+  const [pendingHealthZoomId, setPendingHealthZoomId] = useState<string | null>(null);
   const [softProofEnabled, setSoftProofEnabled] = useState(false);
   const [softProofProfile, setSoftProofProfile] = useState<SoftProofProfile>('swop-v2');
   const [gamutOverlayEnabled, setGamutOverlayEnabled] = useState(false);
@@ -774,6 +785,7 @@ export default function App() {
     editor.historyIndex,
     editor.history[editor.historyIndex]?.label
   );
+  const documentHealthReport = useMemo(() => analyzeDocumentHealth(editor.doc), [editor.doc]);
   const softProofReport = useMemo(
     () => (softProofEnabled || gamutOverlayEnabled ? analyzeDocumentSoftProof(editor.doc, softProofProfile) : null),
     [editor.doc, softProofEnabled, gamutOverlayEnabled, softProofProfile]
@@ -782,6 +794,13 @@ export default function App() {
     () => (gamutOverlayEnabled && softProofReport ? Array.from(new Set(softProofReport.issues.map((i) => i.objectId))) : []),
     [gamutOverlayEnabled, softProofReport]
   );
+  useEffect(() => {
+    if (!pendingHealthZoomId) return;
+    if (editor.selectedIds.includes(pendingHealthZoomId)) {
+      editor.zoomToSelection();
+      setPendingHealthZoomId(null);
+    }
+  }, [pendingHealthZoomId, editor.selectedIds, editor.zoomToSelection]);
   useEffect(() => {
     document.documentElement.classList.toggle('vm-high-contrast', highContrast);
   }, [highContrast]);
@@ -1980,7 +1999,7 @@ export default function App() {
       }
       if (mod && key === '1') {
         e.preventDefault();
-        editor.setView((v) => ({ ...v, zoom: 1 }));
+        editor.setView((v) => ({ ...v, zoom: 1, panX: 0, panY: 0 }));
         return;
       }
       if (mod && (key === '=' || key === '+')) {
@@ -2134,7 +2153,7 @@ export default function App() {
               editor.zoomToFit();
               editor.setStatusMessage('Fit Artboard to Window (Ctrl+0)');
             } else if (act.kind === 'actual-size') {
-              editor.setView((v) => ({ ...v, zoom: 1 }));
+              editor.setView((v) => ({ ...v, zoom: 1, panX: 0, panY: 0 }));
               editor.setStatusMessage('Actual Size 100% (Ctrl+1)');
             } else if (act.kind === 'transform') {
               setUniversalDialog({ kind: 'transform', initialTab: act.mode });
@@ -4647,8 +4666,8 @@ export default function App() {
             <StartWorkspace
               currentDoc={editor.doc}
               onOpenNewDialog={() => setPresetModal({ open: true, tab: 'documents' })}
-              onOpenFileDialog={() => void triggerNativeOpenOrInput(openVmpInputRef, true)}
-              onImportFileDialog={() => void triggerNativeOpenOrInput(importFileInputRef, false)}
+              onOpenFileDialog={() => setOpenFileDialog({ open: true, mode: 'open' })}
+              onImportFileDialog={() => setOpenFileDialog({ open: true, mode: 'import' })}
               onOpenDocument={(newDoc, label) => openDocumentInTab(newDoc, label)}
               onReturnToCanvas={() => {
                 if (tabs.length === 0) {
@@ -4802,7 +4821,7 @@ export default function App() {
                         editor.zoomToFit();
                         editor.setStatusMessage('Fit Artboard to Window (Ctrl+0)');
                       } else if (act.kind === 'actual-size') {
-                        editor.setView((v) => ({ ...v, zoom: 1 }));
+                        editor.setView((v) => ({ ...v, zoom: 1, panX: 0, panY: 0 }));
                         editor.setStatusMessage('Actual Size 100% (Ctrl+1)');
                       } else if (act.kind === 'transform') {
                         setUniversalDialog({ kind: 'transform', initialTab: act.mode });
@@ -5064,6 +5083,8 @@ export default function App() {
                             collabStatus={collabStatus}
                             collabPeerCount={collabPeers.length}
                             onOpenCollab={() => setCloudModal({ open: true, tab: 'collab' })}
+                            healthScore={documentHealthReport.score}
+                            onOpenHealth={() => setDocumentHealthOpen(true)}
                           />
                         </div>
                         {canvasElement}
@@ -5218,6 +5239,7 @@ export default function App() {
                         onChange={(e) => {
                           const val = e.target.value;
                           if (val === 'fit') editor.zoomToFit();
+                          else if (val === '1') editor.setView((v) => ({ ...v, zoom: 1, panX: 0, panY: 0 }));
                           else editor.setView((v) => ({ ...v, zoom: Number(val) }));
                         }}
                         className="bg-[var(--vm-bg-app)] border border-[var(--vm-border)] rounded px-1 py-0 text-[11px] font-mono-tabular focus:outline-none"
@@ -5267,11 +5289,13 @@ export default function App() {
                       </button>
                       <select
                         value={editor.doc.activeArtboardId}
-                        onChange={(e) =>
+                        onChange={(e) => {
+                          const nextAbId = e.target.value;
                           editor.mutateDocSilent((d) => {
-                            d.activeArtboardId = e.target.value;
-                          })
-                        }
+                            d.activeArtboardId = nextAbId;
+                          });
+                          editor.zoomToFit();
+                        }}
                         className="bg-transparent px-1 text-[11px] font-mono-tabular focus:outline-none max-w-[140px]"
                       >
                         {editor.doc.artboards.map((ab, idx) => (
@@ -5319,8 +5343,8 @@ export default function App() {
                         title="Toggle Top & Left Rulers (Drag onto canvas or double-click ruler to create guide lines)"
                         className={`px-1.5 py-0.5 rounded text-[10px] font-mono-tabular border transition-colors ${
                           editor.view.showRulers
-                            ? 'bg-sky-500/20 border-sky-500/50 text-sky-300'
-                            : 'bg-[var(--vm-bg-app)] border-[var(--vm-border)] text-[var(--vm-text-muted)]'
+                            ? 'bg-sky-500/20 border-sky-500/50 text-sky-300 dark:bg-[#0d2b51] dark:border-[#38bdf8] dark:text-[#e6edf6]'
+                            : 'bg-[var(--vm-bg-app)] border-[var(--vm-border)] text-[var(--vm-text-muted)] dark:bg-[#071120]'
                         }`}
                       >
                         RULERS
@@ -5349,8 +5373,8 @@ export default function App() {
                       title="Toggle Interactive Guide Lines & Guide Snapping"
                       className={`px-1.5 py-0.5 rounded text-[10px] font-mono-tabular border transition-colors ${
                         editor.view.showGuides
-                          ? 'bg-cyan-500/20 border-cyan-500/50 text-cyan-300'
-                          : 'bg-[var(--vm-bg-app)] border-[var(--vm-border)] text-[var(--vm-text-muted)]'
+                          ? 'bg-sky-500/20 border-sky-500/50 text-sky-300 dark:bg-[#0d2b51] dark:border-[#38bdf8] dark:text-[#e6edf6]'
+                          : 'bg-[var(--vm-bg-app)] border-[var(--vm-border)] text-[var(--vm-text-muted)] dark:bg-[#071120]'
                       }`}
                     >
                       GUIDES
@@ -5361,8 +5385,8 @@ export default function App() {
                       title="Toggle Dynamic Smart Guides & Equal-Spacing Snapping"
                       className={`px-1.5 py-0.5 rounded text-[10px] font-mono-tabular border transition-colors ${
                         editor.view.showSmartGuides
-                          ? 'bg-pink-500/20 border-pink-500/50 text-pink-300'
-                          : 'bg-[var(--vm-bg-app)] border-[var(--vm-border)] text-[var(--vm-text-muted)]'
+                          ? 'bg-sky-500/20 border-sky-500/50 text-sky-300 dark:bg-[#0d2b51] dark:border-[#38bdf8] dark:text-[#e6edf6]'
+                          : 'bg-[var(--vm-bg-app)] border-[var(--vm-border)] text-[var(--vm-text-muted)] dark:bg-[#071120]'
                       }`}
                     >
                       SMART
@@ -5373,8 +5397,8 @@ export default function App() {
                       title="Toggle Grid Visibility"
                       className={`px-1.5 py-0.5 rounded text-[10px] font-mono-tabular border transition-colors ${
                         editor.view.showGrid
-                          ? 'bg-sky-500/20 border-sky-500/50 text-sky-300'
-                          : 'bg-[var(--vm-bg-app)] border-[var(--vm-border)] text-[var(--vm-text-muted)]'
+                          ? 'bg-sky-500/20 border-sky-500/50 text-sky-300 dark:bg-[#0d2b51] dark:border-[#38bdf8] dark:text-[#e6edf6]'
+                          : 'bg-[var(--vm-bg-app)] border-[var(--vm-border)] text-[var(--vm-text-muted)] dark:bg-[#071120]'
                       }`}
                     >
                       GRID
@@ -5385,8 +5409,8 @@ export default function App() {
                       title="Toggle Magnetic Grid Intersection Snapping"
                       className={`px-1.5 py-0.5 rounded text-[10px] font-mono-tabular border transition-colors ${
                         editor.view.snapToGrid
-                          ? 'bg-amber-500/20 border-amber-500/50 text-amber-300'
-                          : 'bg-[var(--vm-bg-app)] border-[var(--vm-border)] text-[var(--vm-text-muted)]'
+                          ? 'bg-sky-500/20 border-sky-500/50 text-sky-300 dark:bg-[#0d2b51] dark:border-[#38bdf8] dark:text-[#e6edf6]'
+                          : 'bg-[var(--vm-bg-app)] border-[var(--vm-border)] text-[var(--vm-text-muted)] dark:bg-[#071120]'
                       }`}
                     >
                       SNAP
@@ -5407,8 +5431,8 @@ export default function App() {
                       title="Toggle Object Snapping (OSNAP)"
                       className={`px-1.5 py-0.5 rounded text-[10px] font-mono-tabular border transition-colors ${
                         editor.view.snapToPoint
-                          ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
-                          : 'bg-[var(--vm-bg-app)] border-[var(--vm-border)] text-[var(--vm-text-muted)]'
+                          ? 'bg-sky-500/20 border-sky-500/50 text-sky-300 dark:bg-[#0d2b51] dark:border-[#38bdf8] dark:text-[#e6edf6]'
+                          : 'bg-[var(--vm-bg-app)] border-[var(--vm-border)] text-[var(--vm-text-muted)] dark:bg-[#071120]'
                       }`}
                     >
                       OSNAP
@@ -5440,8 +5464,8 @@ export default function App() {
                               }
                               className={`px-1 py-0.5 rounded text-[9px] font-mono-tabular border transition-colors ${
                                 active
-                                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
-                                  : 'bg-[var(--vm-bg-app)] border-[var(--vm-border)] text-[var(--vm-text-muted)] opacity-60'
+                                  ? 'bg-sky-500/15 border-sky-500/40 text-sky-300 dark:bg-[#0d2b51] dark:border-[#2c5286] dark:text-[#38bdf8]'
+                                  : 'bg-[var(--vm-bg-app)] border-[var(--vm-border)] text-[var(--vm-text-muted)] dark:bg-[#071120] opacity-60'
                               }`}
                             >
                               {item.short}
@@ -5461,8 +5485,8 @@ export default function App() {
                         title="Toggle Polar Tracking (30°, 45°, 60°, 75°, 90°)"
                         className={`px-1.5 py-0.5 rounded text-[10px] font-mono-tabular border transition-colors ${
                           editor.view.polarEnabled ?? true
-                            ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
-                            : 'bg-[var(--vm-bg-app)] border-[var(--vm-border)] text-[var(--vm-text-muted)]'
+                            ? 'bg-sky-500/20 border-sky-500/50 text-sky-300 dark:bg-[#0d2b51] dark:border-[#38bdf8] dark:text-[#e6edf6]'
+                            : 'bg-[var(--vm-bg-app)] border-[var(--vm-border)] text-[var(--vm-text-muted)] dark:bg-[#071120]'
                         }`}
                       >
                         POLAR
@@ -5879,6 +5903,13 @@ export default function App() {
         initialName={saveDialogState.initialName}
         initialFormat={saveDialogState.initialFormat}
         reason={saveDialogState.reason}
+        currentPreviewSvg={saveDialogState.open ? renderDocumentThumbnailSvg(editor.doc) : undefined}
+        currentDimensions={
+          saveDialogState.open
+            ? { width: editor.activeArtboard.width, height: editor.activeArtboard.height }
+            : undefined
+        }
+        currentObjectCount={saveDialogState.open ? Object.keys(editor.doc.objects).length : undefined}
         onCancel={() => setSaveDialogState((prev) => ({ ...prev, open: false }))}
         onSaveToBrowserOnly={() => {
           setSaveDialogState((prev) => ({ ...prev, open: false }));
@@ -6112,6 +6143,10 @@ export default function App() {
             }
           });
         }}
+        onOpenLocalFile={(file) => {
+          setOpenFileDialog((p) => ({ ...p, open: false }));
+          void importFileObject(file);
+        }}
         onBrowseNativePicker={(mode) => {
           setOpenFileDialog((p) => ({ ...p, open: false }));
           if (mode === 'project') void triggerNativeOpenOrInput(openVmpInputRef, true);
@@ -6131,6 +6166,11 @@ export default function App() {
         onToggleTheme={() => editor.setPreferences((p) => ({ ...p, theme: p.theme === 'dark' ? 'light' : 'dark' }))}
         onOpenShortcutManager={() => setShortcutManagerOpen(true)}
         onOpenSoftProof={() => setSoftProofOpen(true)}
+        onOpenDocumentHealth={() => setDocumentHealthOpen(true)}
+        onOpenVersionHistory={() => setCloudModal({ open: true, tab: 'history' })}
+        onOpenLiveRoom={() => setCloudModal({ open: true, tab: 'collab' })}
+        onOpenTemplateStudio={() => setTemplateStudio({ open: true, tab: 'fill' })}
+        onOpenTemplates={() => setPresetModal({ open: true, tab: 'documents' })}
         onToggleHighContrast={() => {
           setHighContrast((v) => {
             const next = !v;
@@ -6243,6 +6283,41 @@ export default function App() {
           pushToast(`Clamped ${fixes.length} color channel(s) to safe ${SOFT_PROOF_PROFILES[softProofProfile].inkLimit}% CMYK gamut.`, 'success');
         }}
       />
+
+      {documentHealthOpen && (
+        <Suspense fallback={null}>
+          <DocumentHealthModal
+            open={documentHealthOpen}
+            onClose={() => setDocumentHealthOpen(false)}
+            doc={editor.doc}
+            onSelectAndZoomObject={(objectId) => {
+              if (!editor.doc.objects[objectId]) return;
+              editor.setSelectedIds([objectId]);
+              setPendingHealthZoomId(objectId);
+            }}
+            onRemoveObject={(objectId) => {
+              editor.commitDoc((draft) => {
+                removeObjectFromDraft(draft, objectId);
+              }, 'Remove Broken Image');
+              editor.setSelectedIds((prev) => prev.filter((id) => id !== objectId));
+              pushToast('Removed broken image object.', 'success');
+            }}
+            onAssignFallbackFont={(objectId) => {
+              editor.commitDoc((draft) => {
+                assignFallbackFontOnDraft(draft, objectId, 'Noto Sans');
+              }, 'Assign Fallback Font (Noto Sans)');
+              pushToast('Assigned fallback font Noto Sans.', 'success');
+            }}
+            onSimplifyPath={(objectId) => {
+              let stats = { before: 0, after: 0 };
+              editor.commitDoc((draft) => {
+                stats = simplifyObjectPathOnDraft(draft, objectId, 4.0);
+              }, 'Simplify Heavy Path');
+              pushToast(`Simplified path from ${stats.before} to ${stats.after} anchor points.`, 'success');
+            }}
+          />
+        </Suspense>
+      )}
 
       <ConfirmDialog
         open={Boolean(pendingCloseTabId)}

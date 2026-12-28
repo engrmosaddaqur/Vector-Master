@@ -35,7 +35,12 @@ jobs:
       - name: Verify release assets & manifest
         run: node scripts/verify-release.mjs
 
-      - name: Run live HTTP, API & WebSocket E2E checks
+      - name: Install Playwright Chromium for headless browser E2E
+        run: |
+          npm install --no-save playwright
+          npx playwright install --with-deps chromium
+
+      - name: Run live HTTP, API, WebSocket & Chromium E2E checks
         env:
           NODE_ENV: production
           PORT: '3000'

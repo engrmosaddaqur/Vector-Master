@@ -1363,10 +1363,10 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
                   }
                 }
               }}
-              className={`h-7 px-2 rounded-md flex items-center gap-1.5 text-[11px] font-medium whitespace-nowrap transition-colors shrink-0 ${
+              className={`h-7 px-2 rounded-md border flex items-center gap-1.5 text-[11px] font-medium whitespace-nowrap transition-colors shrink-0 ${
                 isCurrent
-                  ? 'bg-sky-500/20 text-sky-400'
-                  : 'text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]/70'
+                  ? 'bg-sky-500/20 text-sky-400 dark:bg-[#132844] dark:border-[#38bdf8] border-sky-400/75'
+                  : 'border-transparent text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]/70'
               }`}
             >
               {PANEL_META[pid].icon}
@@ -1852,10 +1852,10 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
                   selectRailPanel(pid);
                 }
               }}
-              className={`w-8 h-8 rounded-md flex items-center justify-center transition-colors shrink-0 ${
+              className={`w-8 h-8 rounded-md border flex items-center justify-center transition-colors shrink-0 ${
                 isCurrent
-                  ? 'bg-sky-500/20 text-sky-400'
-                  : 'text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]/70'
+                  ? 'bg-sky-500/20 text-sky-400 dark:bg-[#132844] dark:border-[#38bdf8] border-sky-400/75'
+                  : 'border-transparent text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] hover:bg-[var(--vm-bg-elevated)]/70'
               }`}
             >
               {PANEL_META[pid].icon}
@@ -1951,7 +1951,7 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
               key={activeTabTitle}
               onPointerDown={(e) => startPointerDragCandidate(e, activePid, 'docked')}
               title="Drag to dock on Left, Right, Top, Bottom, or Float"
-              className="px-2 py-0.5 rounded bg-[var(--vm-bg-elevated)]/85 border border-[var(--vm-border-subtle)]/45 text-[11px] font-semibold tracking-tight text-[var(--vm-text-primary)] truncate leading-none vm-panel-content-enter cursor-grab active:cursor-grabbing"
+              className="px-2.5 py-0.5 rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] dark:border-[#2c5286] text-[11px] font-semibold tracking-tight text-[var(--vm-text-primary)] truncate leading-none vm-panel-content-enter cursor-grab active:cursor-grabbing"
             >
               {activeTabTitle}
             </div>

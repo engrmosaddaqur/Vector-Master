@@ -1,5 +1,5 @@
 import React from 'react';
-import { AlertTriangle, Palette, Users } from 'lucide-react';
+import { AlertTriangle, Palette, ShieldCheck, Users } from 'lucide-react';
 import { SOFT_PROOF_PROFILES, SoftProofProfile } from '../engine/softProofEngine';
 
 export interface StudioStatusIndicatorsProps {
@@ -12,11 +12,13 @@ export interface StudioStatusIndicatorsProps {
   collabStatus: 'idle' | 'connecting' | 'connected' | 'disconnected' | 'error';
   collabPeerCount: number;
   onOpenCollab: () => void;
+  healthScore?: number;
+  onOpenHealth?: () => void;
 }
 
 /**
  * Compact floating/inline indicators for live Soft-Proofing, per-object CMYK Gamut Warnings,
- * and live Collaboration status.
+ * Document Health score, and live Collaboration status.
  */
 export const StudioStatusIndicators: React.FC<StudioStatusIndicatorsProps> = ({
   softProofEnabled,
@@ -28,12 +30,33 @@ export const StudioStatusIndicators: React.FC<StudioStatusIndicatorsProps> = ({
   collabStatus,
   collabPeerCount,
   onOpenCollab,
+  healthScore,
+  onOpenHealth,
 }) => {
   const showCollab = collabStatus === 'connecting' || collabStatus === 'connected' || collabStatus === 'error';
-  if (!softProofEnabled && !gamutOverlayEnabled && !showCollab) return null;
+  const showHealth = Boolean(onOpenHealth && typeof healthScore === 'number');
+  if (!softProofEnabled && !gamutOverlayEnabled && !showCollab && !showHealth) return null;
+
+  const healthChipClass =
+    (healthScore ?? 100) >= 90
+      ? 'bg-neutral-900/85 text-emerald-300 border-emerald-500/40 hover:bg-neutral-800'
+      : (healthScore ?? 100) >= 70
+        ? 'bg-amber-500/95 text-black border-amber-300 hover:bg-amber-400'
+        : 'bg-rose-600/95 text-white border-rose-300 hover:bg-rose-500';
 
   return (
     <div className="pointer-events-auto flex items-center gap-1.5">
+      {showHealth && (
+        <button
+          type="button"
+          onClick={onOpenHealth}
+          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold shadow border ${healthChipClass}`}
+          title="Open Document Health Inspector"
+        >
+          <ShieldCheck className="w-3 h-3" />
+          <span>Health {healthScore}</span>
+        </button>
+      )}
       {softProofEnabled && (
         <button
           type="button"

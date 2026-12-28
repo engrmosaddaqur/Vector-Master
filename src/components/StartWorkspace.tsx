@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { nextId } from '../engine/pathEngine';
 import { ProjectSummary, VectorDocument } from '../engine/types';
-import { renderDocumentThumbnailSvg } from '../export/exportEngine';
+import { renderDocumentThumbnailSvg } from '../export/svgThumbnails';
 import { DESIGN_TEMPLATES, getTemplateThumbnailUrl } from '../presets/templatesData';
 import {
   deleteProjectFromStore,

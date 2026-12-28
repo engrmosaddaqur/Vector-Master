@@ -1,5 +1,7 @@
-const CACHE_NAME = 'vector-master-offline-v1';
+const CACHE_NAME = 'vector-master-offline-v3';
 
+// Core startup fonts are precached immediately; all secondary and italic fonts
+// in /fonts/*.ttf are cached on first use by the same-origin cache-first handler below.
 const PRECACHE_ASSETS = [
   './',
   './index.html',
@@ -14,7 +16,10 @@ const PRECACHE_ASSETS = [
   './fonts/NotoSans-Bold.ttf',
   './fonts/NotoSansBengali-Regular.ttf',
   './fonts/NotoSansBengali-Bold.ttf',
-  './fonts/DejaVuSerif.ttf',
+  './fonts/PlusJakartaSans-Regular.ttf',
+  './fonts/PlusJakartaSans-Bold.ttf',
+  './fonts/DMSans-Regular.ttf',
+  './fonts/DMSans-Bold.ttf',
   './fonts/JetBrainsMono-Regular.ttf',
 ];
 

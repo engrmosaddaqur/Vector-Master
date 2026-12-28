@@ -579,9 +579,35 @@ export function useVectorEditor() {
     setSelectedAnchors([]);
     setHistory(initHist);
     setHistoryIndex(0);
+    const ab = snap.artboards.find((a) => a.id === snap.activeArtboardId) ?? snap.artboards[0];
+    if (ab) {
+      setView((v) => {
+        const rulerOffset = v.showRulers ? 24 : 0;
+        let vp =
+          typeof window !== 'undefined'
+            ? estimateCanvasViewportSize(window.innerWidth, window.innerHeight, preferences.workspaceMode, v.showRulers)
+            : { width: 1080, height: 720 };
+        if (typeof document !== 'undefined') {
+          const el = document.querySelector('[data-vm-canvas-viewport="true"]');
+          if (el) {
+            const rect = el.getBoundingClientRect();
+            if (rect.width >= 120 && rect.height >= 120) {
+              vp = {
+                width: Math.max(120, rect.width - rulerOffset),
+                height: Math.max(120, rect.height - rulerOffset),
+              };
+            }
+          }
+        }
+        const centered = computeCenteredArtboardView(ab, vp.width, vp.height);
+        return { ...v, zoom: centered.zoom, panX: 0, panY: 0 };
+      });
+    } else {
+      setView((v) => ({ ...v, panX: 0, panY: 0 }));
+    }
     saveAutosaveRecovery(snap);
     setStatusMessage(`Opened "${snap.name}"`);
-  }, []);
+  }, [preferences.workspaceMode]);
 
   const hydrateTabState = useCallback(
     (tabState: {

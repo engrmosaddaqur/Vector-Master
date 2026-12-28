@@ -2,105 +2,291 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @font-face {
+  font-family: "Noto Sans";
+  src: url("/fonts/NotoSans-Regular.ttf") format("truetype");
+  font-weight: 400 500;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Noto Sans";
+  src: url("/fonts/NotoSans-Bold.ttf") format("truetype");
+  font-weight: 600 700;
+  font-display: swap;
+}
+@font-face {
   font-family: "Noto Sans Bengali";
   src: url("/fonts/NotoSansBengali-Regular.ttf") format("truetype");
-  font-weight: 400;
+  font-weight: 400 500;
   font-display: swap;
 }
 @font-face {
   font-family: "Noto Sans Bengali";
   src: url("/fonts/NotoSansBengali-Bold.ttf") format("truetype");
-  font-weight: 700;
+  font-weight: 600 700;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Hind Siliguri";
+  src: url("/fonts/HindSiliguri-Regular.ttf") format("truetype");
+  font-weight: 400 500;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Hind Siliguri";
+  src: url("/fonts/HindSiliguri-Bold.ttf") format("truetype");
+  font-weight: 600 700;
   font-display: swap;
 }
 @font-face {
   font-family: "Plus Jakarta Sans";
-  src: url("/fonts/NotoSans-Regular.ttf") format("truetype");
-  font-weight: 400;
+  src: url("/fonts/PlusJakartaSans-Regular.ttf") format("truetype");
+  font-weight: 400 500;
   font-display: swap;
 }
 @font-face {
   font-family: "Plus Jakarta Sans";
-  src: url("/fonts/NotoSans-Bold.ttf") format("truetype");
-  font-weight: 700;
+  src: url("/fonts/PlusJakartaSans-Bold.ttf") format("truetype");
+  font-weight: 600 700;
+  font-display: swap;
+}
+@font-face {
+  font-family: "DM Sans";
+  src: url("/fonts/DMSans-Regular.ttf") format("truetype");
+  font-weight: 400 500;
+  font-display: swap;
+}
+@font-face {
+  font-family: "DM Sans";
+  src: url("/fonts/DMSans-Bold.ttf") format("truetype");
+  font-weight: 600 700;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Outfit";
+  src: url("/fonts/Outfit-Regular.ttf") format("truetype");
+  font-weight: 400 500;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Outfit";
+  src: url("/fonts/Outfit-Bold.ttf") format("truetype");
+  font-weight: 600 700;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Oswald";
+  src: url("/fonts/Oswald-Regular.ttf") format("truetype");
+  font-weight: 400 500;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Oswald";
+  src: url("/fonts/Oswald-Bold.ttf") format("truetype");
+  font-weight: 600 700;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Inter";
+  src: url("/fonts/Inter-Regular.ttf") format("truetype");
+  font-weight: 400 500;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Inter";
+  src: url("/fonts/Inter-Bold.ttf") format("truetype");
+  font-weight: 600 700;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Roboto";
+  src: url("/fonts/Roboto-Regular.ttf") format("truetype");
+  font-weight: 400 500;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Roboto";
+  src: url("/fonts/Roboto-Bold.ttf") format("truetype");
+  font-weight: 600 700;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Montserrat";
+  src: url("/fonts/Montserrat-Regular.ttf") format("truetype");
+  font-weight: 400 500;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Montserrat";
+  src: url("/fonts/Montserrat-Bold.ttf") format("truetype");
+  font-weight: 600 700;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Poppins";
+  src: url("/fonts/Poppins-Regular.ttf") format("truetype");
+  font-weight: 400 500;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Poppins";
+  src: url("/fonts/Poppins-Bold.ttf") format("truetype");
+  font-weight: 600 700;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Space Grotesk";
+  src: url("/fonts/SpaceGrotesk-Regular.ttf") format("truetype");
+  font-weight: 400 500;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Space Grotesk";
+  src: url("/fonts/SpaceGrotesk-Bold.ttf") format("truetype");
+  font-weight: 600 700;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Playfair Display";
+  src: url("/fonts/PlayfairDisplay-Regular.ttf") format("truetype");
+  font-weight: 400 500;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Playfair Display";
+  src: url("/fonts/PlayfairDisplay-Bold.ttf") format("truetype");
+  font-weight: 600 700;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Merriweather";
+  src: url("/fonts/Merriweather-Regular.ttf") format("truetype");
+  font-weight: 400 500;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Merriweather";
+  src: url("/fonts/Merriweather-Bold.ttf") format("truetype");
+  font-weight: 600 700;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Lora";
+  src: url("/fonts/Lora-Regular.ttf") format("truetype");
+  font-weight: 400 500;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Lora";
+  src: url("/fonts/Lora-Bold.ttf") format("truetype");
+  font-weight: 600 700;
   font-display: swap;
 }
 @font-face {
   font-family: "JetBrains Mono";
   src: url("/fonts/JetBrainsMono-Regular.ttf") format("truetype");
-  font-weight: 400;
+  font-weight: 400 500;
+  font-display: swap;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("/fonts/JetBrainsMono-Bold.ttf") format("truetype");
+  font-weight: 600 700;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Fira Code";
+  src: url("/fonts/FiraCode-Regular.ttf") format("truetype");
+  font-weight: 400 500;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Fira Code";
+  src: url("/fonts/FiraCode-Bold.ttf") format("truetype");
+  font-weight: 600 700;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Plus Jakarta Sans";
+  src: url("/fonts/PlusJakartaSans-Italic.ttf") format("truetype");
+  font-weight: 400 500;
+  font-style: italic;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Plus Jakarta Sans";
+  src: url("/fonts/PlusJakartaSans-BoldItalic.ttf") format("truetype");
+  font-weight: 600 700;
+  font-style: italic;
   font-display: swap;
 }
 @font-face {
   font-family: "DM Sans";
-  src: url("/fonts/NotoSans-Regular.ttf") format("truetype");
-  font-weight: 400;
+  src: url("/fonts/DMSans-Italic.ttf") format("truetype");
+  font-weight: 400 500;
+  font-style: italic;
   font-display: swap;
 }
 @font-face {
   font-family: "DM Sans";
-  src: url("/fonts/NotoSans-Bold.ttf") format("truetype");
-  font-weight: 700;
+  src: url("/fonts/DMSans-BoldItalic.ttf") format("truetype");
+  font-weight: 600 700;
+  font-style: italic;
   font-display: swap;
 }
 @font-face {
   font-family: "Inter";
-  src: url("/fonts/NotoSans-Regular.ttf") format("truetype");
-  font-weight: 400;
+  src: url("/fonts/Inter-Italic.ttf") format("truetype");
+  font-weight: 400 500;
+  font-style: italic;
   font-display: swap;
 }
 @font-face {
   font-family: "Inter";
-  src: url("/fonts/NotoSans-Bold.ttf") format("truetype");
-  font-weight: 700;
-  font-display: swap;
-}
-@font-face {
-  font-family: "Montserrat";
-  src: url("/fonts/NotoSans-Regular.ttf") format("truetype");
-  font-weight: 400;
-  font-display: swap;
-}
-@font-face {
-  font-family: "Montserrat";
-  src: url("/fonts/NotoSans-Bold.ttf") format("truetype");
-  font-weight: 700;
-  font-display: swap;
-}
-@font-face {
-  font-family: "Poppins";
-  src: url("/fonts/NotoSans-Regular.ttf") format("truetype");
-  font-weight: 400;
-  font-display: swap;
-}
-@font-face {
-  font-family: "Poppins";
-  src: url("/fonts/NotoSans-Bold.ttf") format("truetype");
-  font-weight: 700;
-  font-display: swap;
-}
-@font-face {
-  font-family: "Space Grotesk";
-  src: url("/fonts/NotoSans-Bold.ttf") format("truetype");
-  font-weight: 700;
+  src: url("/fonts/Inter-BoldItalic.ttf") format("truetype");
+  font-weight: 600 700;
+  font-style: italic;
   font-display: swap;
 }
 @font-face {
   font-family: "Playfair Display";
-  src: url("/fonts/DejaVuSerif.ttf") format("truetype");
-  font-weight: 400 700;
+  src: url("/fonts/PlayfairDisplay-Italic.ttf") format("truetype");
+  font-weight: 400 500;
+  font-style: italic;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Playfair Display";
+  src: url("/fonts/PlayfairDisplay-BoldItalic.ttf") format("truetype");
+  font-weight: 600 700;
+  font-style: italic;
   font-display: swap;
 }
 @font-face {
   font-family: "Merriweather";
-  src: url("/fonts/DejaVuSerif.ttf") format("truetype");
-  font-weight: 400 700;
+  src: url("/fonts/Merriweather-Italic.ttf") format("truetype");
+  font-weight: 400 500;
+  font-style: italic;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Merriweather";
+  src: url("/fonts/Merriweather-BoldItalic.ttf") format("truetype");
+  font-weight: 600 700;
+  font-style: italic;
   font-display: swap;
 }
 @font-face {
   font-family: "Lora";
-  src: url("/fonts/DejaVuSerif.ttf") format("truetype");
-  font-weight: 400 700;
+  src: url("/fonts/Lora-Italic.ttf") format("truetype");
+  font-weight: 400 500;
+  font-style: italic;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Lora";
+  src: url("/fonts/Lora-BoldItalic.ttf") format("truetype");
+  font-weight: 600 700;
+  font-style: italic;
   font-display: swap;
 }
 
@@ -110,11 +296,11 @@
     --vm-bg-panel: #ffffff;
     --vm-bg-elevated: #f9fafb;
     --vm-bg-canvas-void: #e5e7eb;
-    --vm-border: #d1d5db;
+    --vm-border: #87909c;
     --vm-border-subtle: #e5e7eb;
     --vm-text-primary: #111827;
     --vm-text-secondary: #4b5563;
-    --vm-text-muted: #6b7280;
+    --vm-text-muted: #59616d;
     --vm-accent: #0284c7;
     --vm-accent-hover: #0369a1;
     --vm-accent-soft: rgba(2, 132, 199, 0.12);
@@ -128,18 +314,19 @@
   }
 
   .dark {
-    --vm-bg-app: #2b2b2b;
-    --vm-bg-panel: #363636;
-    --vm-bg-elevated: #424242;
-    --vm-bg-canvas-void: #535353;
-    --vm-border: #242424;
-    --vm-border-subtle: #454545;
-    --vm-text-primary: #ebebeb;
-    --vm-text-secondary: #c2c2c2;
-    --vm-text-muted: #8f8f8f;
+    --vm-bg-app: #0a1728;
+    --vm-bg-panel: #071120;
+    --vm-bg-elevated: #0e2036;
+    --vm-bg-canvas-void: #02060c;
+    --vm-border: #1b3456;
+    --vm-border-subtle: #152942;
+    --vm-border-control: #38689f;
+    --vm-text-primary: #e6edf6;
+    --vm-text-secondary: #a2b6cf;
+    --vm-text-muted: #879dba;
     --vm-accent: #38bdf8;
-    --vm-accent-hover: #0ea5e9;
-    --vm-accent-soft: rgba(56, 189, 248, 0.16);
+    --vm-accent-hover: #2f9dd3;
+    --vm-accent-soft: #0d2b51;
   }
 
   html,
@@ -184,6 +371,15 @@
   background: rgba(128, 138, 154, 0.48);
 }
 
+.dark ::-webkit-scrollbar-thumb {
+  background: #2c5286;
+  border-radius: 3px;
+}
+
+.dark ::-webkit-scrollbar-thumb:hover {
+  background: #38bdf8;
+}
+
 /* Checkerboard pattern for transparent artboard background */
 .vm-checkerboard {
   background-color: #ffffff;
@@ -197,12 +393,63 @@
 }
 
 .dark .vm-checkerboard {
-  background-color: #1e2126;
+  background-color: #071120;
   background-image:
-    linear-gradient(45deg, #282c34 25%, transparent 25%),
-    linear-gradient(-45deg, #282c34 25%, transparent 25%),
-    linear-gradient(45deg, transparent 75%, #282c34 75%),
-    linear-gradient(-45deg, transparent 75%, #282c34 75%);
+    linear-gradient(45deg, #0e2036 25%, transparent 25%),
+    linear-gradient(-45deg, #0e2036 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #0e2036 75%),
+    linear-gradient(-45deg, transparent 75%, #0e2036 75%);
+}
+
+/* Exact Blueprint CAD recessed inputs, hairlines, and crisp cyan active states in dark mode */
+.dark input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
+.dark select,
+.dark textarea {
+  background-color: #071120;
+  border-color: #1b3456;
+  color: #e6edf6;
+}
+
+.dark input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):hover,
+.dark select:hover,
+.dark textarea:hover {
+  border-color: #2c5286;
+}
+
+.dark input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):focus,
+.dark select:focus,
+.dark textarea:focus {
+  border-color: #38bdf8;
+  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.3);
+}
+
+/* Exact reference canvas void (#02060c) with subtle dark slate grid (#0c1118 / #1a1f28) */
+.dark [data-vm-canvas-viewport="true"] {
+  background-color: #02060c;
+  background-image:
+    linear-gradient(to right, #1a1f28 1px, transparent 1px),
+    linear-gradient(to bottom, #1a1f28 1px, transparent 1px),
+    linear-gradient(to right, #0c1118 1px, transparent 1px),
+    linear-gradient(to bottom, #0c1118 1px, transparent 1px);
+  background-size: 96px 96px, 96px 96px, 24px 24px, 24px 24px;
+}
+
+/* Crisp midnight hairline dividers matching the reference chrome */
+.dark aside,
+.dark header,
+.dark footer,
+.dark nav {
+  border-color: #1b3456;
+}
+
+.dark .vm-cad-card {
+  background-color: #0a1728;
+  border: 1px solid #1b3456;
+  border-radius: 6px;
+}
+
+.dark .vm-cad-heading {
+  color: #38bdf8;
 }
 
 /* Custom precision color channel range sliders */

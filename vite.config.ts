@@ -37,6 +37,9 @@ export default defineConfig(({ command }) => {
     optimizeDeps: {
       exclude: ['harfbuzzjs'],
     },
+    worker: {
+      format: 'es',
+    },
     build: {
       target: 'esnext',
       chunkSizeWarningLimit: 1800,
@@ -73,6 +76,15 @@ export default defineConfig(({ command }) => {
             }
             if (id.includes('/src/panels/CoreDesignPanels')) {
               return 'chunk-panels-core';
+            }
+            if (
+              id.includes('/src/components/OpenFileDialog') ||
+              id.includes('/src/components/SaveFileDialog') ||
+              id.includes('/src/components/OpenFilePreviewPane') ||
+              id.includes('/src/components/CommandPaletteModal') ||
+              id.includes('/src/storage/openFilePreview')
+            ) {
+              return 'chunk-dialogs';
             }
             return undefined;
           },

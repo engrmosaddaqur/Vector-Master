@@ -1,6 +1,6 @@
 import { createDefaultFill, createDefaultStroke, createNewDocument, createVectorObject } from './documentFactory';
 import { pathDataToSvgD, svgDToPathData } from './pathEngine';
-import { renderDocumentThumbnailSvg } from '../export/exportEngine';
+import { renderDocumentThumbnailSvg } from '../export/svgThumbnails';
 import { GradientDef, SwatchItem, VectorDocument, VectorObject } from './types';
 
 export const VM_SCHEMA_VERSION = '1.0.0';
