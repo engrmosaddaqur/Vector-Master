@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Copy, Check, X } from 'lucide-react';
+import { useFocusTrap } from '../hooks/useFocusTrap';
 import { ToolId } from '../engine/types';
 import {
   NumericTransformParams,
@@ -69,6 +70,8 @@ export const UniversalToolDialog: React.FC<UniversalToolDialogProps> = ({
   const [sides, setSides] = useState(defaultPolygonSides || 6);
   const [spikes, setSpikes] = useState(defaultStarSpikes || 5);
   const [innerRatio, setInnerRatio] = useState(48);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(dialogRef, Boolean(mode), onClose);
 
   useEffect(() => {
     if (!mode) return;
@@ -140,6 +143,7 @@ export const UniversalToolDialog: React.FC<UniversalToolDialogProps> = ({
       onKeyDown={handleKeyDown}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-label={mode.kind === 'transform' ? 'Transform Dialog' : 'Exact Shape Dialog'}

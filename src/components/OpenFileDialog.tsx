@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useFocusTrap } from '../hooks/useFocusTrap';
 import {
   ArrowUp,
   ChevronRight,
@@ -60,6 +61,7 @@ export const OpenFileDialog: React.FC<OpenFileDialogProps> = ({
   onOpenRecovery,
   mode = 'open',
 }) => {
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const [vfs, setVfs] = useState<VirtualFsState>(() => loadVirtualFs());
   const [currentFolderId, setCurrentFolderId] = useState<string | null>(null);
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
@@ -71,6 +73,7 @@ export const OpenFileDialog: React.FC<OpenFileDialogProps> = ({
   const [newFolderName, setNewFolderName] = useState('');
   const [folderError, setFolderError] = useState<string | null>(null);
   const [pendingDeleteFolder, setPendingDeleteFolder] = useState<{ id: string; name: string } | null>(null);
+  useFocusTrap(dialogRef, open && !pendingDeleteFolder, onCancel);
 
   useEffect(() => {
     if (!open) return;
@@ -185,6 +188,7 @@ export const OpenFileDialog: React.FC<OpenFileDialogProps> = ({
         onClick={onCancel}
       >
         <div
+          ref={dialogRef}
           className="w-full max-w-[740px] max-h-[88vh] rounded-xl border border-[var(--vm-border)] bg-[var(--vm-bg-panel)] text-[var(--vm-text-primary)] shadow-2xl overflow-hidden flex flex-col"
           onClick={(e) => e.stopPropagation()}
         >

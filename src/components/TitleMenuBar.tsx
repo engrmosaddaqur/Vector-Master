@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { SHAPE_DIALOG_LABELS } from '../tools/universalToolSystem';
+import { buildShortcutBadgeMap } from '../app/shortcutLabels';
 import {
   AlignCenter,
   AlignCenterHorizontal,
@@ -245,6 +246,7 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
   collabPeerCount = 0,
 }) => {
   const [openMenu, setOpenMenu] = useState<{ name: string; top: number; left: number } | null>(null);
+  const shortcutBadges = useMemo(() => buildShortcutBadgeMap(), [openMenu]);
   const [openSubmenu, setOpenSubmenu] = useState<{ id: string; top: number; left: number; items: MenuItemSchema[] } | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
@@ -516,7 +518,7 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
           id: `tool_${tool.id}`,
           group: 'Tool',
           label: tool.name,
-          badge: tool.shortcut,
+          badge: shortcutBadges[`tool.${tool.id}`] ?? tool.shortcut,
           run: () => onSelectTool(tool.id),
         });
       }
@@ -630,9 +632,9 @@ export const TitleMenuBar: React.FC<TitleMenuBarProps> = ({
           </span>
           {hasChildren ? (
             <ChevronRight className="w-3 h-3 text-[var(--vm-text-muted)] ml-3 shrink-0" />
-          ) : item.shortcut ? (
+          ) : (shortcutBadges[item.id] ?? item.shortcut) ? (
             <span className="text-[10px] font-mono-tabular text-[var(--vm-text-muted)] ml-3 shrink-0">
-              {item.shortcut}
+              {shortcutBadges[item.id] ?? item.shortcut}
             </span>
           ) : null}
         </button>

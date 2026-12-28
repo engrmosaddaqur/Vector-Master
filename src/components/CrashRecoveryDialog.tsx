@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useRef } from 'react';
 import { AlertTriangle, History, RotateCcw, Trash2, X } from 'lucide-react';
 import type { RecoverySessionMeta } from '../recovery/recovery.types';
+import { useFocusTrap } from '../hooks/useFocusTrap';
 
 export interface CrashRecoveryDialogProps {
   open: boolean;
@@ -21,6 +22,8 @@ export const CrashRecoveryDialog: React.FC<CrashRecoveryDialogProps> = ({
   onDiscard,
   onDismiss,
 }) => {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(dialogRef, open && sessions.length > 0, onDismiss);
   if (!open || sessions.length === 0) return null;
 
   return (
@@ -30,7 +33,7 @@ export const CrashRecoveryDialog: React.FC<CrashRecoveryDialogProps> = ({
       aria-label="Crash Recovery"
       className="fixed inset-0 z-[70] flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
     >
-      <div className="w-full max-w-lg overflow-hidden rounded-xl border border-amber-500/30 bg-neutral-900 text-neutral-100 shadow-2xl">
+      <div ref={dialogRef} className="w-full max-w-lg overflow-hidden rounded-xl border border-amber-500/30 bg-neutral-900 text-neutral-100 shadow-2xl">
         <div className="flex items-center justify-between border-b border-white/10 px-4 py-3">
           <div className="flex items-center gap-2">
             <AlertTriangle className="h-4 w-4 text-amber-400" />

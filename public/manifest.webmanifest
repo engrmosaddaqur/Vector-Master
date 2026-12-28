@@ -1,8 +1,10 @@
 {
+  "id": "./",
   "name": "VECTOR MASTER — Professional Vector Graphics Studio",
-  "short_name": "VECTOR MASTER",
+  "short_name": "VectorMaster",
   "description": "Original Professional Vector Graphics & Illustration Software across Web, Desktop, and Android.",
   "start_url": "./",
+  "scope": "./",
   "display": "standalone",
   "background_color": "#121417",
   "theme_color": "#121417",

@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useFocusTrap } from '../hooks/useFocusTrap';
 import {
   ArrowRight,
   ChevronLeft,
@@ -188,6 +189,8 @@ export const PresetTemplateModal: React.FC<PresetTemplateModalProps> = ({
   const [previewTemplateId, setPreviewTemplateId] = useState<string | null>(null);
   const [previewArtboardIndex, setPreviewArtboardIndex] = useState(0);
   const [previewZoom, setPreviewZoom] = useState<PreviewZoom>('fit');
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(dialogRef, isOpen, onClose);
   const [cardPages, setCardPages] = useState<Record<string, number>>({});
   const [brokenThumbIds, setBrokenThumbIds] = useState<Record<string, boolean>>({});
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
@@ -574,6 +577,7 @@ export const PresetTemplateModal: React.FC<PresetTemplateModalProps> = ({
       aria-label="New Document and Template Library"
     >
       <div
+        ref={dialogRef}
         className="relative w-full max-w-6xl max-h-[90vh] rounded-xl bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] shadow-2xl flex flex-col overflow-hidden text-[var(--vm-text-primary)]"
         onClick={(e) => e.stopPropagation()}
       >

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { buildShortcutBadgeMap } from '../app/shortcutLabels';
 import {
   ArrowLeftRight,
   Check,
@@ -124,6 +125,17 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
   const isFloating = dockPosition === 'float';
   const floatBox = floatingBounds ?? { x: 92, y: 120, width: 84, height: 520 };
   const [isResizingTools, setIsResizingTools] = useState(false);
+  const [keymapVer, setKeymapVer] = useState(0);
+  useEffect(() => {
+    const bump = () => setKeymapVer((v) => v + 1);
+    window.addEventListener('focus', bump);
+    window.addEventListener('storage', bump);
+    return () => {
+      window.removeEventListener('focus', bump);
+      window.removeEventListener('storage', bump);
+    };
+  }, []);
+  const shortcutBadges = useMemo(() => buildShortcutBadgeMap(), [keymapVer]);
   // Default to classic 2-column Illustrator toolbar layout matching the reference layout
   const [twoCol, setTwoCol] = useState(true);
   const [localLayoutMode, setLocalLayoutMode] = useState<ToolsLayoutMode>('vertical');
@@ -907,8 +919,10 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
                       {TOOL_ICONS[tool.id]}
                       <span className="truncate">{tool.name}</span>
                     </span>
-                    {tool.shortcut && (
-                      <span className="text-[9px] font-mono-tabular text-[var(--vm-text-muted)] ml-2">{tool.shortcut}</span>
+                    {(shortcutBadges[`tool.${tool.id}`] ?? tool.shortcut) && (
+                      <span className="text-[9px] font-mono-tabular text-[var(--vm-text-muted)] ml-2">
+                        {shortcutBadges[`tool.${tool.id}`] ?? tool.shortcut}
+                      </span>
                     )}
                   </button>
                 ))}
@@ -966,9 +980,9 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
                             <span className="shrink-0">{TOOL_ICONS[tool.id]}</span>
                             <span className="truncate">{tool.name.replace(' Tool', '')}</span>
                           </span>
-                          {tool.shortcut && (
+                          {(shortcutBadges[`tool.${tool.id}`] ?? tool.shortcut) && (
                             <span className="text-[9px] font-mono-tabular text-[var(--vm-text-muted)] ml-1 shrink-0">
-                              {tool.shortcut}
+                              {shortcutBadges[`tool.${tool.id}`] ?? tool.shortcut}
                             </span>
                           )}
                         </button>
@@ -1799,9 +1813,9 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
                         </span>
                       </span>
                     </span>
-                    {tool.shortcut && (
+                    {(shortcutBadges[`tool.${tool.id}`] ?? tool.shortcut) && (
                       <kbd className="px-1.5 py-0.5 rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-[10px] font-mono-tabular text-[var(--vm-text-muted)] shrink-0">
-                        {tool.shortcut}
+                        {shortcutBadges[`tool.${tool.id}`] ?? tool.shortcut}
                       </kbd>
                     )}
                   </button>
@@ -1876,9 +1890,9 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
                           <span className="shrink-0">{TOOL_ICONS[tool.id]}</span>
                           <span className="truncate">{tool.name.replace(' Tool', '')}</span>
                         </span>
-                        {tool.shortcut && (
+                        {(shortcutBadges[`tool.${tool.id}`] ?? tool.shortcut) && (
                           <span className="text-[9px] font-mono-tabular text-[var(--vm-text-muted)] ml-1 shrink-0">
-                            {tool.shortcut}
+                            {shortcutBadges[`tool.${tool.id}`] ?? tool.shortcut}
                           </span>
                         )}
                       </button>

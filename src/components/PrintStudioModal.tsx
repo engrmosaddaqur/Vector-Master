@@ -1,4 +1,6 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useFocusTrap } from '../hooks/useFocusTrap';
+import { analyzeDocumentSoftProof } from '../engine/softProofEngine';
 import { ChevronLeft, ChevronRight, FileDown, Printer, X } from 'lucide-react';
 import { analyzeDocumentInkSeparations, ICC_PROFILES, normalizeHex } from '../engine/colorEngine';
 import {
@@ -21,6 +23,7 @@ import {
 } from '../engine/printEngine';
 import { IccProfileId, VectorDocument } from '../engine/types';
 import { PrintMarksOptions, runPrintPreflight } from '../export/exportEngine';
+import { analyzeDocumentHealth } from '../engine/documentHealthEngine';
 
 interface PrintStudioModalProps {
   isOpen: boolean;
@@ -37,6 +40,8 @@ export const PrintStudioModal: React.FC<PrintStudioModalProps> = ({
   selectedIds,
   onStatus,
 }) => {
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  useFocusTrap(dialogRef, isOpen, onClose);
   const [settings, setSettings] = useState<PrintJobSettings>(() => createDefaultPrintSettings(doc));
   const [printers, setPrinters] = useState<SystemPrinterInfo[]>([]);
   const [previewIdx, setPreviewIdx] = useState(0);
@@ -99,6 +104,11 @@ export const PrintStudioModal: React.FC<PrintStudioModalProps> = ({
     () => runPrintPreflight(doc, selectedIds, settings.scope === 'selection'),
     [doc, selectedIds, settings.scope]
   );
+  const healthReport = useMemo(
+    () => (isOpen ? analyzeDocumentHealth(doc) : null),
+    [doc, isOpen]
+  );
+  const gamutReport = useMemo(() => analyzeDocumentSoftProof(doc, 'swop-v2'), [doc]);
 
   if (!isOpen) return null;
 
@@ -155,6 +165,7 @@ export const PrintStudioModal: React.FC<PrintStudioModalProps> = ({
       onClick={onClose}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-label="Universal Print Studio"
         className="w-full max-w-5xl max-h-[90vh] flex flex-col rounded-xl bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] shadow-2xl overflow-hidden text-xs"
@@ -165,9 +176,34 @@ export const PrintStudioModal: React.FC<PrintStudioModalProps> = ({
           <div className="flex items-center gap-3 min-w-0">
             <Printer className="w-4 h-4 text-[var(--vm-accent)] shrink-0" />
             <div className="min-w-0">
-              <h3 className="font-display text-sm font-bold text-[var(--vm-text-primary)] truncate">
-                Print Setup &amp; System Output
-              </h3>
+              <div className="flex items-center gap-2">
+                <h3 className="font-display text-sm font-bold text-[var(--vm-text-primary)] truncate">
+                  Print Setup &amp; System Output
+                </h3>
+                {gamutReport.issues.length > 0 && (
+                  <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-[10px] font-medium text-amber-300 whitespace-nowrap">
+                    CMYK Check: {gamutReport.outOfGamutCount} out-of-gamut · {gamutReport.inkLimitWarningCount} TAC &gt;300%
+                  </span>
+                )}
+                {healthReport && (
+                  <span
+                    title={
+                      healthReport.issues.length > 0
+                        ? healthReport.issues.slice(0, 3).map((i) => i.message).join('\n')
+                        : 'No document health issues detected'
+                    }
+                    className={`px-1.5 py-0.5 rounded border text-[10px] font-mono-tabular whitespace-nowrap ${
+                      healthReport.score >= 90
+                        ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                        : healthReport.score >= 70
+                          ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                          : 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                    }`}
+                  >
+                    Health {healthReport.score}/100
+                  </span>
+                )}
+              </div>
               <p className="text-[11px] text-[var(--vm-text-muted)] truncate">
                 {runtime.label} · {doc.name} · {doc.colorMode}
               </p>

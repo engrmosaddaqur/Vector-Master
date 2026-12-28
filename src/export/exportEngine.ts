@@ -16,6 +16,9 @@ import {
 } from '../engine/pathEngine';
 import { computeRepeatInstanceTransforms, formatDimensionMeasurement } from '../engine/universalStudioEngine';
 import { Artboard, GradientDef, PathData, TextSpanStyle, VectorDocument, VectorObject } from '../engine/types';
+import { writeCompiledSceneToSvg, writeCompiledScenesToPdfBytes, runExportBatchQueue, saveBatchExportResult } from './exportWriters';
+import type { SvgWriteOptions } from './exportWriters';
+import type { CompiledScene } from './exportPipeline.types';
 
 export interface PrintMarksOptions {
   cropMarks?: boolean;
@@ -2179,3 +2182,12 @@ export async function batchExportAllArtboards(
   return { exportedFiles, count: exportedFiles.length, location: lastLocation };
 }
 
+/**
+ * Pipeline bridge connecting compiled-scene writers (SVG, PDF, batch queue)
+ * directly to the live editor export engine.
+ */
+export function writeCompiledSvgString(scene: CompiledScene, options?: SvgWriteOptions): string {
+  return writeCompiledSceneToSvg(scene, options);
+}
+
+export { writeCompiledScenesToPdfBytes, runExportBatchQueue, saveBatchExportResult };

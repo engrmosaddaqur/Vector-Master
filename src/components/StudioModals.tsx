@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { RotateCcw, X } from 'lucide-react';
+import { useFocusTrap } from '../hooks/useFocusTrap';
 import {
   SHORTCUT_DEFINITIONS,
   eventToShortcutString,
@@ -60,6 +61,8 @@ export const StudioModals: React.FC<StudioModalsProps> = ({
   const [findScope, setFindScope] = useState<'text' | 'names' | 'both'>('both');
   const [findFeedback, setFindFeedback] = useState<string | null>(null);
   const [diagCopied, setDiagCopied] = useState(false);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(dialogRef, Boolean(modal) && !recordingId, onClose);
 
   useEffect(() => {
     if (modal !== 'shortcuts') setRecordingId(null);
@@ -99,8 +102,15 @@ export const StudioModals: React.FC<StudioModalsProps> = ({
   if (!modal) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4" onClick={onClose}>
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Studio Dialog"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
+      onClick={onClose}
+    >
       <div
+        ref={dialogRef}
         className="w-full max-w-lg max-h-[85vh] overflow-y-auto rounded-2xl bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] shadow-2xl p-5 space-y-4 text-xs"
         onClick={(e) => e.stopPropagation()}
       >

@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
+import { useFocusTrap } from '../hooks/useFocusTrap';
 import { RotateCcw, Search, X } from 'lucide-react';
 import {
   PREFERENCE_CATEGORIES,
@@ -26,6 +27,8 @@ export const PreferencesDialog: React.FC<PreferencesDialogProps> = ({
   onApply,
   onClose,
 }) => {
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  useFocusTrap(dialogRef, open, onClose);
   const [draft, setDraft] = useState<StudioPreferences>(value);
   const [activeCat, setActiveCat] = useState<PreferenceCategoryId>('general');
   const [search, setSearch] = useState('');
@@ -74,7 +77,7 @@ export const PreferencesDialog: React.FC<PreferencesDialogProps> = ({
       aria-label="Preferences"
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
     >
-      <div className="flex h-[520px] w-full max-w-[740px] flex-col overflow-hidden rounded-xl border border-white/10 bg-neutral-900 text-neutral-100 shadow-2xl">
+      <div ref={dialogRef} className="flex h-[520px] w-full max-w-[740px] flex-col overflow-hidden rounded-xl border border-white/10 bg-neutral-900 text-neutral-100 shadow-2xl">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-white/10 px-4 py-2.5">
           <h2 className="text-sm font-semibold tracking-tight">Preferences</h2>

@@ -1,5 +1,6 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Link2, Mail, Phone, QrCode, Wifi, X } from 'lucide-react';
+import { useFocusTrap } from '../hooks/useFocusTrap';
 import { ToolOptions } from '../app/useVectorEditor';
 import {
   buildQrPayload,
@@ -48,6 +49,8 @@ export const QrGeneratorModal: React.FC<QrGeneratorModalProps> = ({
   const [bgColor, setBgColor] = useState<string>(toolOptions.qrBgColor || '#FFFFFF');
   const [transparentBg, setTransparentBg] = useState<boolean>(Boolean(toolOptions.qrTransparentBg));
   const [qrSize, setQrSize] = useState<number>(toolOptions.qrSize ?? 220);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(dialogRef, isOpen, onClose);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -155,7 +158,9 @@ export const QrGeneratorModal: React.FC<QrGeneratorModalProps> = ({
       onClick={onClose}
     >
       <div
+        ref={dialogRef}
         role="dialog"
+        aria-modal="true"
         aria-label="Vector QR Code Generator"
         className="w-full max-w-2xl rounded-2xl bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] shadow-2xl overflow-hidden text-xs"
         onClick={(e) => e.stopPropagation()}

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -13,11 +13,19 @@ import {
 import { DrawMode, useVectorEditor } from './app/useVectorEditor';
 import { VectorCanvas } from './canvas/VectorCanvas';
 import { computeCenteredArtboardView, estimateCanvasViewportSize } from './engine/viewportCulling';
-import { MobileWorkspace } from './components/MobileWorkspace';
-import { PresetTemplateModal } from './components/PresetTemplateModal';
-import { PrintStudioModal } from './components/PrintStudioModal';
-import { QrGeneratorModal } from './components/QrGeneratorModal';
-import { RecolorArtworkModal } from './components/RecolorArtworkModal';
+const MobileWorkspace = lazy(() => import('./components/MobileWorkspace').then((m) => ({ default: m.MobileWorkspace })));
+const PresetTemplateModal = lazy(() =>
+  import('./components/PresetTemplateModal').then((m) => ({ default: m.PresetTemplateModal }))
+);
+const PrintStudioModal = lazy(() =>
+  import('./components/PrintStudioModal').then((m) => ({ default: m.PrintStudioModal }))
+);
+const QrGeneratorModal = lazy(() =>
+  import('./components/QrGeneratorModal').then((m) => ({ default: m.QrGeneratorModal }))
+);
+const RecolorArtworkModal = lazy(() =>
+  import('./components/RecolorArtworkModal').then((m) => ({ default: m.RecolorArtworkModal }))
+);
 import { StartWorkspace } from './components/StartWorkspace';
 import { StudioModalType, StudioModals } from './components/StudioModals';
 import { CrashRecoveryDialog } from './components/CrashRecoveryDialog';
@@ -27,8 +35,20 @@ import { OpenFileDialog } from './components/OpenFileDialog';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { ConfirmDialog, ToastHost, ToastItem } from './components/ShellFeedback';
 import { WorkspaceWindowManagerModal, saveWindowBoundsSnapshot } from './components/WorkspaceWindowManagerModal';
-import { UnifiedExportDialog } from './components/UnifiedExportDialog';
-import { TemplateStudioModal, TemplateStudioTab } from './components/TemplateStudioModal';
+import { KeyboardShortcutManagerModal } from './components/KeyboardShortcutManagerModal';
+import { SoftProofPanelModal } from './components/SoftProofPanelModal';
+import { StudioStatusIndicators } from './components/StudioStatusIndicators';
+import { OfflineIndicator } from './components/PWAInstallButton';
+import { useStudioEngines } from './app/useStudioEngines';
+import { openPopoutChannel, PopoutMessage, PopoutStateSnapshot } from './platform/popoutSync';
+import { SOFT_PROOF_PROFILES, SoftProofProfile, analyzeDocumentSoftProof } from './engine/softProofEngine';
+const UnifiedExportDialog = lazy(() =>
+  import('./components/UnifiedExportDialog').then((m) => ({ default: m.UnifiedExportDialog }))
+);
+import type { TemplateStudioTab } from './components/TemplateStudioModal';
+const TemplateStudioModal = lazy(() =>
+  import('./components/TemplateStudioModal').then((m) => ({ default: m.TemplateStudioModal }))
+);
 import { ContextRibbon } from './components/ContextRibbon';
 import {
   DEFAULT_MODULAR_TOOLBARS,
@@ -67,8 +87,8 @@ import { FreeDistortPresetId, buildFreeDistortPresetQuad } from './engine/dynami
 import { applyNonDestructiveFreeDistort, resetFreeDistortObject } from './engine/liveDistortEngine';
 import { validateAndSanitizeSvgImport } from './engine/svgInteropValidator';
 import { createRichDataGraphObjects, parseDelimitedGraphData } from './engine/universalStudioEngine';
-import { CollabPeer, CollabRoomClient, applyIdempotentObjectDelete, applyIdempotentObjectUpsert } from './engine/collabClient';
-import { StudioCloudToolsModal } from './components/StudioCloudToolsModal';
+import { CollabPeer, CollabRoomClient, applyIdempotentObjectDelete, applyIdempotentObjectUpsert, createUndoOwnerGuard } from './engine/collabClient';
+const StudioCloudToolsModal = lazy(() => import('./components/StudioCloudToolsModal').then((m) => ({ default: m.StudioCloudToolsModal })));
 import { DEFAULT_PERSPECTIVE_SETTINGS } from './engine/perspectiveEngine';
 import { generateVectorQrObjects } from './engine/qrEngine';
 import { generateVectorGridObjects } from './engine/vectorGridEngine';
@@ -188,6 +208,7 @@ import {
   SwatchesPanel,
 } from './panels/CoreDesignPanels';
 import { RightDockPanels } from './panels/RightDockPanels';
+import { PanelErrorBoundary } from './components/PanelErrorBoundary';
 import { DockDropOverlay } from './components/DockDropOverlay';
 import {
   DEFAULT_FLOATING_PANEL_HEIGHT,
@@ -337,6 +358,9 @@ export default function App() {
   const [collabRoomId, setCollabRoomId] = useState<string | null>(null);
   const [collabPeers, setCollabPeers] = useState<CollabPeer[]>([]);
   const collabClientRef = useRef<CollabRoomClient | null>(null);
+  const undoOwnerGuardRef = useRef(createUndoOwnerGuard('local'));
+  const lastSyncedObjectsRef = useRef<Record<string, VectorObject>>({});
+  const isRemoteCollabUpdateRef = useRef(false);
   const [universalDialog, setUniversalDialog] = useState<
     | { kind: 'transform'; initialTab: TransformDialogMode }
     | { kind: 'create-shape'; tool: ToolId }
@@ -738,7 +762,135 @@ export default function App() {
   });
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [windowManagerOpen, setWindowManagerOpen] = useState(false);
+  const [shortcutManagerOpen, setShortcutManagerOpen] = useState(false);
+  const [softProofOpen, setSoftProofOpen] = useState(false);
+  const [softProofEnabled, setSoftProofEnabled] = useState(false);
+  const [softProofProfile, setSoftProofProfile] = useState<SoftProofProfile>('swop-v2');
+  const [gamutOverlayEnabled, setGamutOverlayEnabled] = useState(false);
+  const [highContrast, setHighContrast] = useState(false);
   const [pendingCloseTabId, setPendingCloseTabId] = useState<string | null>(null);
+  const studioEngines = useStudioEngines(
+    editor.doc,
+    editor.historyIndex,
+    editor.history[editor.historyIndex]?.label
+  );
+  const softProofReport = useMemo(
+    () => (softProofEnabled || gamutOverlayEnabled ? analyzeDocumentSoftProof(editor.doc, softProofProfile) : null),
+    [editor.doc, softProofEnabled, gamutOverlayEnabled, softProofProfile]
+  );
+  const gamutWarningIds = useMemo(
+    () => (gamutOverlayEnabled && softProofReport ? Array.from(new Set(softProofReport.issues.map((i) => i.objectId))) : []),
+    [gamutOverlayEnabled, softProofReport]
+  );
+  useEffect(() => {
+    document.documentElement.classList.toggle('vm-high-contrast', highContrast);
+  }, [highContrast]);
+
+  // Multi-monitor pop-out panel BroadcastChannel live sync
+  const popoutChannelRef = useRef<BroadcastChannel | null>(null);
+  const popoutSnapshotRef = useRef<PopoutStateSnapshot | null>(null);
+  popoutSnapshotRef.current = {
+    docName: editor.doc.name || 'Untitled',
+    objectCount: Object.keys(editor.doc.objects).length,
+    selectedCount: editor.selectedIds.length,
+    layerNames: editor.doc.layers.map((l) => ({
+      id: l.id,
+      name: l.name,
+      visible: l.visible,
+      locked: l.locked,
+    })),
+    artboardNames: editor.doc.artboards.map((a) => ({
+      id: a.id,
+      name: a.name,
+      width: a.width,
+      height: a.height,
+    })),
+    activeArtboardId: editor.doc.activeArtboardId,
+    swatches: editor.doc.swatches.slice(0, 24).map((s) => ({ id: s.id, name: s.name, color: s.color })),
+    zoom: editor.view.zoom,
+    historyIndex: editor.historyIndex,
+    historyLength: editor.history.length,
+    updatedAt: Date.now(),
+  };
+  useEffect(() => {
+    const ch = openPopoutChannel();
+    if (!ch) return;
+    popoutChannelRef.current = ch;
+    const onMsg = (ev: MessageEvent<PopoutMessage>) => {
+      const msg = ev.data;
+      if (!msg) return;
+      if (msg.type === 'request-snapshot' && popoutSnapshotRef.current) {
+        ch.postMessage({ type: 'snapshot', snapshot: popoutSnapshotRef.current } satisfies PopoutMessage);
+      } else if (msg.type === 'command') {
+        if (msg.action === 'undo') editor.undo();
+        else if (msg.action === 'redo') editor.redo();
+        else if (msg.action === 'zoom-fit') editor.zoomToFit();
+        else if (msg.action === 'toggle-layer-visible' && msg.targetId) {
+          editor.commitDoc((d) => {
+            const l = d.layers.find((x) => x.id === msg.targetId);
+            if (l) l.visible = !l.visible;
+          }, 'Toggle Layer Visibility');
+        } else if (msg.action === 'toggle-layer-lock' && msg.targetId) {
+          editor.commitDoc((d) => {
+            const l = d.layers.find((x) => x.id === msg.targetId);
+            if (l) l.locked = !l.locked;
+          }, 'Toggle Layer Lock');
+        } else if (msg.action === 'select-artboard' && msg.targetId) {
+          editor.commitDoc((d) => {
+            d.activeArtboardId = msg.targetId!;
+          }, 'Select Artboard');
+        }
+      }
+    };
+    ch.addEventListener('message', onMsg);
+    return () => {
+      ch.removeEventListener('message', onMsg);
+      ch.close();
+      popoutChannelRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => {
+    if (popoutChannelRef.current && popoutSnapshotRef.current) {
+      popoutChannelRef.current.postMessage({
+        type: 'snapshot',
+        snapshot: popoutSnapshotRef.current,
+      } satisfies PopoutMessage);
+    }
+  }, [editor.doc, editor.selectedIds.length, editor.view.zoom, editor.historyIndex, editor.history.length]);
+  // Automatically broadcast local object deltas to connected live collaboration room
+  useEffect(() => {
+    const client = collabClientRef.current;
+    if (!client || collabStatus !== 'connected') {
+      lastSyncedObjectsRef.current = editor.doc.objects;
+      return;
+    }
+    if (isRemoteCollabUpdateRef.current) {
+      isRemoteCollabUpdateRef.current = false;
+      lastSyncedObjectsRef.current = editor.doc.objects;
+      return;
+    }
+    const prevObjs = lastSyncedObjectsRef.current;
+    const currObjs = editor.doc.objects;
+    if (prevObjs === currObjs) return;
+
+    const timer = window.setTimeout(() => {
+      const liveClient = collabClientRef.current;
+      if (!liveClient) return;
+      for (const [id, obj] of Object.entries(currObjs)) {
+        if (prevObjs[id] !== obj) {
+          liveClient.upsertObject(obj);
+        }
+      }
+      for (const id of Object.keys(prevObjs)) {
+        if (!(id in currObjs)) {
+          liveClient.deleteObject(id);
+        }
+      }
+      lastSyncedObjectsRef.current = currObjs;
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [editor.doc.objects, collabStatus]);
   const pushToast = useCallback(
     (message: string, variant: ToastItem['variant'] = 'info', title?: string) => {
       const id = `toast_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
@@ -1732,6 +1884,13 @@ export default function App() {
 
       if (mod && key === 'z' && !e.shiftKey) {
         e.preventDefault();
+        if (collabStatus === 'connected' && editor.selectedIds.length > 0) {
+          const safeIds = undoOwnerGuardRef.current.filterSafeUndoIds(editor.selectedIds);
+          if (safeIds.length < editor.selectedIds.length) {
+            editor.setStatusMessage('Undo skipped: selected object was just edited by a collaborator');
+            return;
+          }
+        }
         editor.undo();
         return;
       }
@@ -3344,7 +3503,16 @@ export default function App() {
           break;
         }
         case 'help:shortcuts':
-          setStudioModal('shortcuts');
+          setShortcutManagerOpen(true);
+          break;
+        case 'edit:keyboard-shortcuts':
+          setShortcutManagerOpen(true);
+          break;
+        case 'view:soft-proof':
+          setSoftProofOpen(true);
+          break;
+        case 'view:high-contrast':
+          setHighContrast((v) => !v);
           break;
         case 'help:docs':
           setStudioModal('docs');
@@ -3755,6 +3923,8 @@ export default function App() {
       isTouchLayout={isMobile}
       collabPeers={collabPeers}
       onCollabCursor={(x, y) => collabClientRef.current?.broadcastCursor(x, y)}
+      gamutWarningIds={gamutWarningIds}
+      spatialQueryPoint={studioEngines.querySpatialPoint}
     />
   );
 
@@ -4067,6 +4237,7 @@ export default function App() {
       />
 
       {isMobile ? (
+        <Suspense fallback={<div className="h-screen w-screen bg-[var(--vm-bg-app)]" />}>
         <MobileWorkspace
           doc={editor.doc}
           activeTool={editor.activeTool}
@@ -4174,6 +4345,7 @@ export default function App() {
         >
           {canvasElement}
         </MobileWorkspace>
+        </Suspense>
       ) : (
         <div
           className="h-screen w-screen flex flex-col bg-[var(--vm-bg-app)] text-[var(--vm-text-primary)] overflow-hidden"
@@ -4695,7 +4867,9 @@ export default function App() {
                       toolsDock.dock !== 'float' &&
                       toolsSidebarNode}
                     {!editor.view.presentationMode && topDockPanels.length > 0 && (
-                      <RightDockPanels {...dockSharedProps} dockSlot="top" dockPanels={topDockPanels} />
+                      <PanelErrorBoundary label="Top Dock">
+                        <RightDockPanels {...dockSharedProps} dockSlot="top" dockPanels={topDockPanels} />
+                      </PanelErrorBoundary>
                     )}
                     <div className="flex-1 min-h-0 flex overflow-hidden">
                       {toolsLayout === 'vertical' && toolsDock.dock === 'left' && toolsSidebarNode}
@@ -4711,7 +4885,9 @@ export default function App() {
                       )}
 
                     {!editor.view.presentationMode && leftDockPanels.length > 0 && (
-                      <RightDockPanels {...dockSharedProps} dockSlot="left" dockPanels={leftDockPanels} />
+                      <PanelErrorBoundary label="Left Dock">
+                        <RightDockPanels {...dockSharedProps} dockSlot="left" dockPanels={leftDockPanels} />
+                      </PanelErrorBoundary>
                     )}
 
                     {/* Central Document Viewport: Tabs above Infinite Pasteboard Canvas */}
@@ -4873,7 +5049,23 @@ export default function App() {
                         </div>
                       )}
 
-                      <div className={`flex-1 min-h-0 relative flex flex-col ${transparencyGrid ? 'bg-[repeating-conic-gradient(#d1d5db_0%_25%,#f3f4f6_0%_50%)] bg-[length:16px_16px]' : ''}`}>
+                      <div
+                        className={`flex-1 min-h-0 relative flex flex-col ${transparencyGrid ? 'bg-[repeating-conic-gradient(#d1d5db_0%_25%,#f3f4f6_0%_50%)] bg-[length:16px_16px]' : ''}`}
+                        style={softProofEnabled ? { filter: SOFT_PROOF_PROFILES[softProofProfile].cssFilter } : undefined}
+                      >
+                        <div className="pointer-events-none absolute top-2 right-2 z-20">
+                          <StudioStatusIndicators
+                            softProofEnabled={softProofEnabled}
+                            softProofProfile={softProofProfile}
+                            gamutWarningCount={softProofReport?.outOfGamutCount ?? 0}
+                            gamutOverlayEnabled={gamutOverlayEnabled}
+                            onToggleGamutOverlay={() => setGamutOverlayEnabled((v) => !v)}
+                            onOpenSoftProof={() => setSoftProofOpen(true)}
+                            collabStatus={collabStatus}
+                            collabPeerCount={collabPeers.length}
+                            onOpenCollab={() => setCloudModal({ open: true, tab: 'collab' })}
+                          />
+                        </div>
                         {canvasElement}
                       </div>
 
@@ -4967,7 +5159,9 @@ export default function App() {
                         />
                       )}
                       {!editor.view.presentationMode && (totalDocked === 0 || (rightDockPanels && rightDockPanels.length > 0)) && (
-                        <RightDockPanels {...dockSharedProps} dockSlot="right" dockPanels={rightDockPanels} />
+                        <PanelErrorBoundary label="Right Dock">
+                          <RightDockPanels {...dockSharedProps} dockSlot="right" dockPanels={rightDockPanels} />
+                        </PanelErrorBoundary>
                       )}
                       {toolsLayout === 'vertical' && toolsDock.dock === 'right' && toolsSidebarNode}
                       {!editor.view.presentationMode && (
@@ -4983,12 +5177,16 @@ export default function App() {
                       )}
                     </div>
                     {!editor.view.presentationMode && bottomDockPanels.length > 0 && (
-                      <RightDockPanels {...dockSharedProps} dockSlot="bottom" dockPanels={bottomDockPanels} />
+                      <PanelErrorBoundary label="Bottom Dock">
+                        <RightDockPanels {...dockSharedProps} dockSlot="bottom" dockPanels={bottomDockPanels} />
+                      </PanelErrorBoundary>
                     )}
                     {toolsDock.dock === 'bottom' && toolsSidebarNode}
                     {toolsDock.dock === 'float' && toolsSidebarNode}
                     {!editor.view.presentationMode && fourSideDock.floating.length > 0 && (
-                      <RightDockPanels {...dockSharedProps} dockSlot="floating" />
+                      <PanelErrorBoundary label="Floating Panels">
+                        <RightDockPanels {...dockSharedProps} dockSlot="floating" />
+                      </PanelErrorBoundary>
                     )}
                     <DockDropOverlay
                       active={Boolean(activePanelDrag) || Boolean(toolbarSnapZone)}
@@ -5378,30 +5576,38 @@ export default function App() {
         </div>
       )}
 
-      <PresetTemplateModal
-        isOpen={presetModal.open}
-        initialTab={presetModal.tab}
-        onClose={() => setPresetModal((p) => ({ ...p, open: false }))}
-        onCreateDocument={(newDoc, label) => openDocumentInTab(newDoc, label)}
-        onUseTemplateForFill={(newDoc, label) => {
-          openDocumentInTab(newDoc, label);
-          setTemplateStudio({ open: true, tab: 'fill' });
-        }}
-        onApplyPalette={editor.applyColorPaletteToSelection}
-      />
+      {presetModal.open && (
+        <Suspense fallback={null}>
+          <PresetTemplateModal
+            isOpen={presetModal.open}
+            initialTab={presetModal.tab}
+            onClose={() => setPresetModal((p) => ({ ...p, open: false }))}
+            onCreateDocument={(newDoc, label) => openDocumentInTab(newDoc, label)}
+            onUseTemplateForFill={(newDoc, label) => {
+              openDocumentInTab(newDoc, label);
+              setTemplateStudio({ open: true, tab: 'fill' });
+            }}
+            onApplyPalette={editor.applyColorPaletteToSelection}
+          />
+        </Suspense>
+      )}
 
-      <TemplateStudioModal
-        isOpen={templateStudio.open}
-        initialTab={templateStudio.tab}
-        doc={editor.doc}
-        onClose={() => setTemplateStudio((p) => ({ ...p, open: false }))}
-        onUpdateDoc={(nextDoc, label) => {
-          editor.commitDoc((d) => {
-            Object.assign(d, nextDoc);
-          }, label ?? 'Template Update');
-        }}
-        onOpenDocumentInTab={(newDoc, label) => openDocumentInTab(newDoc, label)}
-      />
+      {templateStudio.open && (
+        <Suspense fallback={null}>
+          <TemplateStudioModal
+            isOpen={templateStudio.open}
+            initialTab={templateStudio.tab}
+            doc={editor.doc}
+            onClose={() => setTemplateStudio((p) => ({ ...p, open: false }))}
+            onUpdateDoc={(nextDoc, label) => {
+              editor.commitDoc((d) => {
+                Object.assign(d, nextDoc);
+              }, label ?? 'Template Update');
+            }}
+            onOpenDocumentInTab={(newDoc, label) => openDocumentInTab(newDoc, label)}
+          />
+        </Suspense>
+      )}
 
       {recoverableDoc && (
         <div
@@ -5448,36 +5654,48 @@ export default function App() {
         onStatusMessage={editor.setStatusMessage}
       />
 
-      <QrGeneratorModal
-        isOpen={qrModalState.open}
-        onClose={() => setQrModalState({ open: false, targetPosition: null })}
-        activeArtboard={editor.activeArtboard}
-        activeLayerId={editor.doc.activeLayerId || editor.doc.layers[0].id}
-        targetPosition={qrModalState.targetPosition}
-        toolOptions={editor.toolOptions}
-        onUpdateToolOptions={editor.setToolOptions}
-        onInsertQrObjects={(objs, label) => {
-          editor.addObjects(objs, true, label);
-          editor.setStatusMessage(label);
-        }}
-      />
+      {qrModalState.open && (
+        <Suspense fallback={null}>
+          <QrGeneratorModal
+            isOpen={qrModalState.open}
+            onClose={() => setQrModalState({ open: false, targetPosition: null })}
+            activeArtboard={editor.activeArtboard}
+            activeLayerId={editor.doc.activeLayerId || editor.doc.layers[0].id}
+            targetPosition={qrModalState.targetPosition}
+            toolOptions={editor.toolOptions}
+            onUpdateToolOptions={editor.setToolOptions}
+            onInsertQrObjects={(objs, label) => {
+              editor.addObjects(objs, true, label);
+              editor.setStatusMessage(label);
+            }}
+          />
+        </Suspense>
+      )}
 
-      <PrintStudioModal
-        isOpen={printModalOpen}
-        onClose={() => setPrintModalOpen(false)}
-        doc={editor.doc}
-        selectedIds={editor.selectedIds}
-        onStatus={editor.setStatusMessage}
-      />
+      {printModalOpen && (
+        <Suspense fallback={null}>
+          <PrintStudioModal
+            isOpen={printModalOpen}
+            onClose={() => setPrintModalOpen(false)}
+            doc={editor.doc}
+            selectedIds={editor.selectedIds}
+            onStatus={editor.setStatusMessage}
+          />
+        </Suspense>
+      )}
 
-      <RecolorArtworkModal
-        open={recolorModalOpen}
-        onClose={() => setRecolorModalOpen(false)}
-        doc={editor.doc}
-        selectedIds={editor.selectedIds}
-        onCommitDoc={editor.commitDoc}
-        onStatus={editor.setStatusMessage}
-      />
+      {recolorModalOpen && (
+        <Suspense fallback={null}>
+          <RecolorArtworkModal
+            open={recolorModalOpen}
+            onClose={() => setRecolorModalOpen(false)}
+            doc={editor.doc}
+            selectedIds={editor.selectedIds}
+            onCommitDoc={editor.commitDoc}
+            onStatus={editor.setStatusMessage}
+          />
+        </Suspense>
+      )}
 
       <UniversalToolDialog
         mode={universalDialog}
@@ -5617,39 +5835,43 @@ export default function App() {
         onClose={() => setStudioPrefsOpen(false)}
       />
 
-      <UnifiedExportDialog
-        open={unifiedExportOpen}
-        doc={editor.doc}
-        activeArtboardId={editor.activeArtboard.id}
-        onClose={() => setUnifiedExportOpen(false)}
-        onNotify={(msg) => editor.setStatusMessage(msg)}
-        onSaveExportBytes={async (fileName, bytes, mimeType) => {
-          const extMatch = fileName.match(/\.([a-z0-9]+)$/i);
-          const ext = extMatch ? extMatch[1].toLowerCase() : 'bin';
-          const res = await saveLocalFileWithDialog({
-            suggestedName: fileName,
-            mimeType,
-            extension: ext,
-            description: `${ext.toUpperCase()} File (*.${ext})`,
-            title: 'Export File',
-            content: bytes,
-            forceDialog: true,
-            preserveLastPath: false,
-            allowDirectDownloadFallback: true,
-          });
-          if (res.canceled) {
-            editor.setStatusMessage('Export cancelled');
-          } else if (res.ok) {
-            editor.setStatusMessage(
-              res.method === 'download'
-                ? `Downloaded ${res.location || fileName}`
-                : `Saved ${res.location || fileName}`
-            );
-          } else if (res.error) {
-            editor.setStatusMessage(res.error);
-          }
-        }}
-      />
+      {unifiedExportOpen && (
+        <Suspense fallback={null}>
+          <UnifiedExportDialog
+            open={unifiedExportOpen}
+            doc={editor.doc}
+            activeArtboardId={editor.activeArtboard.id}
+            onClose={() => setUnifiedExportOpen(false)}
+            onNotify={(msg) => editor.setStatusMessage(msg)}
+            onSaveExportBytes={async (fileName, bytes, mimeType) => {
+              const extMatch = fileName.match(/\.([a-z0-9]+)$/i);
+              const ext = extMatch ? extMatch[1].toLowerCase() : 'bin';
+              const res = await saveLocalFileWithDialog({
+                suggestedName: fileName,
+                mimeType,
+                extension: ext,
+                description: `${ext.toUpperCase()} File (*.${ext})`,
+                title: 'Export File',
+                content: bytes,
+                forceDialog: true,
+                preserveLastPath: false,
+                allowDirectDownloadFallback: true,
+              });
+              if (res.canceled) {
+                editor.setStatusMessage('Export cancelled');
+              } else if (res.ok) {
+                editor.setStatusMessage(
+                  res.method === 'download'
+                    ? `Downloaded ${res.location || fileName}`
+                    : `Saved ${res.location || fileName}`
+                );
+              } else if (res.error) {
+                editor.setStatusMessage(res.error);
+              }
+            }}
+          />
+        </Suspense>
+      )}
 
       <SaveFileDialog
         open={saveDialogState.open}
@@ -5800,6 +6022,8 @@ export default function App() {
           </div>
         </div>
       )}
+      {cloudModal.open && (
+        <Suspense fallback={null}>
       <StudioCloudToolsModal
         open={cloudModal.open}
         initialTab={cloudModal.tab}
@@ -5826,6 +6050,7 @@ export default function App() {
             },
             onPeersChange: setCollabPeers,
             onRemoteDoc: (remoteDoc) => {
+              isRemoteCollabUpdateRef.current = true;
               editor.mutateDocSilent((draft) => {
                 const cloned = JSON.parse(JSON.stringify(remoteDoc));
                 for (const k of Object.keys(draft)) delete (draft as unknown as Record<string, unknown>)[k];
@@ -5834,12 +6059,16 @@ export default function App() {
               editor.setStatusMessage(`Synced document from room #${roomId}`);
             },
             onRemoteUpsert: (obj) => {
+              isRemoteCollabUpdateRef.current = true;
+              undoOwnerGuardRef.current.markRemoteEdit(obj.id, 'remote');
               editor.mutateDocSilent((draft) => {
                 const next = applyIdempotentObjectUpsert(draft, obj);
                 draft.objects = next.objects;
               });
             },
             onRemoteDelete: (objId) => {
+              isRemoteCollabUpdateRef.current = true;
+              undoOwnerGuardRef.current.markRemoteEdit(objId, 'remote');
               editor.mutateDocSilent((draft) => {
                 const next = applyIdempotentObjectDelete(draft, objId);
                 draft.objects = next.objects;
@@ -5860,6 +6089,8 @@ export default function App() {
         }}
         onStatus={editor.setStatusMessage}
       />
+        </Suspense>
+      )}
 
       <OpenFileDialog
         open={openFileDialog.open}
@@ -5898,6 +6129,15 @@ export default function App() {
         onOpenWindowManager={() => setWindowManagerOpen(true)}
         onOpenFileDialog={() => setOpenFileDialog({ open: true, mode: 'open' })}
         onToggleTheme={() => editor.setPreferences((p) => ({ ...p, theme: p.theme === 'dark' ? 'light' : 'dark' }))}
+        onOpenShortcutManager={() => setShortcutManagerOpen(true)}
+        onOpenSoftProof={() => setSoftProofOpen(true)}
+        onToggleHighContrast={() => {
+          setHighContrast((v) => {
+            const next = !v;
+            pushToast(next ? 'High-contrast accessibility mode enabled.' : 'High-contrast mode disabled.', 'info');
+            return next;
+          });
+        }}
         recentProjects={recentProjects}
         onOpenRecentProject={(projectId, name) => {
           void loadProjectFromStore(projectId).then((loaded) => {
@@ -5970,6 +6210,38 @@ export default function App() {
           }));
           pushToast(`Imported ${parsed.customWorkspaces.length} workspace layout(s).`, 'success');
         }}
+        onOpenShortcutManager={() => setShortcutManagerOpen(true)}
+        onNotify={(msg, variant) => pushToast(msg, variant ?? 'info')}
+      />
+
+      <KeyboardShortcutManagerModal
+        open={shortcutManagerOpen}
+        onClose={() => setShortcutManagerOpen(false)}
+        onNotify={(msg, variant) => pushToast(msg, variant ?? 'info')}
+      />
+
+      <SoftProofPanelModal
+        open={softProofOpen}
+        onClose={() => setSoftProofOpen(false)}
+        doc={editor.doc}
+        enabled={softProofEnabled}
+        onToggleEnabled={(en) => {
+          setSoftProofEnabled(en);
+          pushToast(en ? `Soft-proofing enabled (${SOFT_PROOF_PROFILES[softProofProfile].label}).` : 'Soft-proofing disabled.', 'info');
+        }}
+        profile={softProofProfile}
+        onChangeProfile={(p) => setSoftProofProfile(p)}
+        onClampSafeCmyk={(fixes) => {
+          editor.commitDoc((draft) => {
+            for (const fix of fixes) {
+              const obj = draft.objects[fix.objectId];
+              if (!obj) continue;
+              if (fix.channel === 'fill') obj.fill.color = fix.safeHex;
+              else obj.stroke.color = fix.safeHex;
+            }
+          }, 'Auto-Clamp Safe CMYK Colors');
+          pushToast(`Clamped ${fixes.length} color channel(s) to safe ${SOFT_PROOF_PROFILES[softProofProfile].inkLimit}% CMYK gamut.`, 'success');
+        }}
       />
 
       <ConfirmDialog
@@ -5999,6 +6271,40 @@ export default function App() {
         toasts={toasts}
         onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}
       />
+
+      <OfflineIndicator />
+
+      {studioEngines.pendingCrashCandidates.length > 0 && !crashDialogOpen && (
+        <div
+          role="alert"
+          className="fixed bottom-9 right-3 z-[105] max-w-sm rounded-lg border border-amber-500/40 bg-neutral-900/95 px-3 py-2 text-xs text-neutral-100 shadow-xl flex items-center gap-3"
+        >
+          <span className="truncate">
+            Recover interrupted session &ldquo;{studioEngines.pendingCrashCandidates[0].meta.title}&rdquo;?
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              const top = studioEngines.pendingCrashCandidates[0];
+              const restored = studioEngines.restoreEngineRecovery(top.meta.sessionId);
+              if (restored) {
+                openDocumentInTab(restored, 'Recovered Session');
+                pushToast('Restored unsaved session from crash journal.', 'success');
+              }
+            }}
+            className="px-2 py-1 rounded bg-amber-500 text-black font-semibold shrink-0 hover:bg-amber-400"
+          >
+            Restore
+          </button>
+          <button
+            type="button"
+            onClick={() => studioEngines.discardEngineRecovery(studioEngines.pendingCrashCandidates[0].meta.sessionId)}
+            className="text-neutral-400 hover:text-white shrink-0"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
     </>
   );
 }

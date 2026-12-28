@@ -82,6 +82,7 @@ import {
   setSingleCornerRadius,
 } from '../engine/liveDistortEngine';
 import { CollabPeer } from '../engine/collabClient';
+import { CanvasStatusOverlays } from './CanvasStatusOverlays';
 import {
   evaluateObjectAppearanceStack,
 } from '../engine/appearanceStackEngine';
@@ -996,6 +997,8 @@ interface VectorCanvasProps {
   isTouchLayout: boolean;
   collabPeers?: CollabPeer[];
   onCollabCursor?: (x: number, y: number) => void;
+  gamutWarningIds?: string[];
+  spatialQueryPoint?: (x: number, y: number, tol?: number) => string[];
 }
 
 type DragMode =
@@ -1256,6 +1259,8 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
   isTouchLayout,
   collabPeers = [],
   onCollabCursor,
+  gamutWarningIds = [],
+  spatialQueryPoint,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const [drag, setDrag] = useState<DragMode>({ kind: 'none' });
@@ -1898,8 +1903,11 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         return null;
       };
 
-      const candidates = spatialIndex
-        .queryPoint(pt.x, pt.y, 16)
+      const rawCandidateIds = spatialQueryPoint
+        ? spatialQueryPoint(pt.x, pt.y, 16)
+        : spatialIndex.queryPoint(pt.x, pt.y, 16).map((e) => e.id);
+      const candidates = rawCandidateIds
+        .map((id) => ({ id }))
         .sort((a, b) => (zOrderMap.get(b.id) ?? 0) - (zOrderMap.get(a.id) ?? 0));
 
       for (const entry of candidates) {
@@ -8793,29 +8801,13 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                 );
               })()}
 
-            {/* Live Remote Collaborator Cursors */}
-            {collabPeers.length > 0 && !view.presentationMode && (
-              <g pointerEvents="none">
-                {collabPeers.map((peer) => {
-                  if (!peer.cursor) return null;
-                  const s = 1 / Math.max(0.15, view.zoom);
-                  return (
-                    <g key={`peer_${peer.id}`} transform={`translate(${peer.cursor.x}, ${peer.cursor.y}) scale(${s})`}>
-                      <path
-                        d="M 0 0 L 4 14 L 7.5 8.5 L 13 6 Z"
-                        fill={peer.color}
-                        stroke="#0F172A"
-                        strokeWidth={1.2}
-                      />
-                      <rect x={10} y={12} width={peer.name.length * 6.5 + 10} height={17} rx={4} fill={peer.color} />
-                      <text x={15} y={24} fill="#0F172A" fontSize={10} fontWeight={700} fontFamily="sans-serif">
-                        {peer.name}
-                      </text>
-                    </g>
-                  );
-                })}
-              </g>
-            )}
+            <CanvasStatusOverlays
+              doc={doc}
+              zoom={view.zoom}
+              presentationMode={view.presentationMode}
+              gamutWarningIds={gamutWarningIds}
+              collabPeers={collabPeers}
+            />
 
             {/* Free Distort 4-Corner Perspective Quad Overlay */}
             {activeTool === 'free-distort' && selectionBounds && !view.presentationMode && (() => {

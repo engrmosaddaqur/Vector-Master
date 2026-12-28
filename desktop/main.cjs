@@ -505,6 +505,42 @@ ipcMain.handle('vm:recovery-list-sessions', async () => {
     .map((d) => d.name);
 });
 
+const popoutWindows = new Map();
+ipcMain.handle('vm:open-popout-panel', async (_event, panelId, title) => {
+  try {
+    const safeId = String(panelId || 'properties').replace(/[^a-z0-9_-]/gi, '');
+    const existing = popoutWindows.get(safeId);
+    if (existing && !existing.isDestroyed()) {
+      existing.focus();
+      return { ok: true };
+    }
+    const win = new BrowserWindow({
+      width: 360,
+      height: 540,
+      minWidth: 280,
+      minHeight: 320,
+      backgroundColor: '#181a1f',
+      title: String(title || `${safeId} — VECTOR MASTER`),
+      icon: resolveAppIconPath(),
+      webPreferences: {
+        preload: path.join(__dirname, 'preload.cjs'),
+        nodeIntegration: false,
+        contextIsolation: true,
+        sandbox: true,
+      },
+    });
+    popoutWindows.set(safeId, win);
+    win.on('closed', () => popoutWindows.delete(safeId));
+    const baseUrl = process.env.VITE_DEV_SERVER_URL
+      ? `${process.env.VITE_DEV_SERVER_URL}?popout=${encodeURIComponent(safeId)}`
+      : `file://${path.join(__dirname, '../dist/index.html')}?popout=${encodeURIComponent(safeId)}`;
+    await win.loadURL(baseUrl);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+});
+
 app.on('open-file', (event, filePath) => {
   event.preventDefault();
   sendVmpFileToRenderer(filePath);

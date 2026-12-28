@@ -6870,14 +6870,10 @@ test('Unified app icon and file icon (.vmp, .vm, .vmpack) across desktop, Androi
   }
 });
 
-test('PDF Complete UI Architecture: Ribbon, Standard Toolbar, Modular Toolbars, Layout Tabs, Command Bar & Enhanced Title/Tabs/Status', () => {
-  const ribbonSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/StudioRibbon.tsx'), 'utf8');
-  for (const tab of ['home', 'insert', 'design', 'arrange', 'transform', 'typography', 'effects', 'view', 'export']) {
-    assert.ok(ribbonSrc.includes(`id: '${tab}'`), `StudioRibbon must include ${tab} tab`);
-  }
+test('PDF Complete UI Architecture: Ribbon Removed, Modular Toolbars, Layout Tabs, Command Bar & Enhanced Title/Tabs/Status', () => {
   assert.ok(
-    ribbonSrc.includes('vm_standard_toolbar_v1') && ribbonSrc.includes('Customize') && ribbonSrc.includes('Collapse'),
-    'StudioRibbon must provide collapsible ribbon and customizable persisted Standard Toolbar'
+    !fs.existsSync(path.resolve(process.cwd(), 'src/components/StudioRibbon.tsx')),
+    'Retired StudioRibbon.tsx must be cleaned up after user requested removing ribbons'
   );
 
   const modSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/ModularToolbars.tsx'), 'utf8');
@@ -6969,10 +6965,9 @@ test('Smooth & Comfortable Panel Animations: Zero Overshoot, Content Cross-Fade 
     dockSrc.includes('vm-panel-content-enter') && dockSrc.includes('vm-menu-pop-right') && dockSrc.includes('vm-dock-backdrop'),
     'RightDockPanels must animate panel switches, right-aligned menus, and mobile scrim smoothly'
   );
-  const ribbonSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/StudioRibbon.tsx'), 'utf8');
   assert.ok(
-    ribbonSrc.includes('vm-spring-ribbon') && ribbonSrc.includes('vm-spring-chevron') && ribbonSrc.includes('vm-panel-content-enter'),
-    'StudioRibbon must collapse/expand smoothly and cross-fade tab content'
+    !fs.existsSync(path.resolve(process.cwd(), 'src/components/StudioRibbon.tsx')),
+    'Retired StudioRibbon.tsx must remain removed'
   );
 });
 
@@ -7660,8 +7655,7 @@ test('Master UI/UX Architecture: Virtual FS, Open/Save Dialogs, Toasts, Confirma
   const cmdBarSrc = fs.readFileSync(path.resolve('src/components/CommandAndLayoutBar.tsx'), 'utf8');
   assert.ok(cmdBarSrc.includes('Command History') && cmdBarSrc.includes('onOpenCommandPalette'));
 
-  const ribbonSrc = fs.readFileSync(path.resolve('src/components/StudioRibbon.tsx'), 'utf8');
-  assert.ok(ribbonSrc.includes('STD_ORDER_STORAGE_KEY') && ribbonSrc.includes('moveStdItem') && ribbonSrc.includes('Quick Access Toolbar'));
+  assert.ok(!fs.existsSync(path.resolve('src/components/StudioRibbon.tsx')));
 
   const wmSrc = fs.readFileSync(path.resolve('src/components/WorkspaceWindowManagerModal.tsx'), 'utf8');
   assert.ok(wmSrc.includes('Multi-Monitor') && wmSrc.includes('Remember Bounds') && wmSrc.includes('Export JSON'));
@@ -7675,6 +7669,333 @@ test('Master UI/UX Architecture: Virtual FS, Open/Save Dialogs, Toasts, Confirma
       appSrc.includes('<ToastHost') &&
       appSrc.includes('Unsaved Changes')
   );
+});
+
+test('Full Roadmap Suite: Background Engines, Shortcut Manager, Soft-Proofing, Pop-out Windows, Offline PWA & Accessibility', async () => {
+  // 1. Background engines actively wired
+  const enginesSrc = fs.readFileSync(path.resolve('src/app/useStudioEngines.ts'), 'utf8');
+  assert.ok(
+    enginesSrc.includes('SpatialGridBucketIndex') &&
+      enginesSrc.includes('CommandHistoryEngine') &&
+      enginesSrc.includes('CrashRecoveryEngine') &&
+      enginesSrc.includes('runBatchBoundsOffThread') &&
+      enginesSrc.includes('runSimplifyOffThread') &&
+      enginesSrc.includes('hydrateWorkspacePreset'),
+    'useStudioEngines must wire spatial index, command engine, crash recovery, worker bridge, and workspace presets'
+  );
+  const exportSrc = fs.readFileSync(path.resolve('src/export/exportEngine.ts'), 'utf8');
+  assert.ok(exportSrc.includes('writeCompiledSceneToSvg') && exportSrc.includes('./exportWriters'));
+
+  const editorSrc = fs.readFileSync(path.resolve('src/app/useVectorEditor.ts'), 'utf8');
+  assert.ok(editorSrc.includes('runSimplifyOffThread'));
+
+  // 2. Soft-proofing CMYK gamut math & TAC clamping
+  const { analyzeDocumentSoftProof, clampHexToSafeCmyk } = await import('../src/engine/softProofEngine');
+  const { createNewDocument, createVectorObject } = await import('../src/engine/documentFactory');
+  const doc = createNewDocument({ name: 'Proof Test', width: 800, height: 600 });
+  const neon = createVectorObject('rect', doc.layers[0].id, {
+    x: 10,
+    y: 10,
+    width: 100,
+    height: 100,
+    fill: { type: 'solid', color: '#00FF66' },
+  });
+  doc.objects[neon.id] = neon;
+  doc.layers[0].objectIds.push(neon.id);
+  const proofReport = analyzeDocumentSoftProof(doc, 'newsprint');
+  assert.ok(proofReport.outOfGamutCount >= 1, 'Neon RGB green must trigger out-of-gamut warning under newsprint profile');
+  const clamped = clampHexToSafeCmyk('#00FF66', 240);
+  assert.ok(clamped.tacPercent <= 240, 'Safe CMYK clamp must respect TAC ink limit');
+
+  // 3. Keyboard Shortcut Manager presets & conflict check
+  const kmSrc = fs.readFileSync(path.resolve('src/components/KeyboardShortcutManagerModal.tsx'), 'utf8');
+  assert.ok(
+    kmSrc.includes('Illustrator Classic') &&
+      kmSrc.includes('CorelDRAW Style') &&
+      kmSrc.includes('Inkscape Style') &&
+      kmSrc.includes('detectKeymapConflicts') &&
+      kmSrc.includes('useFocusTrap')
+  );
+
+  // 4. Multi-monitor Pop-out IPC bridge
+  const mainCjs = fs.readFileSync(path.resolve('desktop/main.cjs'), 'utf8');
+  const preloadCjs = fs.readFileSync(path.resolve('desktop/preload.cjs'), 'utf8');
+  assert.ok(mainCjs.includes('vm:open-popout-panel') && preloadCjs.includes('openPopoutPanel'));
+
+  // 5. Offline PWA manifest, service worker & local Bangla font caching
+  const manifest = JSON.parse(fs.readFileSync(path.resolve('public/manifest.webmanifest'), 'utf8'));
+  assert.ok(manifest.id && manifest.scope, 'Manifest must define id and scope');
+  assert.ok(manifest.short_name.length <= 12, `Manifest short_name must be <= 12 chars (got "${manifest.short_name}")`);
+  assert.ok(manifest.icons.some((i: { purpose?: string }) => i.purpose === 'any'));
+  assert.ok(manifest.icons.some((i: { purpose?: string }) => i.purpose === 'maskable'));
+  const swSrc = fs.readFileSync(path.resolve('public/sw.js'), 'utf8');
+  assert.ok(swSrc.includes('NotoSansBengali-Regular.ttf') && swSrc.includes('PRECACHE_ASSETS'));
+
+  // 6. Accessibility high-contrast CSS, focus trap, and E2E script
+  const cssSrc = fs.readFileSync(path.resolve('src/index.css'), 'utf8');
+  assert.ok(cssSrc.includes('vm-high-contrast') && cssSrc.includes(':focus-visible'));
+  assert.ok(fs.existsSync(path.resolve('src/hooks/useFocusTrap.ts')));
+  assert.ok(fs.existsSync(path.resolve('tests/e2e-check.mjs')));
+});
+
+test('Code-splitting, pop-out sync, gamut overlay, collab hardening, focus traps & release verification', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+
+  // 1. Code-splitting via manualChunks + React.lazy/Suspense
+  const viteSrc = fs.readFileSync(path.resolve('vite.config.ts'), 'utf8');
+  assert.ok(viteSrc.includes('manualChunks'), 'vite.config.ts must configure manualChunks');
+  const appSrc = fs.readFileSync(path.resolve('src/App.tsx'), 'utf8');
+  assert.ok(
+    appSrc.includes('lazy(') && appSrc.includes('<Suspense'),
+    'App.tsx must use React.lazy and Suspense for heavy modals'
+  );
+
+  // 2. Multi-monitor pop-out panel receiver & BroadcastChannel sync
+  assert.ok(fs.existsSync(path.resolve('src/platform/popoutSync.ts')));
+  assert.ok(fs.existsSync(path.resolve('src/components/PopoutPanelHost.tsx')));
+  const mainSrc = fs.readFileSync(path.resolve('src/main.tsx'), 'utf8');
+  assert.ok(mainSrc.includes('getPopoutPanelFromUrl') && mainSrc.includes('PopoutPanelHost'));
+  assert.ok(appSrc.includes('openPopoutChannel'));
+
+  // 3. Shortcut helpers & StudioStatusIndicators + VectorCanvas wiring
+  const { formatShortcutCombo, getEffectiveShortcutBadge } = await import(
+    '../src/app/shortcutLabels.ts'
+  );
+  assert.equal(formatShortcutCombo('Control+KeyZ'), 'Ctrl+Z');
+  const rebound = getEffectiveShortcutBadge('tool.pen', { 'tool.pen': ['Shift+KeyP'] });
+  assert.equal(rebound, 'Shift+P');
+  assert.ok(fs.existsSync(path.resolve('src/components/StudioStatusIndicators.tsx')));
+  assert.ok(
+    appSrc.includes('gamutWarningIds={gamutWarningIds}') &&
+      appSrc.includes('spatialQueryPoint={studioEngines.querySpatialPoint}')
+  );
+
+  // 4. Per-object CMYK gamut overlay in VectorCanvas & print/export badges
+  const canvasSrc = fs.readFileSync(path.resolve('src/canvas/VectorCanvas.tsx'), 'utf8');
+  assert.ok(canvasSrc.includes('gamutWarningIds'));
+  const printSrc = fs.readFileSync(path.resolve('src/components/PrintStudioModal.tsx'), 'utf8');
+  const exportSrc = fs.readFileSync(path.resolve('src/components/UnifiedExportDialog.tsx'), 'utf8');
+  assert.ok(printSrc.includes('analyzeDocumentSoftProof') && exportSrc.includes('analyzeDocumentSoftProof'));
+
+  // 5. Collab invite code format/parse & per-user undo safety guard
+  const { formatRoomInviteCode, parseRoomInviteCode, createUndoOwnerGuard } = await import(
+    '../src/engine/collabClient.ts'
+  );
+  const invite = formatRoomInviteCode('studio-room-42');
+  assert.equal(invite, 'STUDIO-ROOM-42');
+  assert.equal(parseRoomInviteCode(invite), 'studio-room-42');
+  assert.equal(parseRoomInviteCode('https://example.com/?room=Design-99'), 'design-99');
+  const now = 100_000;
+  const guard = createUndoOwnerGuard('user-a');
+  guard.markRemoteEdit('obj-1', 'user-a', now);
+  guard.markRemoteEdit('obj-2', 'user-b', now);
+  assert.equal(guard.isRecentlyEditedByRemote('obj-1', 8000, now + 1000), false);
+  assert.equal(guard.isRecentlyEditedByRemote('obj-2', 8000, now + 1000), true);
+  assert.deepEqual(guard.filterSafeUndoIds(['obj-1', 'obj-2'], now + 1000), ['obj-1']);
+
+  // 6. Focus traps across older dialogs & release verification script
+  const trappedDialogs = [
+    'src/components/OpenFileDialog.tsx',
+    'src/components/SaveFileDialog.tsx',
+    'src/components/PreferencesDialog.tsx',
+    'src/components/PrintStudioModal.tsx',
+    'src/components/UnifiedExportDialog.tsx',
+  ];
+  for (const rel of trappedDialogs) {
+    const src = fs.readFileSync(path.resolve(rel), 'utf8');
+    assert.ok(src.includes('useFocusTrap'), `${rel} must use useFocusTrap`);
+  }
+  assert.ok(fs.existsSync(path.resolve('scripts/verify-release.mjs')));
+});
+
+test('Full polish suite: live helper wiring, complete focus traps, extracted overlays, hardened collab server, variable font axes & CIELAB deltaE', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+
+  // 1. Live helper wiring (shortcutLabels, invite codes, undo owner guard, spatialQueryPoint)
+  const paletteSrc = fs.readFileSync(path.resolve('src/components/CommandPaletteModal.tsx'), 'utf8');
+  assert.ok(paletteSrc.includes('buildShortcutBadgeMap'), 'CommandPaletteModal must wire buildShortcutBadgeMap');
+  const cloudSrc = fs.readFileSync(path.resolve('src/components/StudioCloudToolsModal.tsx'), 'utf8');
+  assert.ok(
+    cloudSrc.includes('formatRoomInviteCode') && cloudSrc.includes('parseRoomInviteCode'),
+    'StudioCloudToolsModal must wire invite code helpers'
+  );
+  const appSrc = fs.readFileSync(path.resolve('src/App.tsx'), 'utf8');
+  assert.ok(
+    appSrc.includes('createUndoOwnerGuard') && appSrc.includes('undoOwnerGuardRef'),
+    'App.tsx must wire createUndoOwnerGuard'
+  );
+  const canvasSrc = fs.readFileSync(path.resolve('src/canvas/VectorCanvas.tsx'), 'utf8');
+  assert.ok(
+    !canvasSrc.includes('_spatialQueryPoint') && canvasSrc.includes('spatialQueryPoint('),
+    'VectorCanvas must actively invoke spatialQueryPoint'
+  );
+
+  // 2. Extracted CanvasStatusOverlays module
+  assert.ok(fs.existsSync(path.resolve('src/canvas/CanvasStatusOverlays.tsx')));
+  assert.ok(canvasSrc.includes('<CanvasStatusOverlays'));
+
+  // 3. Complete focus trap coverage across all remaining modals
+  const allNewlyTrapped = [
+    'src/components/StudioCloudToolsModal.tsx',
+    'src/components/CrashRecoveryDialog.tsx',
+    'src/components/UniversalToolDialog.tsx',
+    'src/components/RecolorArtworkModal.tsx',
+    'src/components/QrGeneratorModal.tsx',
+    'src/components/PresetTemplateModal.tsx',
+    'src/components/TemplateStudioModal.tsx',
+    'src/components/StudioModals.tsx',
+  ];
+  for (const rel of allNewlyTrapped) {
+    const src = fs.readFileSync(path.resolve(rel), 'utf8');
+    assert.ok(src.includes('useFocusTrap'), `${rel} must use useFocusTrap`);
+  }
+
+  // 4. Finer Vite chunk splitting & lazy MobileWorkspace / StudioCloudToolsModal
+  const viteSrc = fs.readFileSync(path.resolve('vite.config.ts'), 'utf8');
+  assert.ok(
+    viteSrc.includes('chunk-export-pdf') &&
+      viteSrc.includes('chunk-panels-advanced') &&
+      viteSrc.includes('chunk-panels-core')
+  );
+  assert.ok(
+    appSrc.includes("import('./components/MobileWorkspace')") &&
+      appSrc.includes("import('./components/StudioCloudToolsModal')")
+  );
+
+  // 5. Hardened WebSocket collaboration server
+  const serverSrc = fs.readFileSync(path.resolve('server.ts'), 'utf8');
+  assert.ok(
+    serverSrc.includes('heartbeatInterval') &&
+      serverSrc.includes('isRateLimited') &&
+      serverSrc.includes('stripDangerousKeys') &&
+      serverSrc.includes('clampCoord') &&
+      serverSrc.includes("msgType === 'request:sync'") &&
+      serverSrc.includes('COLLAB_ACCESS_TOKEN')
+  );
+
+  // 6. Perceptual CIELAB deltaE math & Variable Font Axes UI
+  const { hexToLab, computeColorDeltaE, clampHexToSafeCmyk } = await import(
+    '../src/engine/softProofEngine.ts'
+  );
+  const whiteLab = hexToLab('#FFFFFF');
+  assert.ok(whiteLab.l > 99, 'White L* must be near 100');
+  assert.equal(computeColorDeltaE('#336699', '#336699'), 0);
+  const neonShift = clampHexToSafeCmyk('#00FF66', 240);
+  assert.ok(neonShift.deltaE > 0, 'Neon green CMYK clamp must report positive CIELAB deltaE');
+  const textEditorSrc = fs.readFileSync(path.resolve('src/components/InlineTextEditor.tsx'), 'utf8');
+  assert.ok(
+    textEditorSrc.includes('Variable Font Axes') &&
+      textEditorSrc.includes('wght') &&
+      textEditorSrc.includes('wdth') &&
+      textEditorSrc.includes('opsz')
+  );
+});
+
+test('Auto collab deltas, live menu/rail shortcut badges, panel error boundaries, document health, web CI & export round-trip fidelity', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+
+  // 1. Collab delta sync methods & offline pending queue
+  const { CollabRoomClient } = await import('../src/engine/collabClient.ts');
+  const client = new CollabRoomClient('room-rt', 'Alice', {
+    onStatus: () => {},
+    onPeersChange: () => {},
+    onRemoteDoc: () => {},
+    onRemoteUpsert: () => {},
+    onRemoteDelete: () => {},
+  });
+  const doc = createNewDocument({ name: 'RT Doc', width: 800, height: 600 });
+  const rect = createVectorObject('rect', doc.layers[0].id, {
+    x: 40,
+    y: 50,
+    width: 120,
+    height: 80,
+    fill: { type: 'solid', color: '#2563EB' },
+  });
+  client.upsertObject(rect);
+  client.deleteObject('missing-id');
+  assert.equal(client.getPendingDeltaCount(), 2, 'Offline delta calls must queue cleanly');
+  const appSrc = fs.readFileSync(path.resolve('src/App.tsx'), 'utf8');
+  assert.ok(
+    appSrc.includes('isRemoteCollabUpdateRef') &&
+      appSrc.includes('liveClient.upsertObject') &&
+      appSrc.includes('liveClient.deleteObject')
+  );
+
+  // 2. Live rebound shortcut badges in ToolsSidebar & TitleMenuBar
+  const toolsSrc = fs.readFileSync(path.resolve('src/components/ToolsSidebar.tsx'), 'utf8');
+  const menuSrc = fs.readFileSync(path.resolve('src/components/TitleMenuBar.tsx'), 'utf8');
+  assert.ok(toolsSrc.includes('buildShortcutBadgeMap'), 'ToolsSidebar must wire buildShortcutBadgeMap');
+  assert.ok(menuSrc.includes('buildShortcutBadgeMap'), 'TitleMenuBar must wire buildShortcutBadgeMap');
+
+  // 3. Per-panel ErrorBoundary isolation across all 5 dock slots
+  assert.ok(fs.existsSync(path.resolve('src/components/PanelErrorBoundary.tsx')));
+  const boundaryMatches = appSrc.match(/<PanelErrorBoundary /g) ?? [];
+  assert.ok(boundaryMatches.length >= 5, `Expected >=5 PanelErrorBoundary slots, got ${boundaryMatches.length}`);
+
+  // 4. Document Health Inspector math
+  const { analyzeDocumentHealth } = await import('../src/engine/documentHealthEngine.ts');
+  const healthDoc = createNewDocument({ name: 'Health Test', width: 800, height: 600 });
+  const brokenImg = createVectorObject('image', healthDoc.layers[0].id, {
+    x: 10,
+    y: 10,
+    width: 100,
+    height: 100,
+    src: '',
+  });
+  const goodRect = createVectorObject('rect', healthDoc.layers[0].id, {
+    x: 140,
+    y: 40,
+    width: 160,
+    height: 90,
+    fill: { type: 'solid', color: '#10B981' },
+  });
+  healthDoc.objects[brokenImg.id] = brokenImg;
+  healthDoc.objects[goodRect.id] = goodRect;
+  healthDoc.layers[0].objectIds.push(brokenImg.id, goodRect.id);
+  const healthReport = analyzeDocumentHealth(healthDoc);
+  assert.ok(healthReport.issues.some((i) => i.category === 'image' && i.severity === 'error'));
+  assert.ok(healthReport.score < 100 && healthReport.score >= 0);
+
+  // 5. Automated Web CI workflow
+  const ciSrc = fs.readFileSync(path.resolve('.github/workflows/web-ci.yml'), 'utf8');
+  assert.ok(
+    ciSrc.includes('npm run lint') &&
+      ciSrc.includes('npm test') &&
+      ciSrc.includes('npm run build') &&
+      ciSrc.includes('verify-release.mjs') &&
+      ciSrc.includes('e2e-check.mjs')
+  );
+
+  // 6. Export round-trip fidelity across SVG, DXF, and native PDF
+  const rtDoc = createNewDocument({ name: 'Fidelity Test', width: 600, height: 400 });
+  const rtRect = createVectorObject('rect', rtDoc.layers[0].id, {
+    x: 50,
+    y: 60,
+    width: 200,
+    height: 120,
+    fill: { type: 'solid', color: '#FF5500' },
+  });
+  const rtEllipse = createVectorObject('ellipse', rtDoc.layers[0].id, {
+    x: 300,
+    y: 100,
+    width: 140,
+    height: 140,
+    fill: { type: 'solid', color: '#0088FF' },
+  });
+  rtDoc.objects[rtRect.id] = rtRect;
+  rtDoc.objects[rtEllipse.id] = rtEllipse;
+  rtDoc.layers[0].objectIds.push(rtRect.id, rtEllipse.id);
+
+  const svg = serializeArtboardToSvg(rtDoc, rtDoc.artboards[0], [], false);
+  assert.ok(svg.includes('#FF5500') || svg.includes('#ff5500'), 'SVG must preserve rect fill color');
+  assert.ok(svg.includes('#0088FF') || svg.includes('#0088ff'), 'SVG must preserve ellipse fill color');
+  const dxf = serializeDocumentToDxf(rtDoc);
+  assert.equal((dxf.match(/LWPOLYLINE/g) ?? []).length, 2, 'DXF must preserve both vector shapes');
+  const pdfBytes = buildNativePdfBytes(rtDoc, [], false);
+  assert.ok(pdfBytes.byteLength > 800, 'Native PDF must emit non-trivial vector document bytes');
 });
 
 async function runAll() {

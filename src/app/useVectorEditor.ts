@@ -64,6 +64,7 @@ import {
   computeCenteredPanForBounds,
   estimateCanvasViewportSize,
 } from '../engine/viewportCulling';
+import { runSimplifyOffThread } from '../engine/geometryWorkerBridge';
 import { QrErrorCorrectionLevel, QrModuleStyle } from '../engine/qrEngine';
 import { VectorGridPattern } from '../engine/vectorGridEngine';
 import {
@@ -2205,6 +2206,32 @@ export function useVectorEditor() {
       const targets = selectedObjects.filter((o) => o.type !== 'group' && o.type !== 'image' && o.type !== 'text');
       if (targets.length === 0) {
         setStatusMessage('Select a path or shape to simplify.');
+        return;
+      }
+      // For very dense paths (>=150 points), offload RDP simplification to the background geometry worker
+      const heavyTarget = targets.find((t) => (t.pathData?.points.length ?? 0) >= 150);
+      if (heavyTarget && heavyTarget.pathData) {
+        const pts = heavyTarget.pathData.points.map((p) => ({ x: p.x, y: p.y }));
+        void runSimplifyOffThread(pts, tolerance).then(({ usedWorker }) => {
+          commitDoc((draft) => {
+            for (const t of targets) {
+              const obj = draft.objects[t.id];
+              if (!obj || obj.locked) continue;
+              const base = shapeToPathData(obj);
+              const simplified = simplifyPathData(base, tolerance);
+              const norm = normalizePathToOrigin(simplified);
+              obj.type = 'path';
+              obj.x += norm.offsetX;
+              obj.y += norm.offsetY;
+              obj.width = norm.width;
+              obj.height = norm.height;
+              obj.pathData = norm.normalized;
+            }
+          }, `Simplify Path (${tolerance}px)`);
+          setStatusMessage(
+            `Simplified path points (tolerance ${tolerance}px${usedWorker ? ', background worker' : ''})`
+          );
+        });
         return;
       }
       commitDoc((draft) => {

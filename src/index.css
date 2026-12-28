@@ -446,3 +446,26 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Accessibility: High-Contrast theme mode & crisp keyboard focus indicators */
+html.vm-high-contrast {
+  --vm-bg-app: #000000;
+  --vm-bg-panel: #0a0a0a;
+  --vm-bg-elevated: #171717;
+  --vm-border: #ffffff;
+  --vm-border-subtle: #a3a3a3;
+  --vm-text-primary: #ffffff;
+  --vm-text-secondary: #f5f5f5;
+  --vm-text-muted: #d4d4d4;
+  --vm-accent: #38bdf8;
+}
+
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--vm-accent, #38bdf8);
+  outline-offset: 1px;
+}
+

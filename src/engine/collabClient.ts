@@ -17,6 +17,7 @@ export type CollabWireMessage =
   | { type: 'obj:upsert'; peerId: string; object: VectorObject }
   | { type: 'obj:delete'; peerId: string; objectId: string }
   | { type: 'doc:sync'; peerId: string; doc: VectorDocument }
+  | { type: 'request:sync' }
   | { type: 'error'; message: string };
 
 const PEER_COLORS = ['#38bdf8', '#a78bfa', '#34d399', '#fbbf24', '#fb7185', '#f97316', '#2dd4bf'];
@@ -78,15 +79,21 @@ export interface CollabClientHandlers {
 /**
  * Real WebSocket client for VECTOR MASTER live collaboration rooms (/api/collab).
  * Supports room isolation, presence, throttled cursor updates, auto-reconnect,
- * and idempotent delta synchronization.
+ * offline delta queueing, and idempotent delta synchronization.
  */
 export class CollabRoomClient {
   private ws: WebSocket | null = null;
   private closedByUser = false;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private attempt = 0;
+  private hasJoinedOnce = false;
   private lastCursorEmit = 0;
   private peers = new Map<string, CollabPeer>();
+  private pendingDeltas: Array<
+    | { type: 'obj:upsert'; peerId: string; object: VectorObject }
+    | { type: 'obj:delete'; peerId: string; objectId: string }
+  > = [];
+  private static readonly MAX_PENDING_DELTAS = 200;
   public readonly peerId: string;
   public readonly peerColor: string;
 
@@ -148,12 +155,18 @@ export class CollabRoomClient {
 
   private handleMessage(msg: CollabWireMessage): void {
     switch (msg.type) {
-      case 'welcome':
+      case 'welcome': {
         this.peers.clear();
         for (const p of msg.peers) this.peers.set(p.id, p);
         this.handlers.onPeersChange(Array.from(this.peers.values()));
         if (msg.doc) this.handlers.onRemoteDoc(msg.doc);
+        if (this.hasJoinedOnce && !msg.doc) {
+          this.requestSync();
+        }
+        this.hasJoinedOnce = true;
+        this.flushPendingDeltas();
         break;
+      }
       case 'peer:joined':
         this.peers.set(msg.peer.id, msg.peer);
         this.handlers.onPeersChange(Array.from(this.peers.values()));
@@ -185,9 +198,55 @@ export class CollabRoomClient {
     }
   }
 
-  private send(msg: CollabWireMessage): void {
+  private send(msg: CollabWireMessage): boolean {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify(msg));
+      return true;
+    }
+    return false;
+  }
+
+  private queueDelta(
+    msg:
+      | { type: 'obj:upsert'; peerId: string; object: VectorObject }
+      | { type: 'obj:delete'; peerId: string; objectId: string }
+  ): void {
+    if (this.pendingDeltas.length >= CollabRoomClient.MAX_PENDING_DELTAS) {
+      this.pendingDeltas.shift();
+    }
+    this.pendingDeltas.push(msg);
+  }
+
+  private flushPendingDeltas(): void {
+    if (this.pendingDeltas.length === 0) return;
+    const batch = this.pendingDeltas.splice(0);
+    for (const msg of batch) {
+      if (!this.send(msg)) {
+        this.queueDelta(msg);
+        break;
+      }
+    }
+  }
+
+  public getPendingDeltaCount(): number {
+    return this.pendingDeltas.length;
+  }
+
+  public requestSync(): void {
+    this.send({ type: 'request:sync' });
+  }
+
+  public upsertObject(object: VectorObject): void {
+    const msg = { type: 'obj:upsert' as const, peerId: this.peerId, object };
+    if (!this.send(msg) && !this.closedByUser) {
+      this.queueDelta(msg);
+    }
+  }
+
+  public deleteObject(objectId: string): void {
+    const msg = { type: 'obj:delete' as const, peerId: this.peerId, objectId };
+    if (!this.send(msg) && !this.closedByUser) {
+      this.queueDelta(msg);
     }
   }
 
@@ -217,3 +276,44 @@ export class CollabRoomClient {
     this.handlers.onStatus('disconnected');
   }
 }
+
+export function formatRoomInviteCode(roomId: string): string {
+  return roomId.trim().toUpperCase().replace(/[^A-Z0-9-]/g, '');
+}
+
+export function parseRoomInviteCode(input: string): string {
+  const cleaned = input.trim();
+  try {
+    if (cleaned.includes('room=')) {
+      const url = new URL(cleaned.startsWith('http') ? cleaned : `https://local/?${cleaned.replace(/^\?/, '')}`);
+      const r = url.searchParams.get('room');
+      if (r) return r.toLowerCase();
+    }
+  } catch {
+    // fallback to plain room code
+  }
+  return cleaned.toLowerCase().replace(/[^a-z0-9-]/g, '');
+}
+
+/**
+ * Tracks object ownership timestamps so collaborative undo prioritizes the local
+ * peer's own edits and avoids reverting another designer's active work.
+ */
+export function createUndoOwnerGuard(localPeerId: string) {
+  const remoteTouched = new Map<string, { peerId: string; at: number }>();
+  return {
+    markRemoteEdit(objectId: string, peerId: string, at = Date.now()) {
+      if (peerId !== localPeerId) {
+        remoteTouched.set(objectId, { peerId, at });
+      }
+    },
+    isRecentlyEditedByRemote(objectId: string, windowMs = 8000, now = Date.now()): boolean {
+      const entry = remoteTouched.get(objectId);
+      return Boolean(entry && now - entry.at <= windowMs);
+    },
+    filterSafeUndoIds(candidateIds: string[], now = Date.now()): string[] {
+      return candidateIds.filter((id) => !this.isRecentlyEditedByRemote(id, 8000, now));
+    },
+  };
+}
+

@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useFocusTrap } from '../hooks/useFocusTrap';
 import {
   AlertTriangle,
   BookmarkPlus,
@@ -103,6 +104,8 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
   onOpenDocumentInTab,
 }) => {
   const [tab, setTab] = useState<TemplateStudioTab>(initialTab);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(dialogRef, isOpen, onClose);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -507,6 +510,7 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
       aria-label="Template Studio Tools"
     >
       <div
+        ref={dialogRef}
         className="w-full max-w-5xl max-h-[88vh] rounded-xl bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] shadow-2xl flex flex-col overflow-hidden text-[var(--vm-text-primary)]"
         onClick={(e) => e.stopPropagation()}
       >

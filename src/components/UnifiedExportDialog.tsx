@@ -1,4 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
+import { useFocusTrap } from '../hooks/useFocusTrap';
+import { analyzeDocumentSoftProof } from '../engine/softProofEngine';
 import { AlertTriangle, Download, FileCode2, FileImage, FileText, X } from 'lucide-react';
 import type { VectorDocument } from '../engine/types';
 import { vectorDocToVmPackBundle } from '../engine/vmpackValidator';
@@ -32,6 +34,8 @@ export const UnifiedExportDialog: React.FC<UnifiedExportDialogProps> = ({
   onSaveExportBytes,
   onNotify,
 }) => {
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  useFocusTrap(dialogRef, open, onClose);
   const [format, setFormat] = useState<UnifiedExportFormat>('pdf');
   const [artboardId, setArtboardId] = useState<string>(
     activeArtboardId || doc.artboards[0]?.id || ''
@@ -74,6 +78,8 @@ export const UnifiedExportDialog: React.FC<UnifiedExportDialogProps> = ({
       36_000_000
     );
   }, [selectedArtboard, includeBleed, doc.bleed, scaleVal]);
+
+  const gamutReport = useMemo(() => (open && format === 'pdf' ? analyzeDocumentSoftProof(doc, 'swop-v2') : null), [open, format, doc]);
 
   if (!open) return null;
 
@@ -197,11 +203,16 @@ export const UnifiedExportDialog: React.FC<UnifiedExportDialogProps> = ({
       aria-label="Unified Export Pipeline"
       className="fixed inset-0 z-[65] flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm"
     >
-      <div className="w-full max-w-lg overflow-hidden rounded-xl border border-white/10 bg-neutral-900 text-neutral-100 shadow-2xl">
+      <div ref={dialogRef} className="w-full max-w-lg overflow-hidden rounded-xl border border-white/10 bg-neutral-900 text-neutral-100 shadow-2xl">
         <div className="flex items-center justify-between border-b border-white/10 px-4 py-3">
           <div className="flex items-center gap-2">
             <img src="./icons/icon-64.png" alt="" className="h-5 w-5 object-contain shrink-0" draggable={false} />
             <h2 className="text-sm font-semibold">Export Pipeline</h2>
+            {gamutReport && gamutReport.issues.length > 0 && (
+              <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-[10px] font-medium text-amber-300">
+                {gamutReport.outOfGamutCount} out-of-gamut
+              </span>
+            )}
           </div>
           <button
             type="button"

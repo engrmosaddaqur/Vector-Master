@@ -39,6 +39,45 @@ export default defineConfig(({ command }) => {
     },
     build: {
       target: 'esnext',
+      chunkSizeWarningLimit: 1800,
+      rollupOptions: {
+        output: {
+          manualChunks(id: string) {
+            if (id.includes('node_modules')) {
+              if (id.includes('pdfjs-dist')) return 'vendor-pdfjs';
+              if (id.includes('pdf-lib') || id.includes('@pdf-lib')) return 'vendor-pdflib';
+              if (id.includes('jspdf')) return 'vendor-jspdf';
+              if (id.includes('canvg') || id.includes('rgbcolor') || id.includes('stackblur')) return 'vendor-canvg';
+              if (id.includes('html2canvas')) return 'vendor-html2canvas';
+              if (id.includes('opentype.js') || id.includes('harfbuzzjs')) return 'vendor-fonts';
+              if (id.includes('lucide-react')) return 'vendor-icons';
+              if (id.includes('motion') || id.includes('framer-motion')) return 'vendor-motion';
+              if (id.includes('fflate') || id.includes('qrcode')) return 'vendor-utils';
+              if (id.includes('/react/') || id.includes('/react-dom/')) return 'vendor-react';
+            }
+            if (id.includes('/src/presets/templatesData')) return 'chunk-templates';
+            if (id.includes('/src/export/pdfLibWriter') || id.includes('/src/export/pdfExporter')) {
+              return 'chunk-export-pdf';
+            }
+            if (id.includes('/src/export/rasterExporter')) {
+              return 'chunk-export-raster';
+            }
+            if (id.includes('/src/export/exportWriters') || id.includes('/src/export/svgExporter') || id.includes('/src/export/sceneCompiler')) {
+              return 'chunk-export-writers';
+            }
+            if (id.includes('/src/export/exportEngine')) {
+              return 'chunk-export-engine';
+            }
+            if (id.includes('/src/panels/AdvancedPanels') || id.includes('/src/panels/IllustratorPanels')) {
+              return 'chunk-panels-advanced';
+            }
+            if (id.includes('/src/panels/CoreDesignPanels')) {
+              return 'chunk-panels-core';
+            }
+            return undefined;
+          },
+        },
+      },
     },
     server: {
       // HMR is disabled in AI Studio via DISABLE_HMR env var.

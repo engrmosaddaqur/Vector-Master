@@ -1014,6 +1014,76 @@ export const InlineTextEditor: React.FC<InlineTextEditorProps> = ({
               </label>
             )}
 
+            <div className="pt-1 border-t border-[var(--vm-border)]/70 space-y-2">
+              <div className="flex items-center justify-between text-[10.5px] font-semibold uppercase tracking-wide text-[var(--vm-text-muted)]">
+                <span>Variable Font Axes</span>
+                <span className="font-mono-tabular normal-case">
+                  wght {Math.round(Number(obj.fontVariationAxes?.wght ?? weightNum))}
+                </span>
+              </div>
+              <label className="block space-y-0.5">
+                <div className="flex justify-between text-[11px] text-[var(--vm-text-muted)]">
+                  <span>Weight (wght)</span>
+                  <span className="font-mono-tabular">{Math.round(Number(obj.fontVariationAxes?.wght ?? weightNum))}</span>
+                </div>
+                <input
+                  type="range"
+                  min={100}
+                  max={900}
+                  step={10}
+                  value={Math.round(Number(obj.fontVariationAxes?.wght ?? weightNum))}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    applyUpdate((draft) => {
+                      draft.fontWeight = v;
+                      draft.fontVariationAxes = { ...(draft.fontVariationAxes ?? {}), wght: v };
+                    }, 'Variable Weight', true);
+                  }}
+                  className="w-full"
+                />
+              </label>
+              <label className="block space-y-0.5">
+                <div className="flex justify-between text-[11px] text-[var(--vm-text-muted)]">
+                  <span>Width (wdth)</span>
+                  <span className="font-mono-tabular">{Math.round(Number(obj.fontVariationAxes?.wdth ?? 100))}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={75}
+                  max={125}
+                  step={1}
+                  value={Math.round(Number(obj.fontVariationAxes?.wdth ?? 100))}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    applyUpdate((draft) => {
+                      draft.fontVariationAxes = { ...(draft.fontVariationAxes ?? {}), wdth: v };
+                    }, 'Variable Width', true);
+                  }}
+                  className="w-full"
+                />
+              </label>
+              <label className="block space-y-0.5">
+                <div className="flex justify-between text-[11px] text-[var(--vm-text-muted)]">
+                  <span>Optical Size (opsz)</span>
+                  <span className="font-mono-tabular">{Math.round(Number(obj.fontVariationAxes?.opsz ?? 14))}</span>
+                </div>
+                <input
+                  type="range"
+                  min={6}
+                  max={144}
+                  step={1}
+                  value={Math.round(Number(obj.fontVariationAxes?.opsz ?? 14))}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    applyUpdate((draft) => {
+                      draft.fontVariationAxes = { ...(draft.fontVariationAxes ?? {}), opsz: v };
+                    }, 'Variable Optical Size', true);
+                  }}
+                  className="w-full"
+                />
+              </label>
+            </div>
+
             <label className="block space-y-1">
               <div className="flex justify-between text-[11px] text-[var(--vm-text-muted)]">
                 <span>Opacity</span>

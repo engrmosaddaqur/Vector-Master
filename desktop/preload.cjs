@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   writeSavedFile: (filePath, base64Data, preserveLastPath) =>
     ipcRenderer.invoke('vm:write-saved-file', filePath, base64Data, Boolean(preserveLastPath)),
   openFileDialog: () => ipcRenderer.invoke('vm:open-file-dialog'),
+  openPopoutPanel: (panelId, title) => ipcRenderer.invoke('vm:open-popout-panel', panelId, title),
   getPrinters: () => ipcRenderer.invoke('vm:get-printers'),
   printHtml: (payload) => ipcRenderer.invoke('vm:print-html', payload),
   onOpenFile: (callback) => {

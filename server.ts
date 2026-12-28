@@ -223,19 +223,60 @@ async function startServer() {
     name: string;
     color: string;
     ws: WebSocket;
+    isAlive: boolean;
     lastSeenAt: number;
+    msgWindowStart: number;
+    msgCountInWindow: number;
   }
   interface CollabRoom {
     peers: Map<string, ServerPeer>;
     doc: Record<string, unknown> | null;
+    updatedAt: number;
   }
   const rooms = new Map<string, CollabRoom>();
   const MAX_ROOMS = 64;
   const MAX_PEERS_PER_ROOM = 20;
+  const MAX_MSGS_PER_SEC = 60;
+  const MAX_DOC_OBJECTS = 20000;
+  const HEARTBEAT_MS = 25_000;
+  const requiredToken = (process.env.COLLAB_ACCESS_TOKEN || '').trim();
+  const allowedOrigins = (process.env.COLLAB_ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
 
   const sanitizeRoomId = (raw: string | null): string => {
     const cleaned = (raw || 'default').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32);
     return cleaned || 'default';
+  };
+
+  const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+  const stripDangerousKeys = (value: unknown, depth = 0): unknown => {
+    if (depth > 16 || value === null || typeof value !== 'object') return value;
+    if (Array.isArray(value)) return value.map((item) => stripDangerousKeys(item, depth + 1));
+    const clean: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (DANGEROUS_KEYS.has(k)) continue;
+      clean[k] = stripDangerousKeys(v, depth + 1);
+    }
+    return clean;
+  };
+
+  const clampCoord = (val: unknown): number => {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return 0;
+    return Math.max(-100_000, Math.min(100_000, Math.round(n * 10) / 10));
+  };
+
+  const isRateLimited = (peer: ServerPeer): boolean => {
+    const now = Date.now();
+    if (now - peer.msgWindowStart >= 1000) {
+      peer.msgWindowStart = now;
+      peer.msgCountInWindow = 1;
+      return false;
+    }
+    peer.msgCountInWindow += 1;
+    return peer.msgCountInWindow > MAX_MSGS_PER_SEC;
   };
 
   const broadcast = (room: CollabRoom, payload: unknown, excludePeerId?: string) => {
@@ -246,10 +287,45 @@ async function startServer() {
     }
   };
 
+  const heartbeatInterval = setInterval(() => {
+    for (const [rid, room] of rooms) {
+      for (const [pid, peer] of room.peers) {
+        if (!peer.isAlive) {
+          peer.ws.terminate();
+          room.peers.delete(pid);
+          broadcast(room, { type: 'peer:left', peerId: pid });
+          continue;
+        }
+        peer.isAlive = false;
+        if (peer.ws.readyState === WebSocket.OPEN) {
+          peer.ws.ping();
+        }
+      }
+      if (room.peers.size === 0) rooms.delete(rid);
+    }
+  }, HEARTBEAT_MS);
+  heartbeatInterval.unref?.();
+
   server.on('upgrade', (req, socket, head) => {
     try {
       const reqUrl = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
       if (reqUrl.pathname !== '/api/collab') return;
+      if (allowedOrigins.length > 0) {
+        const origin = typeof req.headers.origin === 'string' ? req.headers.origin : '';
+        if (!origin || !allowedOrigins.includes(origin)) {
+          socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+          socket.destroy();
+          return;
+        }
+      }
+      if (requiredToken) {
+        const supplied = reqUrl.searchParams.get('token') || '';
+        if (supplied !== requiredToken) {
+          socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+          socket.destroy();
+          return;
+        }
+      }
       wss.handleUpgrade(req, socket, head, (ws) => {
         wss.emit('connection', ws, req, reqUrl);
       });
@@ -261,6 +337,14 @@ async function startServer() {
   wss.on('connection', (ws: WebSocket, _req: http.IncomingMessage, reqUrl: URL) => {
     const roomId = sanitizeRoomId(reqUrl.searchParams.get('room'));
     let joinedPeerId: string | null = null;
+    let currentPeer: ServerPeer | null = null;
+
+    ws.on('pong', () => {
+      if (currentPeer) {
+        currentPeer.isAlive = true;
+        currentPeer.lastSeenAt = Date.now();
+      }
+    });
 
     ws.on('message', (data) => {
       try {
@@ -270,25 +354,38 @@ async function startServer() {
         if (msgType === 'join') {
           if (!rooms.has(roomId) && rooms.size >= MAX_ROOMS) {
             ws.send(JSON.stringify({ type: 'error', message: 'Maximum active rooms reached.' }));
-            ws.close();
+            ws.close(1013, 'Room limit reached');
             return;
           }
           let room = rooms.get(roomId);
           if (!room) {
-            room = { peers: new Map(), doc: null };
+            room = { peers: new Map(), doc: null, updatedAt: Date.now() };
             rooms.set(roomId, room);
           }
           if (room.peers.size >= MAX_PEERS_PER_ROOM) {
             ws.send(JSON.stringify({ type: 'error', message: 'Room is full.' }));
-            ws.close();
+            ws.close(1013, 'Room full');
             return;
           }
-          const peerId = String(msg.peerId || `p_${Date.now()}`).slice(0, 48);
-          const name = String(msg.name || 'Designer').slice(0, 40);
-          const color = String(msg.color || '#38bdf8').slice(0, 16);
-          const peer: ServerPeer = { id: peerId, name, color, ws, lastSeenAt: Date.now() };
+          const peerId = String(msg.peerId || `p_${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48) || `p_${Date.now()}`;
+          const name = String(msg.name || 'Designer').trim().slice(0, 40) || 'Designer';
+          const colorRaw = String(msg.color || '#38bdf8').trim();
+          const color = /^#[0-9a-fA-F]{3,8}$/.test(colorRaw) ? colorRaw : '#38bdf8';
+          const now = Date.now();
+          const peer: ServerPeer = {
+            id: peerId,
+            name,
+            color,
+            ws,
+            isAlive: true,
+            lastSeenAt: now,
+            msgWindowStart: now,
+            msgCountInWindow: 0,
+          };
           joinedPeerId = peerId;
+          currentPeer = peer;
           room.peers.set(peerId, peer);
+          room.updatedAt = now;
 
           const peerList = Array.from(room.peers.values()).map((p) => ({
             id: p.id,
@@ -297,29 +394,57 @@ async function startServer() {
             lastSeenAt: p.lastSeenAt,
           }));
           ws.send(JSON.stringify({ type: 'welcome', roomId, peers: peerList, doc: room.doc }));
-          broadcast(room, { type: 'peer:joined', peer: { id: peer.id, name: peer.name, color: peer.color, lastSeenAt: peer.lastSeenAt } }, peerId);
+          broadcast(
+            room,
+            { type: 'peer:joined', peer: { id: peer.id, name: peer.name, color: peer.color, lastSeenAt: peer.lastSeenAt } },
+            peerId
+          );
           return;
         }
 
         const room = rooms.get(roomId);
-        if (!room || !joinedPeerId) return;
-        const sender = room.peers.get(joinedPeerId);
-        if (sender) sender.lastSeenAt = Date.now();
+        if (!room || !joinedPeerId || !currentPeer) return;
+        currentPeer.isAlive = true;
+        currentPeer.lastSeenAt = Date.now();
+        if (isRateLimited(currentPeer)) {
+          ws.send(JSON.stringify({ type: 'error', message: 'Rate limit exceeded. Slow down updates.' }));
+          return;
+        }
 
-        if (msgType === 'cursor:move') {
-          broadcast(room, { type: 'cursor:move', peerId: joinedPeerId, x: Number(msg.x) || 0, y: Number(msg.y) || 0 }, joinedPeerId);
+        if (msgType === 'request:sync') {
+          ws.send(JSON.stringify({ type: 'doc:sync', peerId: 'server', doc: room.doc }));
+        } else if (msgType === 'cursor:move') {
+          broadcast(
+            room,
+            { type: 'cursor:move', peerId: joinedPeerId, x: clampCoord(msg.x), y: clampCoord(msg.y) },
+            joinedPeerId
+          );
         } else if (msgType === 'doc:sync' && msg.doc && typeof msg.doc === 'object') {
-          room.doc = msg.doc as Record<string, unknown>;
+          const sanitizedDoc = stripDangerousKeys(msg.doc) as Record<string, unknown>;
+          const objMap = sanitizedDoc.objects;
+          if (objMap && typeof objMap === 'object' && Object.keys(objMap).length > MAX_DOC_OBJECTS) {
+            ws.send(JSON.stringify({ type: 'error', message: 'Document exceeds collaboration object limit.' }));
+            return;
+          }
+          room.doc = sanitizedDoc;
+          room.updatedAt = Date.now();
           broadcast(room, { type: 'doc:sync', peerId: joinedPeerId, doc: room.doc }, joinedPeerId);
         } else if (msgType === 'obj:upsert' && msg.object && typeof msg.object === 'object') {
-          const obj = msg.object as Record<string, unknown>;
-          if (typeof obj.id === 'string' && room.doc && typeof room.doc.objects === 'object' && room.doc.objects !== null) {
-            (room.doc.objects as Record<string, unknown>)[obj.id] = obj;
+          const obj = stripDangerousKeys(msg.object) as Record<string, unknown>;
+          if (typeof obj.id !== 'string' || !obj.id || obj.id.length > 96 || DANGEROUS_KEYS.has(obj.id)) return;
+          if (room.doc && typeof room.doc.objects === 'object' && room.doc.objects !== null) {
+            const objects = room.doc.objects as Record<string, unknown>;
+            if (Object.keys(objects).length < MAX_DOC_OBJECTS || Object.prototype.hasOwnProperty.call(objects, obj.id)) {
+              objects[obj.id] = obj;
+              room.updatedAt = Date.now();
+            }
           }
           broadcast(room, { type: 'obj:upsert', peerId: joinedPeerId, object: obj }, joinedPeerId);
         } else if (msgType === 'obj:delete' && typeof msg.objectId === 'string') {
+          if (!msg.objectId || msg.objectId.length > 96 || DANGEROUS_KEYS.has(msg.objectId)) return;
           if (room.doc && typeof room.doc.objects === 'object' && room.doc.objects !== null) {
             delete (room.doc.objects as Record<string, unknown>)[msg.objectId];
+            room.updatedAt = Date.now();
           }
           broadcast(room, { type: 'obj:delete', peerId: joinedPeerId, objectId: msg.objectId }, joinedPeerId);
         }
@@ -336,6 +461,10 @@ async function startServer() {
       broadcast(room, { type: 'peer:left', peerId: joinedPeerId });
       if (room.peers.size === 0) rooms.delete(roomId);
     });
+  });
+
+  server.on('close', () => {
+    clearInterval(heartbeatInterval);
   });
 
   server.listen(PORT, '0.0.0.0', () => {

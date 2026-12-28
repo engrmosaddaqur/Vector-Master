@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useFocusTrap } from '../hooks/useFocusTrap';
 import {
   ArrowUp,
   ChevronRight,
@@ -93,6 +94,8 @@ export const SaveFileDialog: React.FC<SaveFileDialogProps> = ({
   onSaveToBrowserOnly,
   onConfirmSave,
 }) => {
+  const dialogRef = useRef<HTMLFormElement | null>(null);
+  useFocusTrap(dialogRef, open, onCancel);
   const [nameInput, setNameInput] = useState(initialName);
   const [format, setFormat] = useState<ProjectSaveFormat>(initialFormat);
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -242,6 +245,7 @@ export const SaveFileDialog: React.FC<SaveFileDialogProps> = ({
       onClick={onCancel}
     >
       <form
+        ref={dialogRef}
         onSubmit={handleSubmit}
         className="w-full max-w-[660px] rounded-xl border border-neutral-600/80 bg-[#1e1f23] text-[#e8eaed] shadow-2xl overflow-hidden flex flex-col"
         onClick={(e) => e.stopPropagation()}

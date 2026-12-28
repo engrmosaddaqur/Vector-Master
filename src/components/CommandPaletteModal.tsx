@@ -12,6 +12,8 @@ import {
 import { FLATTENED_MENU_COMMANDS_LIST, MenuCommandEntry } from './commandPaletteSource';
 import { ALL_TOOLS } from '../tools/toolDefinitions';
 import { PanelId, ProjectSummary, ToolId } from '../engine/types';
+import { useFocusTrap } from '../hooks/useFocusTrap';
+import { buildShortcutBadgeMap } from '../app/shortcutLabels';
 
 export interface CommandPaletteAction {
   id: string;
@@ -58,6 +60,9 @@ export interface CommandPaletteModalProps {
   onOpenWindowManager: () => void;
   onOpenFileDialog: () => void;
   onToggleTheme: () => void;
+  onOpenShortcutManager?: () => void;
+  onOpenSoftProof?: () => void;
+  onToggleHighContrast?: () => void;
   recentProjects: ProjectSummary[];
   onOpenRecentProject: (projectId: string, name: string) => void;
   onRecordHistory?: (label: string, category: string) => void;
@@ -73,6 +78,9 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   onOpenWindowManager,
   onOpenFileDialog,
   onToggleTheme,
+  onOpenShortcutManager,
+  onOpenSoftProof,
+  onToggleHighContrast,
   recentProjects,
   onOpenRecentProject,
   onRecordHistory,
@@ -81,6 +89,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   const [activeIdx, setActiveIdx] = useState(0);
   const [filterKind, setFilterKind] = useState<'all' | CommandPaletteAction['kind']>('all');
   const inputRef = useRef<HTMLInputElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(dialogRef, open, onClose);
 
   useEffect(() => {
     if (!open) return;
@@ -92,12 +102,13 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   }, [open]);
 
   const allItems = useMemo<CommandPaletteAction[]>(() => {
+    const shortcutMap = open ? buildShortcutBadgeMap() : {};
     const quick: CommandPaletteAction[] = [
       {
         id: 'quick:open-dialog',
         label: 'Open File Browser',
         category: 'File',
-        shortcut: 'Ctrl+O',
+        shortcut: shortcutMap['file.open'] ?? 'Ctrl+O',
         kind: 'command',
         run: onOpenFileDialog,
       },
@@ -115,6 +126,39 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         kind: 'command',
         run: onToggleTheme,
       },
+      ...(onOpenShortcutManager
+        ? [
+            {
+              id: 'quick:shortcut-manager',
+              label: 'Keyboard Shortcut Manager (Rebind & Presets)',
+              category: 'Edit',
+              kind: 'command' as const,
+              run: onOpenShortcutManager,
+            },
+          ]
+        : []),
+      ...(onOpenSoftProof
+        ? [
+            {
+              id: 'quick:soft-proof',
+              label: 'CMYK Soft-Proofing & Gamut Check',
+              category: 'View',
+              kind: 'command' as const,
+              run: onOpenSoftProof,
+            },
+          ]
+        : []),
+      ...(onToggleHighContrast
+        ? [
+            {
+              id: 'quick:high-contrast',
+              label: 'Toggle High-Contrast Accessibility Mode',
+              category: 'View',
+              kind: 'command' as const,
+              run: onToggleHighContrast,
+            },
+          ]
+        : []),
       ...(['essentials', 'illustration', 'typography', 'printing'] as const).map((preset) => ({
         id: `ws:${preset}`,
         label: `Workspace Preset: ${preset[0].toUpperCase()}${preset.slice(1)}`,
@@ -128,7 +172,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       id: `menu:${cmd.id}`,
       label: cmd.pathLabel,
       category: cmd.menu,
-      shortcut: cmd.shortcut,
+      shortcut: shortcutMap[cmd.id] ?? cmd.shortcut,
       kind: 'command',
       run: () => onRunMenuAction(cmd.id),
     }));
@@ -137,7 +181,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       id: `tool:${tool.id}`,
       label: tool.name,
       category: `Tool · ${tool.description}`,
-      shortcut: tool.shortcut,
+      shortcut: shortcutMap[`tool.${tool.id}`] ?? tool.shortcut,
       kind: 'tool',
       run: () => onSelectTool(tool.id),
     }));
@@ -160,6 +204,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
 
     return [...quick, ...recentItems, ...panelItems, ...toolItems, ...menuItems];
   }, [
+    open,
     onApplyPresetWorkspace,
     onFocusPanel,
     onOpenFileDialog,
@@ -168,6 +213,9 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     onRunMenuAction,
     onSelectTool,
     onToggleTheme,
+    onOpenShortcutManager,
+    onOpenSoftProof,
+    onToggleHighContrast,
     recentProjects,
   ]);
 
@@ -210,6 +258,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       onClick={onClose}
     >
       <div
+        ref={dialogRef}
         className="w-full max-w-[600px] rounded-xl border border-[var(--vm-border)] bg-[var(--vm-bg-panel)] text-[var(--vm-text-primary)] shadow-2xl overflow-hidden flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >

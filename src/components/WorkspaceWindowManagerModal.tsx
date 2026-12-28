@@ -17,8 +17,12 @@ import {
   X,
 } from 'lucide-react';
 import { CustomWorkspacePreset, PanelId } from '../engine/types';
+import { useRef } from 'react';
 import { DockSide } from '../engine/dockLayoutSchema';
 import { detectDisplayEnvironment } from '../storage/virtualFileSystem';
+import { openPanelPopoutWindow } from '../platform/popoutWindow';
+import { useFocusTrap } from '../hooks/useFocusTrap';
+import { PWAInstallButton } from './PWAInstallButton';
 
 export interface SavedWindowBounds {
   width: number;
@@ -76,6 +80,8 @@ export interface WorkspaceWindowManagerModalProps {
   onSetAllDocksCollapsed: (collapsed: boolean) => void;
   onExportLayoutsJson: () => void;
   onImportLayoutsJson: (raw: string) => void;
+  onOpenShortcutManager?: () => void;
+  onNotify?: (message: string, variant?: 'info' | 'success' | 'warning') => void;
 }
 
 export const WorkspaceWindowManagerModal: React.FC<WorkspaceWindowManagerModalProps> = ({
@@ -93,7 +99,11 @@ export const WorkspaceWindowManagerModal: React.FC<WorkspaceWindowManagerModalPr
   onSetAllDocksCollapsed,
   onExportLayoutsJson,
   onImportLayoutsJson,
+  onOpenShortcutManager,
+  onNotify,
 }) => {
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  useFocusTrap(dialogRef, open, onClose);
   const [newName, setNewName] = useState('');
   const [display, setDisplay] = useState(() => detectDisplayEnvironment());
   const [savedBounds, setSavedBounds] = useState<SavedWindowBounds | null>(() => loadWindowBoundsSnapshot());
@@ -213,6 +223,17 @@ export const WorkspaceWindowManagerModal: React.FC<WorkspaceWindowManagerModalPr
               </button>
               <button type="button" onClick={() => onMoveActivePanelToZone('float')} className="h-7 px-2.5 rounded border border-sky-500/40 bg-sky-500/10 hover:bg-sky-500/20 text-sky-300 inline-flex items-center gap-1">
                 <PictureInPicture2 className="w-3.5 h-3.5" /> Detach Floating
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void openPanelPopoutWindow(activePanelId, () => onMoveActivePanelToZone('float')).then((res) => {
+                    onNotify?.(res.message, 'info');
+                  });
+                }}
+                className="h-7 px-2.5 rounded border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 inline-flex items-center gap-1"
+              >
+                <Monitor className="w-3.5 h-3.5" /> Pop Out Window
               </button>
             </div>
             <div className="flex flex-wrap gap-1.5 pt-1 border-t border-[var(--vm-border)]/60">
@@ -345,17 +366,32 @@ export const WorkspaceWindowManagerModal: React.FC<WorkspaceWindowManagerModalPr
           </section>
         </div>
 
-        <div className="px-4 py-3 bg-[var(--vm-bg-app)] border-t border-[var(--vm-border)] flex items-center justify-between shrink-0">
-          <button
-            type="button"
-            onClick={() => {
-              onResetWorkspace();
-              onClose();
-            }}
-            className="h-8 px-3 rounded-md border border-[var(--vm-border)] bg-[var(--vm-bg-panel)] hover:bg-[var(--vm-bg-elevated)] text-xs inline-flex items-center gap-1.5"
-          >
-            <RotateCcw className="w-3.5 h-3.5" /> Reset to Default Workspace
-          </button>
+        <div className="px-4 py-3 bg-[var(--vm-bg-app)] border-t border-[var(--vm-border)] flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                onResetWorkspace();
+                onClose();
+              }}
+              className="h-8 px-3 rounded-md border border-[var(--vm-border)] bg-[var(--vm-bg-panel)] hover:bg-[var(--vm-bg-elevated)] text-xs inline-flex items-center gap-1.5"
+            >
+              <RotateCcw className="w-3.5 h-3.5" /> Reset to Default Workspace
+            </button>
+            {onOpenShortcutManager && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenShortcutManager();
+                }}
+                className="h-8 px-3 rounded-md border border-[var(--vm-border)] bg-[var(--vm-bg-panel)] hover:bg-[var(--vm-bg-elevated)] text-xs"
+              >
+                Keyboard Shortcuts…
+              </button>
+            )}
+            <PWAInstallButton />
+          </div>
           <button
             type="button"
             onClick={onClose}

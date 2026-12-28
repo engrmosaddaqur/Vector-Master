@@ -6,6 +6,7 @@ import {
   extractColorsFromTargets,
 } from '../engine/recolorEngine';
 import { VectorDocument } from '../engine/types';
+import { useFocusTrap } from '../hooks/useFocusTrap';
 
 interface RecolorArtworkModalProps {
   open: boolean;
@@ -31,6 +32,8 @@ export const RecolorArtworkModal: React.FC<RecolorArtworkModalProps> = ({
   const [overrides, setOverrides] = useState<Record<string, string>>({});
   const wheelRef = useRef<SVGSVGElement | null>(null);
   const draggingRef = useRef(false);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(dialogRef, open, onClose);
 
   const effectiveTargetIds = useMemo(
     () => (scope === 'selection' && selectedIds.length > 0 ? selectedIds : undefined),
@@ -85,8 +88,13 @@ export const RecolorArtworkModal: React.FC<RecolorArtworkModalProps> = ({
   const knobY = 72 + Math.sin(rad) * 52;
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="w-full max-w-xl rounded-xl border border-[var(--vm-border)] bg-[var(--vm-bg-panel)] shadow-2xl overflow-hidden text-xs">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Recolor Artwork"
+      className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-center justify-center p-4"
+    >
+      <div ref={dialogRef} className="w-full max-w-xl rounded-xl border border-[var(--vm-border)] bg-[var(--vm-bg-panel)] shadow-2xl overflow-hidden text-xs">
         <div className="px-4 py-3 border-b border-[var(--vm-border)] bg-[var(--vm-bg-elevated)] flex items-center justify-between">
           <div className="flex items-center gap-2 font-semibold text-sm text-[var(--vm-text-primary)]">
             <Palette className="w-4 h-4 text-sky-400" />

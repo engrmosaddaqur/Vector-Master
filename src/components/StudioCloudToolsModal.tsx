@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Clock, Copy, History, RotateCcw, Trash2, Users, Wifi, WifiOff, X } from 'lucide-react';
 import { VectorDocument } from '../engine/types';
 import {
@@ -8,7 +8,14 @@ import {
   listVersionSnapshots,
   saveVersionSnapshot,
 } from '../engine/versionHistoryEngine';
-import { CollabPeer, buildRoomShareUrl, generateRoomId } from '../engine/collabClient';
+import {
+  CollabPeer,
+  buildRoomShareUrl,
+  formatRoomInviteCode,
+  generateRoomId,
+  parseRoomInviteCode,
+} from '../engine/collabClient';
+import { useFocusTrap } from '../hooks/useFocusTrap';
 
 interface StudioCloudToolsModalProps {
   open: boolean;
@@ -45,6 +52,8 @@ export const StudioCloudToolsModal: React.FC<StudioCloudToolsModalProps> = ({
   const [loading, setLoading] = useState(false);
   const [roomInput, setRoomInput] = useState(collabRoomId || generateRoomId());
   const [nameInput, setNameInput] = useState('Designer');
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(dialogRef, open, onClose);
 
   useEffect(() => {
     setTab(initialTab);
@@ -81,19 +90,36 @@ export const StudioCloudToolsModal: React.FC<StudioCloudToolsModalProps> = ({
   };
 
   const handleCopyShare = async () => {
-    const id = collabRoomId || roomInput.trim();
+    const id = parseRoomInviteCode(collabRoomId || roomInput.trim()) || generateRoomId();
     const url = buildRoomShareUrl(id);
+    const code = formatRoomInviteCode(id);
     try {
       await navigator.clipboard.writeText(url);
-      onStatus(`Copied live room link for "${id}"`);
+      onStatus(`Copied live room link (invite code: ${code})`);
     } catch {
-      onStatus(`Share link: ${url}`);
+      onStatus(`Invite code: ${code} · ${url}`);
+    }
+  };
+
+  const handleCopyInviteCode = async () => {
+    const id = parseRoomInviteCode(collabRoomId || roomInput.trim()) || generateRoomId();
+    const code = formatRoomInviteCode(id);
+    try {
+      await navigator.clipboard.writeText(code);
+      onStatus(`Copied invite code ${code}`);
+    } catch {
+      onStatus(`Invite code: ${code}`);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/55 backdrop-blur-xs p-4">
-      <div className="w-full max-w-lg rounded-xl bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] shadow-2xl overflow-hidden flex flex-col max-h-[82vh]">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Version History and Live Collaboration"
+      className="fixed inset-0 z-[120] flex items-center justify-center bg-black/55 backdrop-blur-xs p-4"
+    >
+      <div ref={dialogRef} className="w-full max-w-lg rounded-xl bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] shadow-2xl overflow-hidden flex flex-col max-h-[82vh]">
         <div className="flex items-center justify-between px-4 py-3 border-b border-[var(--vm-border)]">
           <div className="flex items-center gap-2">
             <button
@@ -236,14 +262,24 @@ export const StudioCloudToolsModal: React.FC<StudioCloudToolsModalProps> = ({
                   )}
                 </div>
                 {collabStatus === 'connected' && (
-                  <button
-                    type="button"
-                    onClick={handleCopyShare}
-                    className="px-2 py-1 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] hover:border-emerald-400 text-[11px] flex items-center gap-1"
-                  >
-                    <Copy className="w-3 h-3" />
-                    <span>Copy Link</span>
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={handleCopyInviteCode}
+                      className="px-2 py-1 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] hover:border-sky-400 text-[11px] font-mono-tabular flex items-center gap-1"
+                    >
+                      <Copy className="w-3 h-3" />
+                      <span>{formatRoomInviteCode(collabRoomId || roomInput)}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleCopyShare}
+                      className="px-2 py-1 rounded bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] hover:border-emerald-400 text-[11px] flex items-center gap-1"
+                    >
+                      <Copy className="w-3 h-3" />
+                      <span>Link</span>
+                    </button>
+                  </div>
                 )}
               </div>
 
@@ -258,11 +294,12 @@ export const StudioCloudToolsModal: React.FC<StudioCloudToolsModalProps> = ({
                   />
                 </label>
                 <label className="text-[11px] text-[var(--vm-text-secondary)] space-y-1">
-                  <span>Room ID</span>
+                  <span>Room ID or Invite Link</span>
                   <input
                     type="text"
                     value={roomInput}
-                    onChange={(e) => setRoomInput(e.target.value.replace(/[^a-zA-Z0-9_-]/g, ''))}
+                    onChange={(e) => setRoomInput(e.target.value)}
+                    placeholder="ROOM-CODE or ?room=..."
                     className="w-full px-2.5 py-1.5 rounded-md bg-[var(--vm-bg-app)] border border-[var(--vm-border)] text-xs font-mono-tabular"
                   />
                 </label>
@@ -272,7 +309,12 @@ export const StudioCloudToolsModal: React.FC<StudioCloudToolsModalProps> = ({
                 {collabStatus !== 'connected' ? (
                   <button
                     type="button"
-                    onClick={() => onJoinRoom(roomInput.trim() || generateRoomId(), nameInput.trim() || 'Designer')}
+                    onClick={() =>
+                      onJoinRoom(
+                        parseRoomInviteCode(roomInput) || generateRoomId(),
+                        nameInput.trim() || 'Designer'
+                      )
+                    }
                     className="px-3 py-1.5 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium"
                   >
                     Join Live Room
