@@ -11,7 +11,8 @@
  */
 import WebSocket from 'ws';
 
-const baseUrl = (process.argv[2] || 'http://127.0.0.1:3000').replace(/\/$/, '');
+const strictBrowser = process.argv.includes('--strict-browser');
+const baseUrl = (process.argv.slice(2).find((a) => !a.startsWith('--')) || 'http://127.0.0.1:3000').replace(/\/$/, '');
 const wsBaseUrl = baseUrl.replace(/^http/i, 'ws');
 
 async function checkHttpAssets() {
@@ -160,6 +161,11 @@ async function checkPlaywrightIfAvailable() {
     const browser = await chromium.launch({ headless: true });
     try {
       const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+      const runtimeErrors = [];
+      page.on('pageerror', (err) => runtimeErrors.push(`pageerror: ${err.message}`));
+      page.on('console', (msg) => {
+        if (msg.type() === 'error') runtimeErrors.push(`console.error: ${msg.text()}`);
+      });
       await page.goto(baseUrl, { waitUntil: 'networkidle' });
       await page.waitForSelector('[data-vm-canvas-viewport="true"]', { timeout: 10000 });
       await page.waitForTimeout(300);
@@ -191,24 +197,140 @@ async function checkPlaywrightIfAvailable() {
         console.warn(`Warning: expected core bundled font loaded, saw: ${loadedFamilies.join(', ')}`);
       }
 
-      // 3. Command Palette & Document Health modal open/close check
+      // 3. Blueprint CAD dark theme computed tokens & Drafting Aids card
+      const themeTokens = await page.evaluate(() => {
+        const cs = getComputedStyle(document.documentElement);
+        return {
+          isDark: document.documentElement.classList.contains('dark'),
+          voidBg: cs.getPropertyValue('--vm-bg-canvas-void').trim().toLowerCase(),
+          panelBg: cs.getPropertyValue('--vm-bg-panel').trim().toLowerCase(),
+          appBg: cs.getPropertyValue('--vm-bg-app').trim().toLowerCase(),
+          accent: cs.getPropertyValue('--vm-accent').trim().toLowerCase(),
+        };
+      });
+      if (themeTokens.isDark) {
+        if (
+          themeTokens.voidBg !== '#02060c' ||
+          themeTokens.panelBg !== '#071120' ||
+          themeTokens.appBg !== '#0a1728' ||
+          themeTokens.accent !== '#38bdf8'
+        ) {
+          throw new Error(`Blueprint CAD dark theme token mismatch: ${JSON.stringify(themeTokens)}`);
+        }
+      }
+
+      // 3b. Verify light theme toggles cleanly without runtime errors
+      await page.evaluate(() => {
+        document.documentElement.classList.remove('dark');
+      });
+      const lightBg = await page.evaluate(() =>
+        getComputedStyle(document.documentElement).getPropertyValue('--vm-bg-app').trim()
+      );
+      if (!lightBg) {
+        throw new Error('Light theme --vm-bg-app variable is empty');
+      }
+      await page.evaluate((restoreDark) => {
+        if (restoreDark) document.documentElement.classList.add('dark');
+      }, themeTokens.isDark);
+
+      const draftingAidsCount = await page.locator('text=Drafting Aids').count();
+      if (draftingAidsCount === 0) {
+        const propTab = page.locator('button[title="Properties"], [aria-label="Properties"]').first();
+        if ((await propTab.count()) > 0) {
+          await propTab.click();
+          await page.waitForTimeout(200);
+        }
+      }
+      if ((await page.locator('text=Drafting Aids').count()) === 0) {
+        console.warn('Warning: Drafting Aids card not currently visible (an object may be pre-selected).');
+      }
+
+      // 4. Command Palette re-homed actions & Document Health modal open/close check
       await page.keyboard.press('Control+k');
       await page.waitForSelector('[aria-label="Command Palette"]', { timeout: 5000 });
-      await page.keyboard.type('Document Health');
+      for (const label of [
+        'Local Version History Snapshots',
+        'Live Collaboration Room',
+        'Template Studio',
+        'Templates Gallery',
+      ]) {
+        const input = page.locator('[aria-label="Command Palette"] input').first();
+        await input.fill(label);
+        const matchCount = await page.locator(`[aria-label="Command Palette"] >> text=${label}`).count();
+        if (matchCount === 0) {
+          throw new Error(`Command Palette missing re-homed action: ${label}`);
+        }
+      }
+      const paletteInput = page.locator('[aria-label="Command Palette"] input').first();
+      await paletteInput.fill('Document Health');
       await page.keyboard.press('Enter');
       await page.waitForSelector('text=Document Health Inspector', { timeout: 5000 });
       await page.keyboard.press('Escape');
+
+      // 5. Lazy-loaded OpenFileDialog sanity check (Ctrl+O) + New Folder / Rename / Cancel flow
+      await page.keyboard.press('Control+o');
+      await page.waitForSelector('[aria-label="Open File Dialog"]', { timeout: 5000 });
+      const openPreviewVisible = await page.locator('[aria-label="File preview pane"]').count();
+      if (openPreviewVisible === 0) {
+        throw new Error('OpenFileDialog preview pane did not render');
+      }
+      const renameBtn = page.locator('button[title*="Rename"]').first();
+      if ((await renameBtn.count()) > 0) {
+        await renameBtn.click();
+        const renameInput = page.locator('[aria-label="Open File Dialog"] input[type="text"]').last();
+        if ((await renameInput.count()) > 0) {
+          await renameInput.press('Escape');
+        }
+      }
+      await page.keyboard.press('Escape');
+
+      // 6. Lazy-loaded SaveFileDialog sanity check (Ctrl+Shift+S or Save As button)
+      await page.keyboard.press('Control+Shift+S');
+      const saveOpened = await page
+        .waitForSelector('#vm-save-format-select', { timeout: 2500 })
+        .then(() => true)
+        .catch(() => false);
+      if (saveOpened) {
+        await page.keyboard.press('Escape');
+      } else {
+        const saveAsBtn = page.locator('text=Save As').first();
+        if ((await saveAsBtn.count()) > 0) {
+          await saveAsBtn.click();
+          await page.waitForSelector('#vm-save-format-select', { timeout: 5000 }).catch(() => {});
+          await page.keyboard.press('Escape');
+        }
+      }
+
+      // 6b. Unified Export dialog Bangla Outline QA controls check
+      await page.keyboard.press('Control+Shift+E');
+      const exportOpened = await page
+        .waitForSelector('[aria-label="Bangla QA test phrase"]', { timeout: 2500 })
+        .then(() => true)
+        .catch(() => false);
+      if (exportOpened) {
+        const qaControlsPresent =
+          (await page.locator('[aria-label="Bangla QA font family"]').count()) > 0 &&
+          (await page.locator('text=Download QA SVG').count()) > 0;
+        if (!qaControlsPresent) {
+          throw new Error('UnifiedExportDialog missing expected Bangla QA controls');
+        }
+        await page.keyboard.press('Escape');
+      }
 
       const hasOldRibbon = await page.locator('text=Hide Std').count();
       if (hasOldRibbon > 0) {
         throw new Error('Retired StudioRibbon should not render');
       }
 
-      // 4. Multi-monitor popout check
+      // 7. Multi-monitor popout check
       await page.goto(`${baseUrl}/?popout=layers`, { waitUntil: 'networkidle' });
       await page.waitForTimeout(250);
 
-      // 5. Mobile viewport sanity (zero horizontal overflow)
+      if (runtimeErrors.length > 0) {
+        throw new Error(`Browser runtime errors detected:\n${runtimeErrors.join('\n')}`);
+      }
+
+      // 8. Mobile viewport sanity (zero horizontal overflow)
       const mobilePage = await browser.newPage({ viewport: { width: 390, height: 844 } });
       await mobilePage.goto(baseUrl, { waitUntil: 'networkidle' });
       await mobilePage.waitForSelector('[data-vm-canvas-viewport="true"]', { timeout: 10000 });
@@ -225,6 +347,7 @@ async function checkPlaywrightIfAvailable() {
     }
   } catch (err) {
     if (
+      !strictBrowser &&
       err &&
       (err.code === 'ERR_MODULE_NOT_FOUND' || String(err).includes("Cannot find package 'playwright'"))
     ) {

@@ -452,6 +452,47 @@
   color: #38bdf8;
 }
 
+/* Unified Blueprint CAD surface treatment across Core, Advanced & Illustrator panels */
+.dark .vm-panel-surface {
+  background-color: #071120;
+  color: #e6edf6;
+}
+
+.dark .vm-panel-surface section,
+.dark .vm-panel-surface fieldset {
+  background-color: #0a1728;
+  border-color: #1b3456;
+}
+
+.dark .vm-panel-surface [class*="bg-neutral-900"],
+.dark .vm-panel-surface [class*="bg-zinc-900"],
+.dark .vm-panel-surface [class*="bg-slate-900"] {
+  background-color: #0a1728;
+}
+
+.dark .vm-panel-surface [class*="bg-neutral-950"],
+.dark .vm-panel-surface [class*="bg-zinc-950"],
+.dark .vm-panel-surface [class*="bg-slate-950"] {
+  background-color: #071120;
+}
+
+.dark .vm-panel-surface [class*="border-neutral-"],
+.dark .vm-panel-surface [class*="border-zinc-"],
+.dark .vm-panel-surface [class*="border-white/10"] {
+  border-color: #1b3456;
+}
+
+.dark .vm-cad-dialog {
+  background-color: #0a1728;
+  border-color: #1b3456;
+  color: #e6edf6;
+}
+
+.dark .vm-cad-dialog-header {
+  background-color: #071120;
+  border-color: #1b3456;
+}
+
 /* Custom precision color channel range sliders */
 .vm-color-slider {
   -webkit-appearance: none;

@@ -190,6 +190,103 @@ export function deleteVirtualFolder(state: VirtualFsState, folderId: string): Vi
   };
 }
 
+export function renameVirtualFolder(
+  state: VirtualFsState,
+  folderId: string,
+  rawName: string
+): { state: VirtualFsState; folder: VirtualFolder | null; error?: string } {
+  const target = state.folders.find((f) => f.id === folderId);
+  if (!target) {
+    return { state, folder: null, error: 'Folder not found.' };
+  }
+  const name = rawName.trim();
+  if (!name || name === '.' || name === '..' || /[<>:"/\\|?*\x00-\x1f]/.test(name)) {
+    return { state, folder: null, error: 'Invalid folder name.' };
+  }
+  const duplicate = state.folders.some(
+    (f) => f.id !== folderId && f.parentId === target.parentId && f.name.toLowerCase() === name.toLowerCase()
+  );
+  if (duplicate) {
+    return { state, folder: null, error: `A folder named "${name}" already exists here.` };
+  }
+  const updated: VirtualFolder = { ...target, name };
+  return {
+    state: {
+      ...state,
+      folders: state.folders.map((f) => (f.id === folderId ? updated : f)),
+    },
+    folder: updated,
+  };
+}
+
+/**
+ * Safely moves a workspace folder under a new parent folder, blocking cycles
+ * (cannot move a folder into itself or one of its own descendants).
+ */
+export function moveVirtualFolderToParent(
+  state: VirtualFsState,
+  folderId: string,
+  targetParentId: string | null
+): { state: VirtualFsState; error?: string } {
+  const target = state.folders.find((f) => f.id === folderId);
+  if (!target) return { state, error: 'Folder not found.' };
+  if (folderId === targetParentId) return { state, error: 'Cannot move a folder into itself.' };
+
+  let cursor = targetParentId;
+  const visited = new Set<string>();
+  while (cursor && !visited.has(cursor)) {
+    visited.add(cursor);
+    if (cursor === folderId) {
+      return { state, error: 'Cannot move a folder inside its own subfolder.' };
+    }
+    const parent = state.folders.find((f) => f.id === cursor);
+    cursor = parent?.parentId ?? null;
+  }
+
+  const duplicate = state.folders.some(
+    (f) => f.id !== folderId && f.parentId === targetParentId && f.name.toLowerCase() === target.name.toLowerCase()
+  );
+  if (duplicate) {
+    return { state, error: `A folder named "${target.name}" already exists in that location.` };
+  }
+
+  return {
+    state: {
+      ...state,
+      folders: state.folders.map((f) => (f.id === folderId ? { ...f, parentId: targetParentId } : f)),
+    },
+  };
+}
+
+/**
+ * Assigns a workspace file entry (or project reference) to a destination folder.
+ */
+export function moveVirtualFileToFolder(
+  state: VirtualFsState,
+  item: { id: string; projectId?: string; name?: string; format?: string },
+  targetFolderId: string | null
+): VirtualFsState {
+  const byIdIdx = state.files.findIndex((f) => f.id === item.id || (item.projectId && f.projectId === item.projectId));
+  if (byIdIdx >= 0) {
+    const nextFiles = [...state.files];
+    nextFiles[byIdIdx] = {
+      ...nextFiles[byIdIdx],
+      folderId: targetFolderId,
+      updatedAt: new Date().toISOString(),
+    };
+    return { ...state, files: nextFiles };
+  }
+  if (item.projectId && item.name) {
+    return upsertVirtualFile(state, {
+      name: item.name,
+      folderId: targetFolderId,
+      format: item.format ?? 'vmp',
+      projectId: item.projectId,
+    });
+  }
+  return state;
+}
+
 export function filterFilesByExtensions(
   files: VirtualFileEntry[],
   allowedExtensions: readonly string[] | null,

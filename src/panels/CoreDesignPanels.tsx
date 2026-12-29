@@ -54,7 +54,7 @@ import {
   shapeToPathData,
   WIDTH_PROFILE_PRESETS,
 } from '../engine/pathEngine';
-import { AnchorPoint, Artboard, GradientDef, StrokeAlignMode, ToolId, VectorDocument, VectorObject } from '../engine/types';
+import { AnchorPoint, Artboard, GradientDef, StrokeAlignMode, ToolId, VectorDocument, VectorObject, ViewSettings } from '../engine/types';
 import {
   CORNER_RADIUS_PRESETS,
   GRADIENT_PRESETS,
@@ -145,6 +145,8 @@ interface SharedPanelProps {
   onUngroup?: () => void;
   onSelectShapeBuilder?: () => void;
   onMakeClippingMask?: () => void;
+  view?: ViewSettings;
+  setView?: React.Dispatch<React.SetStateAction<ViewSettings>>;
 }
 
 export const PropertiesPanel: React.FC<SharedPanelProps> = ({
@@ -176,9 +178,12 @@ export const PropertiesPanel: React.FC<SharedPanelProps> = ({
   onUngroup,
   onSelectShapeBuilder,
   onApplyLiveCompound,
+  view,
+  setView,
 }) => {
   const [tracing, setTracing] = useState(false);
   const [openGeneral, setOpenGeneral] = useState(true);
+  const [openAids, setOpenAids] = useState(true);
   const [openStats, setOpenStats] = useState(true);
   const obj = selectedObjects[0];
   if (!obj) {
@@ -246,6 +251,130 @@ export const PropertiesPanel: React.FC<SharedPanelProps> = ({
             </dl>
           )}
         </section>
+
+        {view && setView && (
+          <section className="vm-cad-card overflow-hidden border border-[var(--vm-border)] rounded-md bg-[var(--vm-bg-app)]">
+            <button
+              type="button"
+              onClick={() => setOpenAids((v) => !v)}
+              className="w-full px-2.5 py-1.5 flex items-center justify-between border-b border-[var(--vm-border)] text-[11px] font-semibold vm-cad-heading text-sky-400"
+            >
+              <span>Drafting Aids</span>
+              {openAids ? (
+                <ChevronUp className="w-3.5 h-3.5 text-[var(--vm-text-muted)]" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5 text-[var(--vm-text-muted)]" />
+              )}
+            </button>
+            {openAids && (
+              <dl className="divide-y divide-[var(--vm-border)]/80 text-[11px]">
+                <div className="px-2.5 py-1.5 flex items-center justify-between gap-2">
+                  <dt className="text-[var(--vm-text-muted)] shrink-0">Grid / Snap</dt>
+                  <dd className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setView((v) => ({ ...v, showGrid: !v.showGrid }))}
+                      className={`px-2 py-0.5 rounded border text-[10.5px] font-medium transition-colors ${
+                        view.showGrid
+                          ? 'bg-sky-500/20 border-sky-400 text-sky-300 dark:bg-[#0d2b51] dark:border-[#38bdf8] dark:text-[#e6edf6]'
+                          : 'bg-[var(--vm-bg-panel)] border-[var(--vm-border)] text-[var(--vm-text-muted)]'
+                      }`}
+                    >
+                      Grid
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setView((v) => ({ ...v, snapToGrid: !v.snapToGrid }))}
+                      className={`px-2 py-0.5 rounded border text-[10.5px] font-medium transition-colors ${
+                        view.snapToGrid
+                          ? 'bg-sky-500/20 border-sky-400 text-sky-300 dark:bg-[#0d2b51] dark:border-[#38bdf8] dark:text-[#e6edf6]'
+                          : 'bg-[var(--vm-bg-panel)] border-[var(--vm-border)] text-[var(--vm-text-muted)]'
+                      }`}
+                    >
+                      Snap
+                    </button>
+                  </dd>
+                </div>
+                <div className="px-2.5 py-1.5 flex items-center justify-between gap-2">
+                  <dt className="text-[var(--vm-text-muted)] shrink-0">Rulers / Guides</dt>
+                  <dd className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setView((v) => ({ ...v, showRulers: !v.showRulers }))}
+                      className={`px-2 py-0.5 rounded border text-[10.5px] font-medium transition-colors ${
+                        view.showRulers
+                          ? 'bg-sky-500/20 border-sky-400 text-sky-300 dark:bg-[#0d2b51] dark:border-[#38bdf8] dark:text-[#e6edf6]'
+                          : 'bg-[var(--vm-bg-panel)] border-[var(--vm-border)] text-[var(--vm-text-muted)]'
+                      }`}
+                    >
+                      Rulers
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setView((v) => ({ ...v, showGuides: !v.showGuides }))}
+                      className={`px-2 py-0.5 rounded border text-[10.5px] font-medium transition-colors ${
+                        view.showGuides
+                          ? 'bg-sky-500/20 border-sky-400 text-sky-300 dark:bg-[#0d2b51] dark:border-[#38bdf8] dark:text-[#e6edf6]'
+                          : 'bg-[var(--vm-bg-panel)] border-[var(--vm-border)] text-[var(--vm-text-muted)]'
+                      }`}
+                    >
+                      Guides
+                    </button>
+                  </dd>
+                </div>
+                <div className="px-2.5 py-1.5 flex items-center justify-between gap-2">
+                  <dt className="text-[var(--vm-text-muted)] shrink-0">OSNAP / Polar</dt>
+                  <dd className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setView((v) => ({
+                          ...v,
+                          snapToPoint: !v.snapToPoint,
+                          snapToObject: !v.snapToPoint,
+                        }))
+                      }
+                      className={`px-2 py-0.5 rounded border text-[10.5px] font-medium transition-colors ${
+                        view.snapToPoint
+                          ? 'bg-sky-500/20 border-sky-400 text-sky-300 dark:bg-[#0d2b51] dark:border-[#38bdf8] dark:text-[#e6edf6]'
+                          : 'bg-[var(--vm-bg-panel)] border-[var(--vm-border)] text-[var(--vm-text-muted)]'
+                      }`}
+                    >
+                      OSNAP
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setView((v) => ({ ...v, polarEnabled: !(v.polarEnabled ?? true) }))}
+                      className={`px-2 py-0.5 rounded border text-[10.5px] font-medium transition-colors ${
+                        view.polarEnabled ?? true
+                          ? 'bg-sky-500/20 border-sky-400 text-sky-300 dark:bg-[#0d2b51] dark:border-[#38bdf8] dark:text-[#e6edf6]'
+                          : 'bg-[var(--vm-bg-panel)] border-[var(--vm-border)] text-[var(--vm-text-muted)]'
+                      }`}
+                    >
+                      Polar
+                    </button>
+                  </dd>
+                </div>
+                <div className="px-2.5 py-1.5 flex items-center justify-between gap-2">
+                  <dt className="text-[var(--vm-text-muted)] shrink-0">Smart Guides</dt>
+                  <dd>
+                    <button
+                      type="button"
+                      onClick={() => setView((v) => ({ ...v, showSmartGuides: !v.showSmartGuides }))}
+                      className={`px-2 py-0.5 rounded border text-[10.5px] font-medium transition-colors ${
+                        view.showSmartGuides
+                          ? 'bg-sky-500/20 border-sky-400 text-sky-300 dark:bg-[#0d2b51] dark:border-[#38bdf8] dark:text-[#e6edf6]'
+                          : 'bg-[var(--vm-bg-panel)] border-[var(--vm-border)] text-[var(--vm-text-muted)]'
+                      }`}
+                    >
+                      {view.showSmartGuides ? 'On' : 'Off'}
+                    </button>
+                  </dd>
+                </div>
+              </dl>
+            )}
+          </section>
+        )}
 
         <section className="vm-cad-card overflow-hidden border border-[var(--vm-border)] rounded-md bg-[var(--vm-bg-app)]">
           <button

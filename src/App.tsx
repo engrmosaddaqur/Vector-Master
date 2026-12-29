@@ -26,17 +26,43 @@ const QrGeneratorModal = lazy(() =>
 const RecolorArtworkModal = lazy(() =>
   import('./components/RecolorArtworkModal').then((m) => ({ default: m.RecolorArtworkModal }))
 );
-import { StartWorkspace } from './components/StartWorkspace';
-import { StudioModalType, StudioModals } from './components/StudioModals';
-import { CrashRecoveryDialog } from './components/CrashRecoveryDialog';
-import { PreferencesDialog } from './components/PreferencesDialog';
-import { SaveDialogExtraOptions, SaveFileDialog } from './components/SaveFileDialog';
-import { OpenFileDialog } from './components/OpenFileDialog';
-import { CommandPaletteModal } from './components/CommandPaletteModal';
+import type { StudioModalType } from './components/StudioModals';
+const StartWorkspace = lazy(() =>
+  import('./components/StartWorkspace').then((m) => ({ default: m.StartWorkspace }))
+);
+const StudioModals = lazy(() =>
+  import('./components/StudioModals').then((m) => ({ default: m.StudioModals }))
+);
+const CrashRecoveryDialog = lazy(() =>
+  import('./components/CrashRecoveryDialog').then((m) => ({ default: m.CrashRecoveryDialog }))
+);
+const PreferencesDialog = lazy(() =>
+  import('./components/PreferencesDialog').then((m) => ({ default: m.PreferencesDialog }))
+);
+import type { SaveDialogExtraOptions } from './components/SaveFileDialog';
+import {
+  type LocalFsDirectoryHandle,
+  writeFileToDirectoryHandle,
+} from './hooks/useDirectoryBrowser';
+const SaveFileDialog = lazy(() =>
+  import('./components/SaveFileDialog').then((m) => ({ default: m.SaveFileDialog }))
+);
+const OpenFileDialog = lazy(() =>
+  import('./components/OpenFileDialog').then((m) => ({ default: m.OpenFileDialog }))
+);
+const CommandPaletteModal = lazy(() =>
+  import('./components/CommandPaletteModal').then((m) => ({ default: m.CommandPaletteModal }))
+);
 import { ConfirmDialog, ToastHost, ToastItem } from './components/ShellFeedback';
-import { WorkspaceWindowManagerModal, saveWindowBoundsSnapshot } from './components/WorkspaceWindowManagerModal';
-import { KeyboardShortcutManagerModal } from './components/KeyboardShortcutManagerModal';
-import { SoftProofPanelModal } from './components/SoftProofPanelModal';
+const WorkspaceWindowManagerModal = lazy(() =>
+  import('./components/WorkspaceWindowManagerModal').then((m) => ({ default: m.WorkspaceWindowManagerModal }))
+);
+const KeyboardShortcutManagerModal = lazy(() =>
+  import('./components/KeyboardShortcutManagerModal').then((m) => ({ default: m.KeyboardShortcutManagerModal }))
+);
+const SoftProofPanelModal = lazy(() =>
+  import('./components/SoftProofPanelModal').then((m) => ({ default: m.SoftProofPanelModal }))
+);
 import { StudioStatusIndicators } from './components/StudioStatusIndicators';
 import { OfflineIndicator } from './components/PWAInstallButton';
 import { useStudioEngines } from './app/useStudioEngines';
@@ -58,6 +84,7 @@ import {
   removeObjectFromDraft,
   simplifyObjectPathOnDraft,
 } from './app/documentHealthActions';
+import { getArtboardScopedObjectIds, resolvePrefsTabFromMenuAction } from './app/menuActionHelpers';
 import { ContextRibbon } from './components/ContextRibbon';
 import {
   DEFAULT_MODULAR_TOOLBARS,
@@ -75,7 +102,6 @@ import { ToolsLayoutMode, ToolsSidebar } from './components/ToolsSidebar';
 import { ExactShapeCreateParams, UniversalToolDialog } from './components/UniversalToolDialog';
 import { ExportRibbonState, TraceRibbonState } from './engine/controlBarSchema';
 import { ScreenMode, nextScreenMode } from './engine/toolStateSchema';
-import { traceImageObjectToVectors } from './engine/imageTraceEngine';
 import {
   createDefaultFill,
   createDefaultStroke,
@@ -94,12 +120,10 @@ import { registerCustomFontBuffer } from './engine/fontOutlineEngine';
 import { nextId, shapeToPathData, simplifyPathData } from './engine/pathEngine';
 import { FreeDistortPresetId, buildFreeDistortPresetQuad } from './engine/dynamicWidgetsEngine';
 import { applyNonDestructiveFreeDistort, resetFreeDistortObject } from './engine/liveDistortEngine';
-import { validateAndSanitizeSvgImport } from './engine/svgInteropValidator';
 import { createRichDataGraphObjects, parseDelimitedGraphData } from './engine/universalStudioEngine';
 import { CollabPeer, CollabRoomClient, applyIdempotentObjectDelete, applyIdempotentObjectUpsert, createUndoOwnerGuard } from './engine/collabClient';
 const StudioCloudToolsModal = lazy(() => import('./components/StudioCloudToolsModal').then((m) => ({ default: m.StudioCloudToolsModal })));
 import { DEFAULT_PERSPECTIVE_SETTINGS } from './engine/perspectiveEngine';
-import { generateVectorQrObjects } from './engine/qrEngine';
 import { generateVectorGridObjects } from './engine/vectorGridEngine';
 import { resolveShortcutMatch } from './engine/shortcutRegistry';
 import { PathfinderOp } from './engine/booleanOps';
@@ -143,18 +167,11 @@ import {
   saveWithUniversalNativeDialog,
   triggerBrowserDownload,
 } from './storage/localFileSaver';
-import { buildUniversalExportBlob, exportDocument } from './export/exportEngine';
 import {
-  extractEmbeddedVmpFromAiBuffer,
-  importDxfToObjects,
-  importEpsToObjects,
-  importPdfToObjects,
-  importSvgPackage,
-  readImageFileAsVectorObject,
-  validateVmpProject,
-} from './import/fileImporter';
-import { parseVmPackage, serializeToVmString } from './engine/vmPackage';
-import { packVectorDocToVmPackZip, unpackVmPackZipToVectorDoc } from './engine/vmpackZipBridge';
+  importFileToDocumentPatch,
+  isImportableAssetFilename,
+  parseProjectFileToDoc,
+} from './app/importFileHelpers';
 import { loadStudioPreferences, StudioPreferences } from './engine/preferencesSchema';
 import {
   DEFAULT_KEYMAP_CONFIG,
@@ -166,7 +183,9 @@ import { createPlatformRecoveryStorageAdapter, type ElectronRecoveryBridge } fro
 import { CrashRecoverySessionManager } from './recovery/recoverySessionManager';
 import { replayRecoverySession } from './recovery/journalReplay';
 import type { RecoverySessionMeta, RecoveryStorageAdapter } from './recovery/recovery.types';
-import { AiAssistantPanel } from './panels/AiAssistantPanel';
+const AiAssistantPanel = lazy(() =>
+  import('./panels/AiAssistantPanel').then((m) => ({ default: m.AiAssistantPanel }))
+);
 import {
   AttributesPanel,
   BrushesPanel,
@@ -241,6 +260,8 @@ import {
 } from './engine/dockLayoutSchema';
 import { GRADIENT_PRESETS, OBJECT_STYLE_PRESETS } from './presets/presetsData';
 import { getToolById } from './tools/toolDefinitions';
+import { buildProjectSavePayload } from './app/savePayloadHelpers';
+import { isEditableKeyboardTarget } from './app/workspaceHelpers';
 
 export interface ElectronFileSaveResult {
   ok: boolean;
@@ -1006,7 +1027,7 @@ export default function App() {
     const onResize = () => {
       if (timer !== null) window.clearTimeout(timer);
       timer = window.setTimeout(() => {
-        saveWindowBoundsSnapshot();
+        void import('./components/WorkspaceWindowManagerModal').then((m) => m.saveWindowBoundsSnapshot());
       }, 450);
     };
     window.addEventListener('resize', onResize);
@@ -1472,22 +1493,40 @@ export default function App() {
           const bytes = new Uint8Array(buf);
           const isZip = bytes.length >= 2 && bytes[0] === 0x50 && bytes[1] === 0x4b;
           if (isZip) {
-            const unpacked = unpackVmPackZipToVectorDoc(bytes);
-            openDocumentInTabRef.current(unpacked.doc, `Open ${fileName}`);
-            setStatusMessage(
-              unpacked.warnings.length > 0
-                ? `Opened ${fileName} (${unpacked.warnings.length} warning(s))`
-                : `Opened ${fileName} (.vmpack archive)`
-            );
+            void import('./engine/vmpackZipBridge')
+              .then(({ unpackVmPackZipToVectorDoc }) => {
+                const unpacked = unpackVmPackZipToVectorDoc(bytes);
+                openDocumentInTabRef.current(unpacked.doc, `Open ${fileName}`);
+                setStatusMessage(
+                  unpacked.warnings.length > 0
+                    ? `Opened ${fileName} (${unpacked.warnings.length} warning(s))`
+                    : `Opened ${fileName} (.vmpack archive)`
+                );
+              })
+              .catch((err) => {
+                setStatusMessage(err instanceof Error ? err.message : 'Failed to open .vmpack archive.');
+              });
             return;
           }
           const text = new TextDecoder().decode(bytes);
-          const res = parseVmPackage(text);
-          openDocumentInTabRef.current(res.doc, `Open ${fileName}`);
+          void import('./engine/vmPackage')
+            .then(({ parseVmPackage }) => {
+              const res = parseVmPackage(text);
+              openDocumentInTabRef.current(res.doc, `Open ${fileName}`);
+            })
+            .catch((err) => {
+              setStatusMessage(err instanceof Error ? err.message : 'Failed to open .vmpack package.');
+            });
           return;
         }
-        const parsed = validateVmpProject(content);
-        openDocumentInTabRef.current(parsed, `Open ${fileName}`);
+        void import('./import/fileImporter')
+          .then(({ validateVmpProject }) => {
+            const parsed = validateVmpProject(content);
+            openDocumentInTabRef.current(parsed, `Open ${fileName}`);
+          })
+          .catch((err) => {
+            setStatusMessage(err instanceof Error ? err.message : 'Failed to open project file.');
+          });
       } catch (err) {
         setStatusMessage(err instanceof Error ? err.message : 'Failed to open project file.');
       }
@@ -1505,6 +1544,7 @@ export default function App() {
           if (res.canceled || !res.fileName) return;
           if (vmpOnly && res.textData && res.fileName.toLowerCase().endsWith('.vmp')) {
             try {
+              const { validateVmpProject } = await import('./import/fileImporter');
               const parsed = validateVmpProject(res.textData);
               openDocumentInTab(parsed, `Open ${res.fileName}`);
             } catch (err) {
@@ -1692,58 +1732,12 @@ export default function App() {
   const handleOpenRecolorModal = useCallback(() => setRecolorModalOpen(true), []);
 
   const buildProjectPayload = useCallback(
-    async (
+    (
       doc: VectorDocument,
       format: ProjectSaveFormat,
       baseName: string,
       extra?: SaveDialogExtraOptions
-    ) => {
-      const meta = getProjectFormatMeta(format);
-      const filename = sanitizeSaveFilename(baseName, format);
-      if (format === 'vmpack') {
-        const packed = packVectorDocToVmPackZip(doc);
-        return {
-          filename,
-          content: packed.zipBytes as string | Uint8Array | Blob,
-          mimeType: meta.mimeType,
-          description: meta.description,
-          assetCount: packed.manifest.assets.length,
-        };
-      }
-      if (format === 'vm') {
-        return {
-          filename,
-          content: serializeToVmString(doc, 'vm') as string | Uint8Array | Blob,
-          mimeType: meta.mimeType,
-          description: meta.description,
-          assetCount: 0,
-        };
-      }
-      if (format === 'vmp' || format === 'json') {
-        return {
-          filename,
-          content: JSON.stringify(doc, null, 2) as string | Uint8Array | Blob,
-          mimeType: meta.mimeType,
-          description: meta.description,
-          assetCount: 0,
-        };
-      }
-      const { blob, mimeType } = await buildUniversalExportBlob(doc, format, {
-        scale: extra?.scale ?? 2,
-        quality: extra?.quality ?? 0.92,
-        transparentBg: extra?.transparentBg ?? (format === 'png' || format === 'webp'),
-        allArtboards: extra?.allArtboards ?? false,
-        includePrintMarks: extra?.includePrintMarks ?? false,
-        selectedIds: editor.selectedIds,
-      });
-      return {
-        filename,
-        content: blob as string | Uint8Array | Blob,
-        mimeType,
-        description: meta.description,
-        assetCount: 0,
-      };
-    },
+    ) => buildProjectSavePayload(doc, format, baseName, editor.selectedIds, extra),
     [editor.selectedIds]
   );
 
@@ -1810,11 +1804,35 @@ export default function App() {
       filename: string,
       format: ProjectSaveFormat,
       useNativePickerIfAvailable: boolean,
-      extraOptions: SaveDialogExtraOptions
+      extraOptions: SaveDialogExtraOptions,
+      targetDirHandle?: LocalFsDirectoryHandle | null
     ) => {
       const doc = latestDocRef.current;
       const mode = saveDialogState.mode;
       setSaveDialogState((prev) => ({ ...prev, open: false }));
+
+      if (targetDirHandle) {
+        try {
+          const payload = await buildProjectPayload(doc, format, filename, extraOptions);
+          const written = await writeFileToDirectoryHandle(
+            targetDirHandle,
+            payload.filename,
+            payload.content,
+            payload.mimeType
+          );
+          if (written.ok) {
+            if (mode === 'save' || mode === 'save-as') {
+              void editor.saveCurrentProject();
+            }
+            editor.setStatusMessage(`Saved ${written.filename} directly to "${targetDirHandle.name}"`);
+            return;
+          }
+          editor.setStatusMessage(written.error);
+        } catch (err) {
+          editor.setStatusMessage(err instanceof Error ? err.message : 'Failed to save to selected folder.');
+        }
+        return;
+      }
 
       if (useNativePickerIfAvailable) {
         const res = await saveWithUniversalNativeDialog({
@@ -1866,11 +1884,7 @@ export default function App() {
   // Global Keyboard Shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (
-        e.target instanceof HTMLInputElement ||
-        e.target instanceof HTMLTextAreaElement ||
-        e.target instanceof HTMLSelectElement
-      ) {
+      if (isEditableKeyboardTarget(e.target)) {
         return;
       }
 
@@ -2922,13 +2936,7 @@ export default function App() {
         case 'edit:prefs:units':
         case 'edit:prefs:guides':
         case 'edit:prefs:plugins': {
-          const sec = actionId.replace('edit:prefs:', '') as
-            | 'general'
-            | 'selection'
-            | 'type'
-            | 'units'
-            | 'guides'
-            | 'plugins';
+          const sec = resolvePrefsTabFromMenuAction(actionId) ?? 'general';
           editor.setPreferences((p) => ({ ...p, prefsSection: sec }));
           setStudioModal('preferences');
           break;
@@ -2937,18 +2945,7 @@ export default function App() {
           editor.selectAll();
           break;
         case 'select:artboard': {
-          const ab = editor.activeArtboard;
-          const ids = Object.values(editor.doc.objects)
-            .filter(
-              (o) =>
-                o.visible !== false &&
-                !o.locked &&
-                o.x + o.width >= ab.x &&
-                o.x <= ab.x + ab.width &&
-                o.y + o.height >= ab.y &&
-                o.y <= ab.y + ab.height
-            )
-            .map((o) => o.id);
+          const ids = getArtboardScopedObjectIds(editor.doc, editor.activeArtboard.id);
           editor.setSelectedIds(ids);
           editor.setStatusMessage(`Selected ${ids.length} object(s) on active artboard`);
           break;
@@ -3702,66 +3699,16 @@ export default function App() {
     e.target.value = '';
     if (!file) return;
     try {
-      const lower = file.name.toLowerCase();
-      if (
-        lower.endsWith('.svg') ||
-        lower.endsWith('.pdf') ||
-        lower.endsWith('.ai') ||
-        lower.endsWith('.eps') ||
-        lower.endsWith('.dxf') ||
-        lower.endsWith('.png') ||
-        lower.endsWith('.jpg') ||
-        lower.endsWith('.jpeg') ||
-        lower.endsWith('.webp') ||
-        lower.endsWith('.bmp') ||
-        lower.endsWith('.gif')
-      ) {
+      if (isImportableAssetFilename(file.name)) {
         await importFileObjectRef.current(file);
         return;
       }
-      if (lower.endsWith('.vmpack')) {
-        const bytes = new Uint8Array(await file.arrayBuffer());
-        const isZip = bytes.length >= 2 && bytes[0] === 0x50 && bytes[1] === 0x4b;
-        if (isZip) {
-          const unpacked = unpackVmPackZipToVectorDoc(bytes);
-          openDocumentInTab(unpacked.doc, `Open ${file.name}`);
-          editor.setStatusMessage(
-            unpacked.warnings.length > 0
-              ? `Opened ${file.name} (${unpacked.warnings.length} warning(s): ${unpacked.warnings[0]})`
-              : `Opened ${file.name} (.vmpack v${unpacked.manifest.schemaVersion}, verified)`
-          );
-          return;
-        }
-      }
-      const text = await file.text();
-      if (lower.endsWith('.vm') || lower.endsWith('.vmpack')) {
-        const res = parseVmPackage(text);
-        openDocumentInTab(res.doc, `Open ${file.name}`);
-        if (res.warnings.length > 0) {
-          editor.setStatusMessage(`Opened ${file.name} (${res.warnings.length} warning(s): ${res.warnings[0]})`);
-        } else {
-          editor.setStatusMessage(`Opened ${file.name} (v${res.manifest.schemaVersion}, verified)`);
-        }
-      } else {
-        // Auto-detect .vm/.vmpack envelope even if extension was renamed
-        let handled = false;
-        try {
-          const probe = JSON.parse(text) as { format?: string; manifest?: unknown };
-          if (probe && (probe.format === 'vm' || probe.format === 'vmpack' || probe.manifest)) {
-            const res = parseVmPackage(text);
-            openDocumentInTab(res.doc, `Open ${file.name}`);
-            if (res.warnings.length > 0) {
-              editor.setStatusMessage(`Opened ${file.name} (${res.warnings.length} warning(s))`);
-            }
-            handled = true;
-          }
-        } catch {
-          // fall through to legacy validator
-        }
-        if (!handled) {
-          const parsed = validateVmpProject(text);
-          openDocumentInTab(parsed, `Open ${file.name}`);
-        }
+      const res = await parseProjectFileToDoc(file);
+      if (res.kind === 'open-doc') {
+        openDocumentInTab(res.doc, res.label);
+        editor.setStatusMessage(res.status);
+      } else if (res.kind === 'error') {
+        editor.setStatusMessage(res.message);
       }
     } catch (err) {
       editor.setStatusMessage(err instanceof Error ? err.message : 'Invalid .vmp / .vm / .vmpack file');
@@ -3770,106 +3717,30 @@ export default function App() {
 
   const importFileObject = useCallback(
     async (file: File) => {
-      const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
       const layer = editor.doc.layers.find((l) => l.id === editor.doc.activeLayerId) ?? editor.doc.layers[0];
-
       try {
-        if (ext === 'vmpack') {
-          const bytes = new Uint8Array(await file.arrayBuffer());
-          if (bytes.length >= 2 && bytes[0] === 0x50 && bytes[1] === 0x4b) {
-            const unpacked = unpackVmPackZipToVectorDoc(bytes);
-            openDocumentInTab(unpacked.doc, `Import ${file.name}`);
-            if (unpacked.warnings.length > 0) {
-              editor.setStatusMessage(`Imported ${file.name} (${unpacked.warnings.length} warning(s))`);
-            }
-            return;
-          }
+        const res = await importFileToDocumentPatch(file, layer.id, (msg) => editor.setStatusMessage(msg));
+        if (res.kind === 'error') {
+          editor.setStatusMessage(res.message);
+          return;
         }
-        if (ext === 'vm' || ext === 'vmpack') {
-          const res = parseVmPackage(await file.text());
-          openDocumentInTab(res.doc, `Import ${file.name}`);
-          if (res.warnings.length > 0) {
-            editor.setStatusMessage(`Imported ${file.name} (${res.warnings.length} warning(s))`);
-          }
-        } else if (ext === 'vmp') {
-          const parsed = validateVmpProject(await file.text());
-          openDocumentInTab(parsed, `Import ${file.name}`);
-        } else if (ext === 'svg') {
-          const audit = validateAndSanitizeSvgImport(await file.text());
-          if (!audit.valid) {
-            editor.setStatusMessage(audit.warnings[0] || 'Invalid SVG file.');
-            return;
-          }
-          const pkg = importSvgPackage(audit.safeSvg, layer.id);
-          if (pkg.objects.length === 0) {
-            editor.setStatusMessage('No vector elements found in SVG.');
-            return;
-          }
-          if (Object.keys(pkg.gradients).length > 0) {
-            editor.commitDoc((draft) => {
-              Object.assign(draft.gradients, pkg.gradients);
-            }, 'Import SVG Gradients');
-          }
-          editor.addObjects(pkg.objects, true, `Import SVG (${pkg.rootIds.length} root item(s))`);
-          if (pkg.rootIds.length > 0) {
-            editor.setSelectedIds(pkg.rootIds);
-          }
+        if (res.kind === 'open-doc') {
+          openDocumentInTab(res.doc, res.label);
           setIsHomeView(false);
-          const secNote =
-            audit.strippedTags.length > 0 || audit.strippedAttributes.length > 0
-              ? ' (sanitized unsafe markup)'
-              : '';
-          editor.setStatusMessage(`Imported ${pkg.objects.length} editable SVG element(s)${secNote}`);
-        } else if (ext === 'dxf') {
-          const objs = importDxfToObjects(await file.text(), layer.id);
-          editor.addObjects(objs, true, `Import DXF (${objs.length} items)`);
-          setIsHomeView(false);
-        } else if (['png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif'].includes(ext)) {
-          const imgObj = await readImageFileAsVectorObject(file, layer.id);
-          editor.addObjects([imgObj], true, `Import Image: ${file.name}`);
-          setIsHomeView(false);
-        } else if (ext === 'pdf') {
-          editor.setStatusMessage('Extracting editable vector paths from PDF...');
-          const pdfObjs = await importPdfToObjects(await file.arrayBuffer(), layer.id);
-          if (pdfObjs.length === 0) {
-            editor.setStatusMessage('No vector paths detected in this PDF.');
-            return;
-          }
-          editor.addObjects(pdfObjs, true, `Import PDF (${pdfObjs.length} paths)`);
-          setIsHomeView(false);
-          editor.setStatusMessage(`Imported ${pdfObjs.length} editable vector path(s) from PDF`);
-        } else if (ext === 'eps' || ext === 'ai') {
-          if (ext === 'ai') {
-            const buf = await file.arrayBuffer();
-            const embeddedDoc = extractEmbeddedVmpFromAiBuffer(buf);
-            if (embeddedDoc) {
-              openDocumentInTab(embeddedDoc, `Open ${file.name}`);
-              setIsHomeView(false);
-              editor.setStatusMessage(`Restored lossless VECTOR MASTER project from ${file.name}`);
-              return;
-            }
-            const epsText = new TextDecoder().decode(buf);
-            const epsObjs = importEpsToObjects(epsText, layer.id);
-            if (epsObjs.length === 0) {
-              editor.setStatusMessage('No PostScript paths detected in .ai file.');
-              return;
-            }
-            editor.addObjects(epsObjs, true, `Import AI (${epsObjs.length} paths)`);
-            setIsHomeView(false);
-            editor.setStatusMessage(`Imported ${epsObjs.length} editable vector path(s) from .AI`);
-            return;
-          }
-          const epsObjs = importEpsToObjects(await file.text(), layer.id);
-          if (epsObjs.length === 0) {
-            editor.setStatusMessage(`No PostScript paths detected in .${ext} file.`);
-            return;
-          }
-          editor.addObjects(epsObjs, true, `Import ${ext.toUpperCase()} (${epsObjs.length} paths)`);
-          setIsHomeView(false);
-          editor.setStatusMessage(`Imported ${epsObjs.length} editable vector path(s) from .${ext.toUpperCase()}`);
-        } else {
-          editor.setStatusMessage(`Unsupported file format: .${ext}`);
+          editor.setStatusMessage(res.status);
+          return;
         }
+        if (res.gradients && Object.keys(res.gradients).length > 0) {
+          editor.commitDoc((draft) => {
+            Object.assign(draft.gradients, res.gradients);
+          }, 'Import SVG Gradients');
+        }
+        editor.addObjects(res.objects, true, res.label);
+        if (res.rootIds && res.rootIds.length > 0) {
+          editor.setSelectedIds(res.rootIds);
+        }
+        setIsHomeView(false);
+        editor.setStatusMessage(res.status);
       } catch (err) {
         editor.setStatusMessage(err instanceof Error ? err.message : 'Import failed.');
       }
@@ -4165,13 +4036,15 @@ export default function App() {
         return <VersionHistoryPanel {...sharedProps} onReplaceDoc={editor.replaceDocument} />;
       case 'ai-assistant':
         return (
-          <AiAssistantPanel
-            doc={editor.doc}
-            activeArtboard={editor.activeArtboard}
-            activeTool={editor.activeTool}
-            onApplyPalette={editor.applyColorPaletteToSelection}
-            onAddObjects={editor.addObjects}
-          />
+          <Suspense fallback={<div className="p-3 text-[11px] text-[var(--vm-text-muted)]">Loading assistant…</div>}>
+            <AiAssistantPanel
+              doc={editor.doc}
+              activeArtboard={editor.activeArtboard}
+              activeTool={editor.activeTool}
+              onApplyPalette={editor.applyColorPaletteToSelection}
+              onAddObjects={editor.addObjects}
+            />
+          </Suspense>
         );
     }
   };
@@ -4191,27 +4064,30 @@ export default function App() {
   };
 
   const insertQuickQrToCanvas = () => {
-    try {
-      const ab = editor.activeArtboard;
-      const size = Math.max(80, Math.round(editor.toolOptions.qrSize || 220));
-      const res = generateVectorQrObjects({
-        text: editor.toolOptions.qrText,
-        errorCorrectionLevel: editor.toolOptions.qrEcc,
-        moduleStyle: editor.toolOptions.qrStyle,
-        marginModules: editor.toolOptions.qrMargin,
-        fgColor: editor.toolOptions.qrFgColor,
-        bgColor: editor.toolOptions.qrBgColor,
-        transparentBg: editor.toolOptions.qrTransparentBg,
-        x: Math.round(ab.x + (ab.width - size) / 2),
-        y: Math.round(ab.y + (ab.height - size) / 2),
-        size,
-        layerId: editor.doc.activeLayerId || editor.doc.layers[0].id,
-      });
-      editor.addObjects(res.objects, true, `Insert Vector QR (${res.moduleCount}×${res.moduleCount})`);
-      editor.setStatusMessage(`Inserted ${res.moduleCount}×${res.moduleCount} vector QR code onto artboard`);
-    } catch (err) {
-      editor.setStatusMessage(err instanceof Error ? err.message : 'Unable to generate QR code');
-    }
+    void (async () => {
+      try {
+        const { generateVectorQrObjects } = await import('./engine/qrEngine');
+        const ab = editor.activeArtboard;
+        const size = Math.max(80, Math.round(editor.toolOptions.qrSize || 220));
+        const res = generateVectorQrObjects({
+          text: editor.toolOptions.qrText,
+          errorCorrectionLevel: editor.toolOptions.qrEcc,
+          moduleStyle: editor.toolOptions.qrStyle,
+          marginModules: editor.toolOptions.qrMargin,
+          fgColor: editor.toolOptions.qrFgColor,
+          bgColor: editor.toolOptions.qrBgColor,
+          transparentBg: editor.toolOptions.qrTransparentBg,
+          x: Math.round(ab.x + (ab.width - size) / 2),
+          y: Math.round(ab.y + (ab.height - size) / 2),
+          size,
+          layerId: editor.doc.activeLayerId || editor.doc.layers[0].id,
+        });
+        editor.addObjects(res.objects, true, `Insert Vector QR (${res.moduleCount}×${res.moduleCount})`);
+        editor.setStatusMessage(`Inserted ${res.moduleCount}×${res.moduleCount} vector QR code onto artboard`);
+      } catch (err) {
+        editor.setStatusMessage(err instanceof Error ? err.message : 'Unable to generate QR code');
+      }
+    })();
   };
 
   const insertQuickVectorGridToCanvas = () => {
@@ -4456,27 +4332,30 @@ export default function App() {
               recentProjects={recentProjects}
               onOpenQrModal={() => setQrModalState({ open: true, targetPosition: null })}
               onInsertQuickQr={() => {
-                try {
-                  const ab = editor.activeArtboard;
-                  const size = Math.max(80, Math.round(editor.toolOptions.qrSize || 220));
-                  const res = generateVectorQrObjects({
-                    text: editor.toolOptions.qrText,
-                    errorCorrectionLevel: editor.toolOptions.qrEcc,
-                    moduleStyle: editor.toolOptions.qrStyle,
-                    marginModules: editor.toolOptions.qrMargin,
-                    fgColor: editor.toolOptions.qrFgColor,
-                    bgColor: editor.toolOptions.qrBgColor,
-                    transparentBg: editor.toolOptions.qrTransparentBg,
-                    x: Math.round(ab.x + (ab.width - size) / 2),
-                    y: Math.round(ab.y + (ab.height - size) / 2),
-                    size,
-                    layerId: editor.doc.activeLayerId || editor.doc.layers[0].id,
-                  });
-                  editor.addObjects(res.objects, true, `Insert Vector QR (${res.moduleCount}×${res.moduleCount})`);
-                  editor.setStatusMessage(`Inserted ${res.moduleCount}×${res.moduleCount} vector QR code onto artboard`);
-                } catch (err) {
-                  editor.setStatusMessage(err instanceof Error ? err.message : 'Unable to generate QR code');
-                }
+                void (async () => {
+                  try {
+                    const { generateVectorQrObjects } = await import('./engine/qrEngine');
+                    const ab = editor.activeArtboard;
+                    const size = Math.max(80, Math.round(editor.toolOptions.qrSize || 220));
+                    const res = generateVectorQrObjects({
+                      text: editor.toolOptions.qrText,
+                      errorCorrectionLevel: editor.toolOptions.qrEcc,
+                      moduleStyle: editor.toolOptions.qrStyle,
+                      marginModules: editor.toolOptions.qrMargin,
+                      fgColor: editor.toolOptions.qrFgColor,
+                      bgColor: editor.toolOptions.qrBgColor,
+                      transparentBg: editor.toolOptions.qrTransparentBg,
+                      x: Math.round(ab.x + (ab.width - size) / 2),
+                      y: Math.round(ab.y + (ab.height - size) / 2),
+                      size,
+                      layerId: editor.doc.activeLayerId || editor.doc.layers[0].id,
+                    });
+                    editor.addObjects(res.objects, true, `Insert Vector QR (${res.moduleCount}×${res.moduleCount})`);
+                    editor.setStatusMessage(`Inserted ${res.moduleCount}×${res.moduleCount} vector QR code onto artboard`);
+                  } catch (err) {
+                    editor.setStatusMessage(err instanceof Error ? err.message : 'Unable to generate QR code');
+                  }
+                })();
               }}
               onInsertVectorGrid={() => {
                 const ab = editor.activeArtboard;
@@ -4615,6 +4494,7 @@ export default function App() {
                 }
                 try {
                   editor.setStatusMessage(`Tracing (${opts.preset})...`);
+                  const { traceImageObjectToVectors } = await import('./engine/imageTraceEngine');
                   const traced = await traceImageObjectToVectors(imgObj, editor.doc.activeLayerId || editor.doc.layers[0].id, {
                     mode: opts.preset,
                     threshold: opts.threshold,
@@ -4632,6 +4512,7 @@ export default function App() {
                 }
               }}
               onQuickExport={async (opts: ExportRibbonState & { scope: 'selection' | 'artboard'; cleanSvg?: boolean }) => {
+                const { exportDocument } = await import('./export/exportEngine');
                 const res = await exportDocument(editor.doc, editor.selectedIds, {
                   format: opts.format,
                   scope: opts.scope,
@@ -4663,25 +4544,27 @@ export default function App() {
 
           {/* Main View: Home Start Screen (Ref 1/2) OR Full Studio Workspace (Ref 4) */}
           {isHomeView ? (
-            <StartWorkspace
-              currentDoc={editor.doc}
-              onOpenNewDialog={() => setPresetModal({ open: true, tab: 'documents' })}
-              onOpenFileDialog={() => setOpenFileDialog({ open: true, mode: 'open' })}
-              onImportFileDialog={() => setOpenFileDialog({ open: true, mode: 'import' })}
-              onOpenDocument={(newDoc, label) => openDocumentInTab(newDoc, label)}
-              onReturnToCanvas={() => {
-                if (tabs.length === 0) {
-                  const fallback = createNewDocument({ name: 'Untitled-1', width: 1080, height: 1080 });
-                  openDocumentInTab(fallback, 'New Document');
-                } else {
+            <Suspense fallback={null}>
+              <StartWorkspace
+                currentDoc={editor.doc}
+                onOpenNewDialog={() => setPresetModal({ open: true, tab: 'documents' })}
+                onOpenFileDialog={() => setOpenFileDialog({ open: true, mode: 'open' })}
+                onImportFileDialog={() => setOpenFileDialog({ open: true, mode: 'import' })}
+                onOpenDocument={(newDoc, label) => openDocumentInTab(newDoc, label)}
+                onReturnToCanvas={() => {
+                  if (tabs.length === 0) {
+                    const fallback = createNewDocument({ name: 'Untitled-1', width: 1080, height: 1080 });
+                    openDocumentInTab(fallback, 'New Document');
+                  } else {
+                    setIsHomeView(false);
+                  }
+                }}
+                onOpenAi={() => {
+                  editor.focusPanel('ai-assistant');
                   setIsHomeView(false);
-                }
-              }}
-              onOpenAi={() => {
-                editor.focusPanel('ai-assistant');
-                setIsHomeView(false);
-              }}
-            />
+                }}
+              />
+            </Suspense>
           ) : (
             <>
               {/* Middle Creative Workspace */}
@@ -5527,8 +5410,8 @@ export default function App() {
                         title="Toggle 1-Point / 2-Point / 3-Point Perspective Grid (Shift+I)"
                         className={`px-1.5 py-0.5 rounded text-[10px] font-mono-tabular border transition-colors ${
                           (editor.view.perspective?.mode ?? 'off') !== 'off'
-                            ? 'bg-sky-500/20 border-sky-500/50 text-sky-300'
-                            : 'bg-[var(--vm-bg-app)] border-[var(--vm-border)] text-[var(--vm-text-muted)]'
+                            ? 'bg-sky-500/20 border-sky-500/50 text-sky-300 dark:bg-[#0d2b51] dark:border-[#38bdf8] dark:text-[#e6edf6]'
+                            : 'bg-[var(--vm-bg-app)] border-[var(--vm-border)] text-[var(--vm-text-muted)] dark:bg-[#071120]'
                         }`}
                       >
                         PERSP
@@ -5664,19 +5547,23 @@ export default function App() {
         </div>
       )}
 
-      <StudioModals
-        modal={studioModal}
-        onClose={() => setStudioModal(null)}
-        doc={editor.doc}
-        onCommitDoc={editor.commitDoc}
-        preferences={editor.preferences}
-        setPreferences={editor.setPreferences}
-        onSaveCustomWorkspace={saveCustomWorkspace}
-        onDeleteCustomWorkspace={deleteCustomWorkspace}
-        activeEditingMode={activeEditingMode}
-        onChangeEditingMode={handleChangeEditingMode}
-        onStatusMessage={editor.setStatusMessage}
-      />
+      {studioModal && (
+        <Suspense fallback={null}>
+          <StudioModals
+            modal={studioModal}
+            onClose={() => setStudioModal(null)}
+            doc={editor.doc}
+            onCommitDoc={editor.commitDoc}
+            preferences={editor.preferences}
+            setPreferences={editor.setPreferences}
+            onSaveCustomWorkspace={saveCustomWorkspace}
+            onDeleteCustomWorkspace={deleteCustomWorkspace}
+            activeEditingMode={activeEditingMode}
+            onChangeEditingMode={handleChangeEditingMode}
+            onStatusMessage={editor.setStatusMessage}
+          />
+        </Suspense>
+      )}
 
       {qrModalState.open && (
         <Suspense fallback={null}>
@@ -5843,21 +5730,25 @@ export default function App() {
         }}
       />
 
-      <PreferencesDialog
-        open={studioPrefsOpen}
-        value={studioPrefs}
-        onApply={(next) => {
-          setStudioPrefs(next);
-          editor.setPreferences((p) => ({
-            ...p,
-            theme: next.general.uiBrightness === 'light' ? 'light' : 'dark',
-            defaultUnits: next.units.rulerUnits === 'cm' ? 'mm' : next.units.rulerUnits,
-            autoSaveIntervalSec: next.fileRecovery.autoSaveIntervalSec,
-          }));
-          editor.setStatusMessage('Preferences saved');
-        }}
-        onClose={() => setStudioPrefsOpen(false)}
-      />
+      {studioPrefsOpen && (
+        <Suspense fallback={null}>
+          <PreferencesDialog
+            open={studioPrefsOpen}
+            value={studioPrefs}
+            onApply={(next) => {
+              setStudioPrefs(next);
+              editor.setPreferences((p) => ({
+                ...p,
+                theme: next.general.uiBrightness === 'light' ? 'light' : 'dark',
+                defaultUnits: next.units.rulerUnits === 'cm' ? 'mm' : next.units.rulerUnits,
+                autoSaveIntervalSec: next.fileRecovery.autoSaveIntervalSec,
+              }));
+              editor.setStatusMessage('Preferences saved');
+            }}
+            onClose={() => setStudioPrefsOpen(false)}
+          />
+        </Suspense>
+      )}
 
       {unifiedExportOpen && (
         <Suspense fallback={null}>
@@ -5897,77 +5788,85 @@ export default function App() {
         </Suspense>
       )}
 
-      <SaveFileDialog
-        open={saveDialogState.open}
-        mode={saveDialogState.mode}
-        initialName={saveDialogState.initialName}
-        initialFormat={saveDialogState.initialFormat}
-        reason={saveDialogState.reason}
-        currentPreviewSvg={saveDialogState.open ? renderDocumentThumbnailSvg(editor.doc) : undefined}
-        currentDimensions={
-          saveDialogState.open
-            ? { width: editor.activeArtboard.width, height: editor.activeArtboard.height }
-            : undefined
-        }
-        currentObjectCount={saveDialogState.open ? Object.keys(editor.doc.objects).length : undefined}
-        onCancel={() => setSaveDialogState((prev) => ({ ...prev, open: false }))}
-        onSaveToBrowserOnly={() => {
-          setSaveDialogState((prev) => ({ ...prev, open: false }));
-          void editor.saveCurrentProject();
-        }}
-        onConfirmSave={(filename, format, useNativePicker, extraOptions) => {
-          void handleConfirmSaveDialog(filename, format, useNativePicker, extraOptions);
-        }}
-      />
-
-      <CrashRecoveryDialog
-        open={crashDialogOpen}
-        sessions={crashSessions}
-        busySessionId={crashBusyId}
-        error={crashError}
-        onDismiss={() => setCrashDialogOpen(false)}
-        onDiscard={async (sessionId) => {
-          const manager = recoveryManagerRef.current;
-          if (manager) {
-            await manager.dispatch({ type: 'RECOVERY_DISCARDED', sessionId });
-          }
-          const remaining = crashSessions.filter((s) => s.sessionId !== sessionId);
-          setCrashSessions(remaining);
-          if (remaining.length === 0) setCrashDialogOpen(false);
-          editor.setStatusMessage('Discarded recovery session');
-        }}
-        onRecover={async (sessionId) => {
-          const storage = recoveryStorageRef.current;
-          if (!storage) return;
-          setCrashBusyId(sessionId);
-          setCrashError(null);
-          try {
-            const report = await replayRecoverySession<VectorDocument>({
-              sessionDir: `${recoveryRootRef.current}/${sessionId}`,
-              storage,
-              parseSnapshot: (raw) => JSON.parse(raw) as VectorDocument,
-              applyEntry: (d) => d,
-            });
-            if (!report.recoveredDoc) {
-              throw new Error(report.warnings[0] || 'Unable to replay snapshot.');
+      {saveDialogState.open && (
+        <Suspense fallback={null}>
+          <SaveFileDialog
+            open={saveDialogState.open}
+            mode={saveDialogState.mode}
+            initialName={saveDialogState.initialName}
+            initialFormat={saveDialogState.initialFormat}
+            reason={saveDialogState.reason}
+            currentPreviewSvg={saveDialogState.open ? renderDocumentThumbnailSvg(editor.doc) : undefined}
+            currentDimensions={
+              saveDialogState.open
+                ? { width: editor.activeArtboard.width, height: editor.activeArtboard.height }
+                : undefined
             }
-            openDocumentInTab(report.recoveredDoc, 'Recovered Session');
-            setIsHomeView(false);
-            const remaining = crashSessions.filter((s) => s.sessionId !== sessionId);
-            setCrashSessions(remaining);
-            if (remaining.length === 0) setCrashDialogOpen(false);
-            editor.setStatusMessage(
-              report.warnings.length > 0
-                ? `Recovered session (${report.warnings.length} warning(s))`
-                : 'Recovered unsaved session cleanly'
-            );
-          } catch (err) {
-            setCrashError(err instanceof Error ? err.message : 'Recovery failed.');
-          } finally {
-            setCrashBusyId(null);
-          }
-        }}
-      />
+            currentObjectCount={saveDialogState.open ? Object.keys(editor.doc.objects).length : undefined}
+            onCancel={() => setSaveDialogState((prev) => ({ ...prev, open: false }))}
+            onSaveToBrowserOnly={() => {
+              setSaveDialogState((prev) => ({ ...prev, open: false }));
+              void editor.saveCurrentProject();
+            }}
+            onConfirmSave={(filename, format, useNativePicker, extraOptions, targetDirHandle) => {
+              void handleConfirmSaveDialog(filename, format, useNativePicker, extraOptions, targetDirHandle);
+            }}
+          />
+        </Suspense>
+      )}
+
+      {crashDialogOpen && (
+        <Suspense fallback={null}>
+          <CrashRecoveryDialog
+            open={crashDialogOpen}
+            sessions={crashSessions}
+            busySessionId={crashBusyId}
+            error={crashError}
+            onDismiss={() => setCrashDialogOpen(false)}
+            onDiscard={async (sessionId) => {
+              const manager = recoveryManagerRef.current;
+              if (manager) {
+                await manager.dispatch({ type: 'RECOVERY_DISCARDED', sessionId });
+              }
+              const remaining = crashSessions.filter((s) => s.sessionId !== sessionId);
+              setCrashSessions(remaining);
+              if (remaining.length === 0) setCrashDialogOpen(false);
+              editor.setStatusMessage('Discarded recovery session');
+            }}
+            onRecover={async (sessionId) => {
+              const storage = recoveryStorageRef.current;
+              if (!storage) return;
+              setCrashBusyId(sessionId);
+              setCrashError(null);
+              try {
+                const report = await replayRecoverySession<VectorDocument>({
+                  sessionDir: `${recoveryRootRef.current}/${sessionId}`,
+                  storage,
+                  parseSnapshot: (raw) => JSON.parse(raw) as VectorDocument,
+                  applyEntry: (d) => d,
+                });
+                if (!report.recoveredDoc) {
+                  throw new Error(report.warnings[0] || 'Unable to replay snapshot.');
+                }
+                openDocumentInTab(report.recoveredDoc, 'Recovered Session');
+                setIsHomeView(false);
+                const remaining = crashSessions.filter((s) => s.sessionId !== sessionId);
+                setCrashSessions(remaining);
+                if (remaining.length === 0) setCrashDialogOpen(false);
+                editor.setStatusMessage(
+                  report.warnings.length > 0
+                    ? `Recovered session (${report.warnings.length} warning(s))`
+                    : 'Recovered unsaved session cleanly'
+                );
+              } catch (err) {
+                setCrashError(err instanceof Error ? err.message : 'Recovery failed.');
+              } finally {
+                setCrashBusyId(null);
+              }
+            }}
+          />
+        </Suspense>
+      )}
 
       {exitDialogOpen && (
         <div
@@ -6123,166 +6022,186 @@ export default function App() {
         </Suspense>
       )}
 
-      <OpenFileDialog
-        open={openFileDialog.open}
-        mode={openFileDialog.mode}
-        hasRecovery={crashSessions.length > 0}
-        onOpenRecovery={() => {
-          setOpenFileDialog((p) => ({ ...p, open: false }));
-          setCrashDialogOpen(true);
-        }}
-        onCancel={() => setOpenFileDialog((p) => ({ ...p, open: false }))}
-        onOpenProjectId={(projectId, name) => {
-          setOpenFileDialog((p) => ({ ...p, open: false }));
-          void loadProjectFromStore(projectId).then((loaded) => {
-            if (loaded) {
-              openDocumentInTab(loaded, `Open ${name}`);
-              pushToast(`Opened "${name}"`, 'success');
-            } else {
-              pushToast(`Could not load "${name}"`, 'error');
-            }
-          });
-        }}
-        onOpenLocalFile={(file) => {
-          setOpenFileDialog((p) => ({ ...p, open: false }));
-          void importFileObject(file);
-        }}
-        onBrowseNativePicker={(mode) => {
-          setOpenFileDialog((p) => ({ ...p, open: false }));
-          if (mode === 'project') void triggerNativeOpenOrInput(openVmpInputRef, true);
-          else void triggerNativeOpenOrInput(importFileInputRef, false);
-        }}
-      />
+      {openFileDialog.open && (
+        <Suspense fallback={null}>
+          <OpenFileDialog
+            open={openFileDialog.open}
+            mode={openFileDialog.mode}
+            hasRecovery={crashSessions.length > 0}
+            onOpenRecovery={() => {
+              setOpenFileDialog((p) => ({ ...p, open: false }));
+              setCrashDialogOpen(true);
+            }}
+            onCancel={() => setOpenFileDialog((p) => ({ ...p, open: false }))}
+            onOpenProjectId={(projectId, name) => {
+              setOpenFileDialog((p) => ({ ...p, open: false }));
+              void loadProjectFromStore(projectId).then((loaded) => {
+                if (loaded) {
+                  openDocumentInTab(loaded, `Open ${name}`);
+                  pushToast(`Opened "${name}"`, 'success');
+                } else {
+                  pushToast(`Could not load "${name}"`, 'error');
+                }
+              });
+            }}
+            onOpenLocalFile={(file) => {
+              setOpenFileDialog((p) => ({ ...p, open: false }));
+              void importFileObject(file);
+            }}
+            onBrowseNativePicker={(mode) => {
+              setOpenFileDialog((p) => ({ ...p, open: false }));
+              if (mode === 'project') void triggerNativeOpenOrInput(openVmpInputRef, true);
+              else void triggerNativeOpenOrInput(importFileInputRef, false);
+            }}
+          />
+        </Suspense>
+      )}
 
-      <CommandPaletteModal
-        open={commandPaletteOpen}
-        onClose={() => setCommandPaletteOpen(false)}
-        onRunMenuAction={(actionId) => void handleMenuAction(actionId)}
-        onSelectTool={(toolId) => editor.setActiveTool(toolId)}
-        onFocusPanel={(panelId) => editor.focusPanel(panelId)}
-        onApplyPresetWorkspace={applyPresetWorkspace}
-        onOpenWindowManager={() => setWindowManagerOpen(true)}
-        onOpenFileDialog={() => setOpenFileDialog({ open: true, mode: 'open' })}
-        onToggleTheme={() => editor.setPreferences((p) => ({ ...p, theme: p.theme === 'dark' ? 'light' : 'dark' }))}
-        onOpenShortcutManager={() => setShortcutManagerOpen(true)}
-        onOpenSoftProof={() => setSoftProofOpen(true)}
-        onOpenDocumentHealth={() => setDocumentHealthOpen(true)}
-        onOpenVersionHistory={() => setCloudModal({ open: true, tab: 'history' })}
-        onOpenLiveRoom={() => setCloudModal({ open: true, tab: 'collab' })}
-        onOpenTemplateStudio={() => setTemplateStudio({ open: true, tab: 'fill' })}
-        onOpenTemplates={() => setPresetModal({ open: true, tab: 'documents' })}
-        onToggleHighContrast={() => {
-          setHighContrast((v) => {
-            const next = !v;
-            pushToast(next ? 'High-contrast accessibility mode enabled.' : 'High-contrast mode disabled.', 'info');
-            return next;
-          });
-        }}
-        recentProjects={recentProjects}
-        onOpenRecentProject={(projectId, name) => {
-          void loadProjectFromStore(projectId).then((loaded) => {
-            if (loaded) openDocumentInTab(loaded, `Open ${name}`);
-          });
-        }}
-        onRecordHistory={(label) => editor.setStatusMessage(`Executed: ${label}`)}
-      />
+      {commandPaletteOpen && (
+        <Suspense fallback={null}>
+          <CommandPaletteModal
+            open={commandPaletteOpen}
+            onClose={() => setCommandPaletteOpen(false)}
+            onRunMenuAction={(actionId) => void handleMenuAction(actionId)}
+            onSelectTool={(toolId) => editor.setActiveTool(toolId)}
+            onFocusPanel={(panelId) => editor.focusPanel(panelId)}
+            onApplyPresetWorkspace={applyPresetWorkspace}
+            onOpenWindowManager={() => setWindowManagerOpen(true)}
+            onOpenFileDialog={() => setOpenFileDialog({ open: true, mode: 'open' })}
+            onToggleTheme={() => editor.setPreferences((p) => ({ ...p, theme: p.theme === 'dark' ? 'light' : 'dark' }))}
+            onOpenShortcutManager={() => setShortcutManagerOpen(true)}
+            onOpenSoftProof={() => setSoftProofOpen(true)}
+            onOpenDocumentHealth={() => setDocumentHealthOpen(true)}
+            onOpenVersionHistory={() => setCloudModal({ open: true, tab: 'history' })}
+            onOpenLiveRoom={() => setCloudModal({ open: true, tab: 'collab' })}
+            onOpenTemplateStudio={() => setTemplateStudio({ open: true, tab: 'fill' })}
+            onOpenTemplates={() => setPresetModal({ open: true, tab: 'documents' })}
+            onToggleHighContrast={() => {
+              setHighContrast((v) => {
+                const next = !v;
+                pushToast(next ? 'High-contrast accessibility mode enabled.' : 'High-contrast mode disabled.', 'info');
+                return next;
+              });
+            }}
+            recentProjects={recentProjects}
+            onOpenRecentProject={(projectId, name) => {
+              void loadProjectFromStore(projectId).then((loaded) => {
+                if (loaded) openDocumentInTab(loaded, `Open ${name}`);
+              });
+            }}
+            onRecordHistory={(label) => editor.setStatusMessage(`Executed: ${label}`)}
+          />
+        </Suspense>
+      )}
 
-      <WorkspaceWindowManagerModal
-        open={windowManagerOpen}
-        onClose={() => setWindowManagerOpen(false)}
-        activePanelId={editor.activeRightPanel}
-        customWorkspaces={editor.preferences.customWorkspaces ?? []}
-        onSaveCustomWorkspace={saveCustomWorkspace}
-        onApplyCustomWorkspace={applyCustomWorkspace}
-        onDeleteCustomWorkspace={deleteCustomWorkspace}
-        onApplyPresetWorkspace={applyPresetWorkspace}
-        onResetWorkspace={() => {
-          handleRestoreAllPanels();
-          editor.resetWorkspace();
-          pushToast('Workspace reset to default layout.', 'info');
-        }}
-        onMoveActivePanelToZone={(zone) => {
-          handleMovePanelToZone(editor.activeRightPanel, zone);
-          pushToast(`Moved ${editor.activeRightPanel} panel to ${zone}.`, 'info');
-        }}
-        onSetAllDocksPinned={(pinned) => {
-          setFourSideDock((prev) => ({
-            ...prev,
-            pinned: { left: pinned, right: pinned, top: pinned, bottom: pinned },
-          }));
-          pushToast(pinned ? 'Pinned all docked panels.' : 'Set all docks to auto-hide.', 'info');
-        }}
-        onSetAllDocksCollapsed={(collapsed) => {
-          setFourSideDock((prev) => ({
-            ...prev,
-            collapsed: { left: collapsed, right: collapsed, top: collapsed, bottom: collapsed },
-          }));
-          setPanelsCollapsed(collapsed);
-        }}
-        onExportLayoutsJson={() => {
-          const payload = JSON.stringify(
-            {
-              version: 1,
-              exportedAt: new Date().toISOString(),
-              customWorkspaces: editor.preferences.customWorkspaces ?? [],
-              dockState: fourSideDock,
-            },
-            null,
-            2
-          );
-          const blob = new Blob([payload], { type: 'application/json' });
-          const url = URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = 'vector-master-layouts.json';
-          a.click();
-          URL.revokeObjectURL(url);
-          pushToast('Exported custom workspace layouts JSON.', 'success');
-        }}
-        onImportLayoutsJson={(raw) => {
-          const parsed = JSON.parse(raw) as { customWorkspaces?: CustomWorkspacePreset[] };
-          if (!parsed || !Array.isArray(parsed.customWorkspaces)) {
-            throw new Error('Invalid workspace layout file format.');
-          }
-          editor.setPreferences((p) => ({
-            ...p,
-            customWorkspaces: [...(p.customWorkspaces ?? []), ...(parsed.customWorkspaces ?? [])],
-          }));
-          pushToast(`Imported ${parsed.customWorkspaces.length} workspace layout(s).`, 'success');
-        }}
-        onOpenShortcutManager={() => setShortcutManagerOpen(true)}
-        onNotify={(msg, variant) => pushToast(msg, variant ?? 'info')}
-      />
+      {windowManagerOpen && (
+        <Suspense fallback={null}>
+          <WorkspaceWindowManagerModal
+            open={windowManagerOpen}
+            onClose={() => setWindowManagerOpen(false)}
+            activePanelId={editor.activeRightPanel}
+            customWorkspaces={editor.preferences.customWorkspaces ?? []}
+            onSaveCustomWorkspace={saveCustomWorkspace}
+            onApplyCustomWorkspace={applyCustomWorkspace}
+            onDeleteCustomWorkspace={deleteCustomWorkspace}
+            onApplyPresetWorkspace={applyPresetWorkspace}
+            onResetWorkspace={() => {
+              handleRestoreAllPanels();
+              editor.resetWorkspace();
+              pushToast('Workspace reset to default layout.', 'info');
+            }}
+            onMoveActivePanelToZone={(zone) => {
+              handleMovePanelToZone(editor.activeRightPanel, zone);
+              pushToast(`Moved ${editor.activeRightPanel} panel to ${zone}.`, 'info');
+            }}
+            onSetAllDocksPinned={(pinned) => {
+              setFourSideDock((prev) => ({
+                ...prev,
+                pinned: { left: pinned, right: pinned, top: pinned, bottom: pinned },
+              }));
+              pushToast(pinned ? 'Pinned all docked panels.' : 'Set all docks to auto-hide.', 'info');
+            }}
+            onSetAllDocksCollapsed={(collapsed) => {
+              setFourSideDock((prev) => ({
+                ...prev,
+                collapsed: { left: collapsed, right: collapsed, top: collapsed, bottom: collapsed },
+              }));
+              setPanelsCollapsed(collapsed);
+            }}
+            onExportLayoutsJson={() => {
+              const payload = JSON.stringify(
+                {
+                  version: 1,
+                  exportedAt: new Date().toISOString(),
+                  customWorkspaces: editor.preferences.customWorkspaces ?? [],
+                  dockState: fourSideDock,
+                },
+                null,
+                2
+              );
+              const blob = new Blob([payload], { type: 'application/json' });
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement('a');
+              a.href = url;
+              a.download = 'vector-master-layouts.json';
+              a.click();
+              URL.revokeObjectURL(url);
+              pushToast('Exported custom workspace layouts JSON.', 'success');
+            }}
+            onImportLayoutsJson={(raw) => {
+              const parsed = JSON.parse(raw) as { customWorkspaces?: CustomWorkspacePreset[] };
+              if (!parsed || !Array.isArray(parsed.customWorkspaces)) {
+                throw new Error('Invalid workspace layout file format.');
+              }
+              editor.setPreferences((p) => ({
+                ...p,
+                customWorkspaces: [...(p.customWorkspaces ?? []), ...(parsed.customWorkspaces ?? [])],
+              }));
+              pushToast(`Imported ${parsed.customWorkspaces.length} workspace layout(s).`, 'success');
+            }}
+            onOpenShortcutManager={() => setShortcutManagerOpen(true)}
+            onNotify={(msg, variant) => pushToast(msg, variant ?? 'info')}
+          />
+        </Suspense>
+      )}
 
-      <KeyboardShortcutManagerModal
-        open={shortcutManagerOpen}
-        onClose={() => setShortcutManagerOpen(false)}
-        onNotify={(msg, variant) => pushToast(msg, variant ?? 'info')}
-      />
+      {shortcutManagerOpen && (
+        <Suspense fallback={null}>
+          <KeyboardShortcutManagerModal
+            open={shortcutManagerOpen}
+            onClose={() => setShortcutManagerOpen(false)}
+            onNotify={(msg, variant) => pushToast(msg, variant ?? 'info')}
+          />
+        </Suspense>
+      )}
 
-      <SoftProofPanelModal
-        open={softProofOpen}
-        onClose={() => setSoftProofOpen(false)}
-        doc={editor.doc}
-        enabled={softProofEnabled}
-        onToggleEnabled={(en) => {
-          setSoftProofEnabled(en);
-          pushToast(en ? `Soft-proofing enabled (${SOFT_PROOF_PROFILES[softProofProfile].label}).` : 'Soft-proofing disabled.', 'info');
-        }}
-        profile={softProofProfile}
-        onChangeProfile={(p) => setSoftProofProfile(p)}
-        onClampSafeCmyk={(fixes) => {
-          editor.commitDoc((draft) => {
-            for (const fix of fixes) {
-              const obj = draft.objects[fix.objectId];
-              if (!obj) continue;
-              if (fix.channel === 'fill') obj.fill.color = fix.safeHex;
-              else obj.stroke.color = fix.safeHex;
-            }
-          }, 'Auto-Clamp Safe CMYK Colors');
-          pushToast(`Clamped ${fixes.length} color channel(s) to safe ${SOFT_PROOF_PROFILES[softProofProfile].inkLimit}% CMYK gamut.`, 'success');
-        }}
-      />
+      {softProofOpen && (
+        <Suspense fallback={null}>
+          <SoftProofPanelModal
+            open={softProofOpen}
+            onClose={() => setSoftProofOpen(false)}
+            doc={editor.doc}
+            enabled={softProofEnabled}
+            onToggleEnabled={(en) => {
+              setSoftProofEnabled(en);
+              pushToast(en ? `Soft-proofing enabled (${SOFT_PROOF_PROFILES[softProofProfile].label}).` : 'Soft-proofing disabled.', 'info');
+            }}
+            profile={softProofProfile}
+            onChangeProfile={(p) => setSoftProofProfile(p)}
+            onClampSafeCmyk={(fixes) => {
+              editor.commitDoc((draft) => {
+                for (const fix of fixes) {
+                  const obj = draft.objects[fix.objectId];
+                  if (!obj) continue;
+                  if (fix.channel === 'fill') obj.fill.color = fix.safeHex;
+                  else obj.stroke.color = fix.safeHex;
+                }
+              }, 'Auto-Clamp Safe CMYK Colors');
+              pushToast(`Clamped ${fixes.length} color channel(s) to safe ${SOFT_PROOF_PROFILES[softProofProfile].inkLimit}% CMYK gamut.`, 'success');
+            }}
+          />
+        </Suspense>
+      )}
 
       {documentHealthOpen && (
         <Suspense fallback={null}>

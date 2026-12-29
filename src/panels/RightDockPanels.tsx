@@ -882,7 +882,7 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
   const renderPanelContent = (pid: PanelId) => {
     switch (pid) {
       case 'properties':
-        return <PropertiesPanel {...props} onUpdateSelected={props.onUpdateSelected} />;
+        return <PropertiesPanel {...props} onUpdateSelected={props.onUpdateSelected} view={props.view} setView={props.setView} />;
       case 'layers':
         return <LayersPanel {...props} onUpdateSelected={props.onUpdateSelected} />;
       case 'color':
@@ -1247,7 +1247,7 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
                 <div className="overflow-hidden">
                   <div
                     style={winHeight ? { height: Math.max(120, winHeight - 40) } : undefined}
-                    className={`${winHeight ? '' : 'max-h-[62vh]'} overflow-y-auto bg-[var(--vm-bg-panel)] vm-panel-content-enter`}
+                    className={`${winHeight ? '' : 'max-h-[62vh]'} overflow-y-auto bg-[var(--vm-bg-panel)] vm-panel-surface vm-panel-content-enter`}
                   >
                     {renderPanelContent(pid)}
                   </div>
@@ -1507,7 +1507,7 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
             </div>
           </div>
           <div className="flex-1 min-h-0 overflow-y-auto bg-[var(--vm-bg-panel)]">
-            <div key={activePid} className="vm-panel-content-enter">
+            <div key={activePid} className="vm-panel-surface vm-panel-content-enter">
               {renderPanelContent(activePid)}
             </div>
           </div>
@@ -1661,7 +1661,7 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
               floatingShaded ? '-translate-y-2 opacity-0' : 'translate-y-0 opacity-100'
             }`}
           >
-            <div key={activePid} className="vm-panel-content-enter">
+            <div key={activePid} className="vm-panel-surface vm-panel-content-enter">
               {renderPanelContent(activePid)}
             </div>
           </div>
@@ -2163,7 +2163,7 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
           </div>
         ) : (
           <div className="flex-1 min-h-0 overflow-y-auto bg-[var(--vm-bg-panel)]">
-            <div key={activePid} className="vm-panel-content-enter">
+            <div key={activePid} className="vm-panel-surface vm-panel-content-enter">
               {renderPanelContent(activePid)}
             </div>
           </div>

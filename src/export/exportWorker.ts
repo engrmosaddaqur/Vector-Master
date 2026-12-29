@@ -40,6 +40,7 @@ export type ExportWorkerRequest =
       assets: Record<string, EmbeddedAssetPayload>;
       options: PdfExportOptions;
       useRasterFallback?: boolean;
+      outlineBengaliWithHarfBuzz?: boolean;
     };
 
 export type ExportWorkerResponse =
@@ -120,6 +121,7 @@ export async function executeExportJob(req: ExportWorkerRequest): Promise<Export
 
     const writer = new PdfLibWriterAdapter({
       resolveRasterAsset: assetLookup,
+      outlineBengaliWithHarfBuzz: req.outlineBengaliWithHarfBuzz ?? true,
       renderPageRasterFallback: req.useRasterFallback
         ? createPdfRasterFallbackRenderer(req.doc, { resolveRasterAsset: assetLookup })
         : undefined,

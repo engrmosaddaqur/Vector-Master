@@ -11,9 +11,20 @@ if (!popoutPanelId && typeof window !== 'undefined' && 'serviceWorker' in naviga
   window.addEventListener('load', () => {
     const isSecure = window.location.protocol === 'https:' || window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
     if (!isSecure) return;
-    navigator.serviceWorker.register('./sw.js').catch(() => {
-      // Service worker registration may be restricted inside some preview sandboxes
-    });
+    if (import.meta.env.PROD) {
+      navigator.serviceWorker.register('./sw.js').catch(() => {
+        // Service worker registration may be restricted inside some preview sandboxes
+      });
+    } else {
+      navigator.serviceWorker.getRegistrations()
+        .then((regs) => Promise.all(regs.map((r) => r.unregister())))
+        .catch(() => {});
+      if ('caches' in window) {
+        window.caches.keys()
+          .then((keys) => Promise.all(keys.filter((k) => k.startsWith('vector-master-')).map((k) => window.caches.delete(k))))
+          .catch(() => {});
+      }
+    }
   });
 }
 

@@ -1,10 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowDown,
-  ArrowLeft,
-  ArrowRight,
-  ArrowUp,
-  ChevronRight,
   Clock,
   Folder,
   FolderOpen,
@@ -13,13 +8,16 @@ import {
   LayoutGrid,
   List,
   PanelRight,
+  Pencil,
   RotateCcw,
   Search,
-  Trash2,
   Upload,
   X,
 } from 'lucide-react';
 import { useFocusTrap } from '../hooks/useFocusTrap';
+import { isUpFolderShortcut, useFileBrowserState } from '../hooks/useFileBrowserState';
+import { FileBrowserToolbar } from './FileBrowserToolbar';
+import { FileBrowserListItem, FileBrowserListView } from './FileBrowserListView';
 import { ProjectSummary } from '../engine/types';
 import { listProjectsFromStore } from '../storage/projectStorage';
 import {
@@ -30,6 +28,9 @@ import {
   getFolderBreadcrumbs,
   listChildFolders,
   loadVirtualFs,
+  moveVirtualFileToFolder,
+  moveVirtualFolderToParent,
+  renameVirtualFolder,
   saveVirtualFs,
 } from '../storage/virtualFileSystem';
 import {
@@ -45,33 +46,23 @@ import {
   svgTextToDataUrl,
   truncateTextPreview,
 } from '../storage/openFilePreview';
+import {
+  LocalEntryRow,
+  LocalFsDirectoryHandle,
+  createDirectoryInHandle,
+  readLocalDirectoryEntries,
+  removeEntryInHandle,
+  renameFileInHandle,
+} from '../hooks/useDirectoryBrowser';
+import {
+  RecentLocalFolderRecord,
+  ensureFolderReadWritePermission,
+  listRecentLocalFolders,
+  removeRecentLocalFolder,
+  saveRecentLocalFolder,
+} from '../storage/recentFoldersStore';
 import { ConfirmDialog } from './ShellFeedback';
-import { OpenFilePreviewPane, PreviewState, renderFileGlyph } from './OpenFilePreviewPane';
-
-interface LocalFsEntryHandle {
-  kind: 'file' | 'directory';
-  name: string;
-}
-
-interface LocalFsFileHandle extends LocalFsEntryHandle {
-  kind: 'file';
-  getFile: () => Promise<File>;
-}
-
-interface LocalFsDirectoryHandle extends LocalFsEntryHandle {
-  kind: 'directory';
-  values: () => AsyncIterable<LocalFsFileHandle | LocalFsDirectoryHandle>;
-}
-
-interface LocalEntryRow {
-  id: string;
-  name: string;
-  kind: 'file' | 'directory';
-  ext: string;
-  sizeBytes?: number;
-  modifiedMs: number;
-  handle: LocalFsFileHandle | LocalFsDirectoryHandle;
-}
+import { OpenFilePreviewPane, PreviewState } from './OpenFilePreviewPane';
 
 interface NavLocation {
   source: 'workspace' | 'recent' | 'local' | 'dropped';
@@ -125,7 +116,13 @@ export const OpenFileDialog: React.FC<OpenFileDialogProps> = ({
 }) => {
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const objectUrlRef = useRef<string | null>(null);
-  const [vfs, setVfs] = useState<VirtualFsState>(() => loadVirtualFs());
+  const {
+    vfs,
+    setVfs,
+    selectedIds,
+    setSelectedIds,
+    applyRowSelection,
+  } = useFileBrowserState();
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [location, setLocation] = useState<NavLocation>({ source: 'workspace', folderId: null, localDepth: 0 });
   const [navHistory, setNavHistory] = useState<NavLocation[]>([{ source: 'workspace', folderId: null, localDepth: 0 }]);
@@ -149,7 +146,15 @@ export const OpenFileDialog: React.FC<OpenFileDialogProps> = ({
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
   const [folderError, setFolderError] = useState<string | null>(null);
-  const [pendingDeleteFolder, setPendingDeleteFolder] = useState<{ id: string; name: string } | null>(null);
+  const [recentFolders, setRecentFolders] = useState<RecentLocalFolderRecord[]>([]);
+  const [renameTarget, setRenameTarget] = useState<BrowserRow | null>(null);
+  const [renameInput, setRenameInput] = useState('');
+  const [renameError, setRenameError] = useState<string | null>(null);
+  const [pendingDeleteEntry, setPendingDeleteEntry] = useState<{
+    kind: 'folder' | 'local-file' | 'local-dir';
+    id: string;
+    name: string;
+  } | null>(null);
 
   const [preview, setPreview] = useState<PreviewState>({
     loading: false,
@@ -162,7 +167,7 @@ export const OpenFileDialog: React.FC<OpenFileDialogProps> = ({
     typeof window !== 'undefined' &&
     typeof (window as Window & { showDirectoryPicker?: unknown }).showDirectoryPicker === 'function';
 
-  useFocusTrap(dialogRef, open && !pendingDeleteFolder, onCancel);
+  useFocusTrap(dialogRef, open && !pendingDeleteEntry, onCancel);
 
   const revokeObjectUrl = useCallback(() => {
     if (objectUrlRef.current) {
@@ -188,11 +193,17 @@ export const OpenFileDialog: React.FC<OpenFileDialogProps> = ({
     setCreatingFolder(false);
     setNewFolderName('');
     setFolderError(null);
+    setRenameTarget(null);
+    setRenameInput('');
+    setRenameError(null);
     setIsDragOver(false);
     setFilterId(mode === 'import' ? 'vector' : 'all');
     void listProjectsFromStore()
       .then((rows) => setProjects(rows))
       .catch(() => setProjects([]));
+    void listRecentLocalFolders()
+      .then((items) => setRecentFolders(items))
+      .catch(() => setRecentFolders([]));
   }, [open, mode]);
 
   const navigateTo = useCallback(
@@ -221,39 +232,7 @@ export const OpenFileDialog: React.FC<OpenFileDialogProps> = ({
   const readLocalDirectory = useCallback(async (dirHandle: LocalFsDirectoryHandle) => {
     setLocalLoading(true);
     try {
-      const next: LocalEntryRow[] = [];
-      for await (const entry of dirHandle.values()) {
-        if (entry.kind === 'directory') {
-          next.push({
-            id: `ldir:${entry.name}`,
-            name: entry.name,
-            kind: 'directory',
-            ext: '',
-            modifiedMs: 0,
-            handle: entry,
-          });
-        } else {
-          let sizeBytes: number | undefined;
-          let modifiedMs = 0;
-          try {
-            const f = await entry.getFile();
-            sizeBytes = f.size;
-            modifiedMs = f.lastModified;
-          } catch {
-            // Keep metadata optional if permission/read fails
-          }
-          next.push({
-            id: `lfile:${entry.name}`,
-            name: entry.name,
-            kind: 'file',
-            ext: getFileExtension(entry.name),
-            sizeBytes,
-            modifiedMs,
-            handle: entry,
-          });
-        }
-      }
-      setLocalEntries(next);
+      setLocalEntries(await readLocalDirectoryEntries(dirHandle));
     } catch {
       setLocalEntries([]);
     } finally {
@@ -273,10 +252,30 @@ export const OpenFileDialog: React.FC<OpenFileDialogProps> = ({
       setLocalStack([handle]);
       await readLocalDirectory(handle);
       navigateTo({ source: 'local', folderId: null, localDepth: 1 });
+      await saveRecentLocalFolder(handle as unknown as FileSystemDirectoryHandle);
+      setRecentFolders(await listRecentLocalFolders());
     } catch {
       // User canceled picker
     }
   }, [mode, navigateTo, onBrowseNativePicker, readLocalDirectory]);
+
+  const handleOpenRecentFolder = useCallback(
+    async (record: RecentLocalFolderRecord) => {
+      const granted = await ensureFolderReadWritePermission(record.handle, 'read');
+      if (!granted) {
+        setFolderError(`Permission denied for "${record.name}".`);
+        return;
+      }
+      const handle = record.handle as unknown as LocalFsDirectoryHandle;
+      setLocalStack([handle]);
+      setFolderError(null);
+      await readLocalDirectory(handle);
+      navigateTo({ source: 'local', folderId: null, localDepth: 1 });
+      await saveRecentLocalFolder(record.handle, { id: record.id });
+      setRecentFolders(await listRecentLocalFolders());
+    },
+    [navigateTo, readLocalDirectory]
+  );
 
   const enterLocalSubdir = useCallback(
     async (entry: LocalEntryRow) => {
@@ -299,14 +298,15 @@ export const OpenFileDialog: React.FC<OpenFileDialogProps> = ({
 
   const breadcrumbs = useMemo(() => {
     if (location.source === 'recent') {
-      return [{ label: 'Recent Projects', onClick: () => undefined }];
+      return [{ label: 'Recent Projects', folderId: null as string | null, onClick: () => undefined }];
     }
     if (location.source === 'dropped') {
-      return [{ label: 'Staged Local Files', onClick: () => undefined }];
+      return [{ label: 'Staged Local Files', folderId: null as string | null, onClick: () => undefined }];
     }
     if (location.source === 'local') {
       return localStack.map((handle, idx) => ({
         label: handle.name,
+        folderId: null as string | null,
         onClick: () => {
           const targetStack = localStack.slice(0, idx + 1);
           setLocalStack(targetStack);
@@ -317,6 +317,7 @@ export const OpenFileDialog: React.FC<OpenFileDialogProps> = ({
     }
     return getFolderBreadcrumbs(vfs, location.folderId).map((c) => ({
       label: c.name,
+      folderId: c.id,
       onClick: () => navigateTo({ source: 'workspace', folderId: c.id, localDepth: 0 }),
     }));
   }, [localStack, location.folderId, location.source, navigateTo, readLocalDirectory, vfs]);
@@ -736,7 +737,7 @@ export const OpenFileDialog: React.FC<OpenFileDialogProps> = ({
   }, [activateRow, filenameInput, mode, onBrowseNativePicker, onOpenProjectId, projects, rows, selectedRow]);
 
   useEffect(() => {
-    if (!open || pendingDeleteFolder) return;
+    if (!open || pendingDeleteEntry) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -745,7 +746,7 @@ export const OpenFileDialog: React.FC<OpenFileDialogProps> = ({
       }
       const tag = (document.activeElement as HTMLElement | null)?.tagName?.toLowerCase();
       if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
-      if (e.key === 'Backspace' && canGoUp) {
+      if (isUpFolderShortcut(e) && canGoUp) {
         e.preventDefault();
         goUp();
       } else if (e.key === 'ArrowDown' && rows.length > 0) {
@@ -763,11 +764,32 @@ export const OpenFileDialog: React.FC<OpenFileDialogProps> = ({
       } else if (e.key === 'Enter' && selectedRow) {
         e.preventDefault();
         void activateRow(selectedRow);
+      } else if (e.key === 'F2' && selectedRow) {
+        e.preventDefault();
+        if (selectedRow.kind === 'folder' || selectedRow.kind === 'local-file') {
+          setRenameTarget(selectedRow);
+          setRenameInput(selectedRow.name);
+          setRenameError(null);
+          setCreatingFolder(false);
+        } else if (selectedRow.kind === 'local-dir') {
+          setFolderError('Renaming local PC folders is not supported by browser File System APIs.');
+        }
+      } else if (
+        e.key === 'Delete' &&
+        selectedRow &&
+        (selectedRow.kind === 'folder' || selectedRow.kind === 'local-file' || selectedRow.kind === 'local-dir')
+      ) {
+        e.preventDefault();
+        setPendingDeleteEntry({
+          kind: selectedRow.kind === 'folder' ? 'folder' : selectedRow.kind === 'local-dir' ? 'local-dir' : 'local-file',
+          id: selectedRow.id,
+          name: selectedRow.name,
+        });
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [activateRow, canGoUp, goUp, onCancel, open, pendingDeleteFolder, rows, selectedId, selectedRow]);
+  }, [activateRow, canGoUp, goUp, onCancel, open, pendingDeleteEntry, rows, selectedId, selectedRow]);
 
   if (!open) return null;
 
@@ -780,7 +802,21 @@ export const OpenFileDialog: React.FC<OpenFileDialogProps> = ({
     }
   };
 
-  const handleCreateFolder = () => {
+  const handleCreateFolder = async () => {
+    if (location.source === 'local') {
+      const activeLocalDir = localStack[localStack.length - 1];
+      if (!activeLocalDir) return;
+      const res = await createDirectoryInHandle(activeLocalDir, newFolderName);
+      if (!res.ok) {
+        setFolderError(res.error);
+        return;
+      }
+      await readLocalDirectory(activeLocalDir);
+      setCreatingFolder(false);
+      setNewFolderName('');
+      setFolderError(null);
+      return;
+    }
     const res = createVirtualFolder(vfs, location.folderId, newFolderName);
     if (res.error || !res.folder) {
       setFolderError(res.error ?? 'Unable to create folder.');
@@ -793,7 +829,41 @@ export const OpenFileDialog: React.FC<OpenFileDialogProps> = ({
     setFolderError(null);
   };
 
+  const handleConfirmRename = async () => {
+    if (!renameTarget) return;
+    if (renameTarget.kind === 'folder') {
+      const res = renameVirtualFolder(vfs, renameTarget.id, renameInput);
+      if (res.error || !res.folder) {
+        setRenameError(res.error ?? 'Unable to rename folder.');
+        return;
+      }
+      setVfs(res.state);
+      saveVirtualFs(res.state);
+      setRenameTarget(null);
+      setRenameError(null);
+      return;
+    }
+    if (renameTarget.kind === 'local-file') {
+      const activeLocalDir = localStack[localStack.length - 1];
+      if (!activeLocalDir) return;
+      const res = await renameFileInHandle(activeLocalDir, renameTarget.name, renameInput);
+      if (!res.ok) {
+        setRenameError(res.error);
+        return;
+      }
+      await readLocalDirectory(activeLocalDir);
+      setSelectedId(`lfile:${res.newName}`);
+      setFilenameInput(res.newName);
+      setRenameTarget(null);
+      setRenameError(null);
+    }
+  };
+
   const handleDropFiles = (e: React.DragEvent) => {
+    if (!e.dataTransfer.types.includes('Files')) {
+      setIsDragOver(false);
+      return;
+    }
     e.preventDefault();
     setIsDragOver(false);
     const files = Array.from(e.dataTransfer.files);
@@ -805,7 +875,63 @@ export const OpenFileDialog: React.FC<OpenFileDialogProps> = ({
     setFilenameInput(first.name);
   };
 
-  const SortIcon = sortDir === 'asc' ? ArrowUp : ArrowDown;
+  const handleMoveItemToFolder = (draggedId: string, targetFolderId: string | null) => {
+    const idsToMove =
+      selectedIds.length > 1 && selectedIds.includes(draggedId) ? selectedIds : [draggedId];
+    let nextState = vfs;
+    let changed = false;
+    let lastError: string | null = null;
+
+    for (const id of idsToMove) {
+      const dragged = rows.find((r) => r.id === id);
+      if (!dragged) continue;
+      if (dragged.kind === 'folder') {
+        const moved = moveVirtualFolderToParent(nextState, dragged.id, targetFolderId);
+        if (moved.error) {
+          lastError = moved.error;
+          continue;
+        }
+        nextState = moved.state;
+        changed = true;
+      } else if (dragged.kind === 'project' && dragged.project) {
+        nextState = moveVirtualFileToFolder(
+          nextState,
+          { id: dragged.project.id, projectId: dragged.project.id, name: dragged.project.name, format: 'vmp' },
+          targetFolderId
+        );
+        changed = true;
+      } else if (dragged.kind === 'virtual-file') {
+        nextState = moveVirtualFileToFolder(nextState, { id: dragged.id }, targetFolderId);
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      setVfs(nextState);
+      saveVirtualFs(nextState);
+      setFolderError(lastError);
+      if (idsToMove.length > 1) setSelectedIds([]);
+    } else if (lastError) {
+      setFolderError(lastError);
+    }
+  };
+
+  const listItems: FileBrowserListItem[] = rows.map((row) => ({
+    id: row.id,
+    name: row.name,
+    isFolder: row.isFolder,
+    ext: row.ext,
+    modifiedLabel: row.modifiedMs ? formatDateShort(row.modifiedMs) : '—',
+    sizeLabel: row.sizeLabel,
+    thumbnailUrl: row.project?.previewSvg ? svgTextToDataUrl(row.project.previewSvg) : null,
+    canOpenFolder: row.kind === 'folder',
+    canRename: row.kind === 'folder' || row.kind === 'local-file',
+    canDelete: row.kind === 'folder' || row.kind === 'local-file' || row.kind === 'local-dir',
+    canDrag: row.kind === 'folder' || row.kind === 'project' || row.kind === 'virtual-file',
+    canDropHere: row.kind === 'folder',
+    renameTitle: row.kind === 'folder' ? 'Rename Folder (F2)' : 'Rename File (F2)',
+    deleteTitle: row.isFolder ? 'Delete Folder (Del)' : 'Delete File (Del)',
+  }));
 
   return (
     <>
@@ -819,6 +945,7 @@ export const OpenFileDialog: React.FC<OpenFileDialogProps> = ({
         <div
           ref={dialogRef}
           onDragOver={(e) => {
+            if (!e.dataTransfer.types.includes('Files')) return;
             e.preventDefault();
             if (!isDragOver) setIsDragOver(true);
           }}
@@ -826,13 +953,13 @@ export const OpenFileDialog: React.FC<OpenFileDialogProps> = ({
             if (e.currentTarget === e.target) setIsDragOver(false);
           }}
           onDrop={handleDropFiles}
-          className={`w-full max-w-[980px] h-[min(680px,90vh)] rounded-xl border bg-[var(--vm-bg-panel)] text-[var(--vm-text-primary)] shadow-2xl overflow-hidden flex flex-col transition-colors ${
+          className={`vm-cad-dialog w-full max-w-[980px] h-[min(680px,90vh)] rounded-xl border bg-[var(--vm-bg-panel)] text-[var(--vm-text-primary)] shadow-2xl overflow-hidden flex flex-col transition-colors ${
             isDragOver ? 'border-sky-400 ring-2 ring-sky-400/40' : 'border-[var(--vm-border)]'
           }`}
           onClick={(e) => e.stopPropagation()}
         >
           {/* Window Header */}
-          <div className="h-11 px-4 bg-[var(--vm-bg-app)] border-b border-[var(--vm-border)] flex items-center justify-between shrink-0">
+          <div className="vm-cad-dialog-header h-11 px-4 bg-[var(--vm-bg-app)] border-b border-[var(--vm-border)] flex items-center justify-between shrink-0">
             <div className="flex items-center gap-2 min-w-0">
               <FolderOpen className="w-4 h-4 text-sky-400 shrink-0" />
               <h2 id="vm-open-dialog-title" className="text-sm font-semibold truncate">
@@ -893,78 +1020,39 @@ export const OpenFileDialog: React.FC<OpenFileDialogProps> = ({
             </div>
           </div>
 
-          {/* Navigation & Address Bar */}
-          <div className="px-3 py-2 bg-[var(--vm-bg-app)]/70 border-b border-[var(--vm-border)] flex flex-wrap items-center gap-1.5 shrink-0">
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                disabled={!canGoBack}
-                onClick={goBack}
-                title="Back"
-                aria-label="Navigate back"
-                className="h-7 w-7 rounded border border-[var(--vm-border)] flex items-center justify-center text-[var(--vm-text-secondary)] hover:bg-[var(--vm-bg-elevated)] disabled:opacity-35"
-              >
-                <ArrowLeft className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                disabled={!canGoForward}
-                onClick={goForward}
-                title="Forward"
-                aria-label="Navigate forward"
-                className="h-7 w-7 rounded border border-[var(--vm-border)] flex items-center justify-center text-[var(--vm-text-secondary)] hover:bg-[var(--vm-bg-elevated)] disabled:opacity-35"
-              >
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                disabled={!canGoUp}
-                onClick={goUp}
-                title="Up One Folder (Backspace)"
-                aria-label="Up one folder"
-                className="h-7 w-7 rounded border border-[var(--vm-border)] flex items-center justify-center text-[var(--vm-text-secondary)] hover:bg-[var(--vm-bg-elevated)] disabled:opacity-35"
-              >
-                <ArrowUp className="w-3.5 h-3.5" />
-              </button>
-            </div>
-
-            <nav
-              aria-label="Directory Breadcrumb"
-              className="flex-1 min-w-[160px] h-7 px-2 rounded border border-[var(--vm-border)] bg-[var(--vm-bg-panel)] flex items-center gap-1 overflow-x-auto no-scrollbar text-[11px]"
-            >
-              {location.source === 'local' && <HardDrive className="w-3 h-3 text-sky-400 shrink-0 mr-0.5" />}
-              {breadcrumbs.map((c, idx) => (
-                <React.Fragment key={`${idx}-${c.label}`}>
-                  {idx > 0 && <ChevronRight className="w-3 h-3 text-[var(--vm-text-muted)] shrink-0" />}
-                  <button
-                    type="button"
-                    onClick={c.onClick}
-                    className={`px-1 rounded whitespace-nowrap hover:bg-[var(--vm-bg-elevated)] ${
-                      idx === breadcrumbs.length - 1
-                        ? 'font-semibold text-sky-400'
-                        : 'text-[var(--vm-text-secondary)]'
-                    }`}
-                  >
-                    {c.label}
-                  </button>
-                </React.Fragment>
-              ))}
-            </nav>
-
-            {location.source === 'workspace' && (
-              <button
-                type="button"
-                onClick={() => {
-                  setCreatingFolder(true);
-                  setFolderError(null);
-                }}
-                className="h-7 px-2.5 rounded border border-[var(--vm-border)] bg-[var(--vm-bg-panel)] hover:bg-[var(--vm-bg-elevated)] text-[11px] flex items-center gap-1.5"
-              >
-                <FolderPlus className="w-3.5 h-3.5 text-amber-400" />
-                <span className="hidden md:inline">New Folder</span>
-              </button>
-            )}
-
+          <FileBrowserToolbar
+            canGoBack={canGoBack}
+            canGoForward={canGoForward}
+            canGoUp={canGoUp}
+            onBack={goBack}
+            onForward={goForward}
+            onUp={goUp}
+            showLocalIcon={location.source === 'local'}
+            breadcrumbs={breadcrumbs.map((c, idx) => ({
+              key: `${idx}-${c.label}`,
+              label: c.label,
+              active: idx === breadcrumbs.length - 1,
+              onClick: c.onClick,
+              onDropItem:
+                location.source === 'workspace' && idx < breadcrumbs.length - 1
+                  ? (draggedId) => handleMoveItemToFolder(draggedId, c.folderId)
+                  : undefined,
+            }))}
+            onNewFolder={
+              location.source === 'workspace' || location.source === 'local'
+                ? () => {
+                    setCreatingFolder(true);
+                    setRenameTarget(null);
+                    setFolderError(null);
+                  }
+                : undefined
+            }
+            newFolderTitle={
+              location.source === 'local'
+                ? 'Create new folder in open PC directory'
+                : 'Create new workspace folder'
+            }
+          >
             <div className="flex items-center gap-1.5 h-7 px-2 rounded border border-[var(--vm-border)] bg-[var(--vm-bg-panel)]">
               <Search className="w-3 h-3 text-[var(--vm-text-muted)]" />
               <input
@@ -986,7 +1074,7 @@ export const OpenFileDialog: React.FC<OpenFileDialogProps> = ({
                 </button>
               )}
             </div>
-          </div>
+          </FileBrowserToolbar>
 
           {creatingFolder && (
             <div className="px-3 py-2 bg-sky-500/10 border-b border-sky-500/30 flex flex-wrap items-center gap-2 text-xs shrink-0">
@@ -1012,7 +1100,7 @@ export const OpenFileDialog: React.FC<OpenFileDialogProps> = ({
               />
               <button
                 type="button"
-                onClick={handleCreateFolder}
+                onClick={() => void handleCreateFolder()}
                 className="h-7 px-3 rounded bg-sky-600 hover:bg-sky-500 text-white text-xs font-medium"
               >
                 Create
@@ -1025,6 +1113,47 @@ export const OpenFileDialog: React.FC<OpenFileDialogProps> = ({
                 Cancel
               </button>
               {folderError && <span className="text-[11px] text-rose-400">{folderError}</span>}
+            </div>
+          )}
+
+          {renameTarget && (
+            <div className="px-3 py-2 bg-sky-500/10 border-b border-sky-500/30 flex flex-wrap items-center gap-2 text-xs shrink-0">
+              <Pencil className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+              <span className="text-[var(--vm-text-secondary)]">Rename:</span>
+              <input
+                type="text"
+                autoFocus
+                value={renameInput}
+                onChange={(e) => {
+                  setRenameInput(e.target.value);
+                  setRenameError(null);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void handleConfirmRename();
+                  } else if (e.key === 'Escape') {
+                    setRenameTarget(null);
+                  }
+                }}
+                placeholder="New name..."
+                className="h-7 px-2 rounded border border-[var(--vm-border)] bg-[var(--vm-bg-app)] text-xs text-[var(--vm-text-primary)] outline-none focus:border-sky-500"
+              />
+              <button
+                type="button"
+                onClick={() => void handleConfirmRename()}
+                className="h-7 px-3 rounded bg-sky-600 hover:bg-sky-500 text-white text-xs font-medium"
+              >
+                Save Name
+              </button>
+              <button
+                type="button"
+                onClick={() => setRenameTarget(null)}
+                className="h-7 px-2 rounded text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)] text-xs"
+              >
+                Cancel
+              </button>
+              {renameError && <span className="text-[11px] text-rose-400">{renameError}</span>}
             </div>
           )}
 
@@ -1125,6 +1254,40 @@ export const OpenFileDialog: React.FC<OpenFileDialogProps> = ({
                   <HardDrive className="w-3.5 h-3.5 shrink-0 text-sky-400" />
                   <span className="truncate">Browse This PC...</span>
                 </button>
+                {recentFolders.length > 0 && (
+                  <div className="pt-1.5 space-y-0.5">
+                    <div className="px-2 py-0.5 text-[9.5px] font-semibold uppercase tracking-wide text-[var(--vm-text-muted)]">
+                      Recent Folders
+                    </div>
+                    {recentFolders.map((rec) => (
+                      <div key={rec.id} className="group flex items-center gap-0.5">
+                        <button
+                          type="button"
+                          onClick={() => void handleOpenRecentFolder(rec)}
+                          title={`Open recent folder: ${rec.name}`}
+                          className="flex-1 min-w-0 h-6 px-2 rounded text-[11px] flex items-center gap-1.5 text-[var(--vm-text-secondary)] hover:bg-[var(--vm-bg-elevated)] hover:text-[var(--vm-text-primary)]"
+                        >
+                          <Folder className="w-3 h-3 text-amber-400 shrink-0" />
+                          <span className="truncate">{rec.name}</span>
+                        </button>
+                        <button
+                          type="button"
+                          title={`Remove ${rec.name} from recent folders`}
+                          aria-label={`Remove ${rec.name} from recent folders`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void removeRecentLocalFolder(rec.id).then(() =>
+                              listRecentLocalFolders().then(setRecentFolders)
+                            );
+                          }}
+                          className="w-5 h-5 rounded hidden group-hover:flex items-center justify-center text-[var(--vm-text-muted)] hover:text-rose-400 shrink-0"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
                 {hasRecovery && onOpenRecovery && (
                   <button
                     type="button"
@@ -1140,157 +1303,57 @@ export const OpenFileDialog: React.FC<OpenFileDialogProps> = ({
 
             {/* Center File List / Thumbnail Grid */}
             <div className="flex-1 min-w-0 overflow-y-auto bg-[var(--vm-bg-panel)]">
-              {localLoading ? (
-                <div className="h-full flex items-center justify-center text-xs text-[var(--vm-text-muted)]">
-                  Reading folder contents...
-                </div>
-              ) : viewMode === 'list' ? (
-                <table className="w-full text-left text-[11.5px] border-collapse">
-                  <thead className="sticky top-0 z-10 bg-[var(--vm-bg-app)] border-b border-[var(--vm-border)] text-[var(--vm-text-muted)] text-[10.5px]">
-                    <tr>
-                      <th className="py-1.5 px-3 font-medium">
-                        <button type="button" onClick={() => toggleSort('name')} className="inline-flex items-center gap-1 hover:text-[var(--vm-text-primary)]">
-                          <span>Name</span>
-                          {sortField === 'name' && <SortIcon className="w-3 h-3" />}
-                        </button>
-                      </th>
-                      <th className="py-1.5 px-2 font-medium w-20">
-                        <button type="button" onClick={() => toggleSort('type')} className="inline-flex items-center gap-1 hover:text-[var(--vm-text-primary)]">
-                          <span>Type</span>
-                          {sortField === 'type' && <SortIcon className="w-3 h-3" />}
-                        </button>
-                      </th>
-                      <th className="py-1.5 px-2 font-medium w-32 hidden lg:table-cell">
-                        <button type="button" onClick={() => toggleSort('modified')} className="inline-flex items-center gap-1 hover:text-[var(--vm-text-primary)]">
-                          <span>Modified</span>
-                          {sortField === 'modified' && <SortIcon className="w-3 h-3" />}
-                        </button>
-                      </th>
-                      <th className="py-1.5 px-2 font-medium w-24 text-right">
-                        <button type="button" onClick={() => toggleSort('size')} className="inline-flex items-center gap-1 hover:text-[var(--vm-text-primary)] ml-auto">
-                          <span>Size</span>
-                          {sortField === 'size' && <SortIcon className="w-3 h-3" />}
-                        </button>
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[var(--vm-border)]/40">
-                    {rows.map((row) => {
-                      const active = selectedId === row.id;
-                      return (
-                        <tr
-                          key={row.id}
-                          onClick={() => {
-                            setSelectedId(row.id);
-                            if (!row.isFolder) setFilenameInput(row.name);
-                          }}
-                          onDoubleClick={() => void activateRow(row)}
-                          className={`cursor-pointer select-none ${
-                            active
-                              ? 'bg-sky-500/20 text-[var(--vm-text-primary)]'
-                              : 'hover:bg-[var(--vm-bg-elevated)]/60'
-                          }`}
-                        >
-                          <td className="py-2 px-3">
-                            <div className="flex items-center gap-2 min-w-0">
-                              {renderFileGlyph(row.ext, row.isFolder, 'w-4 h-4')}
-                              <span className="truncate font-medium">{row.name}</span>
-                            </div>
-                          </td>
-                          <td className="py-2 px-2 uppercase text-[10px] font-mono text-[var(--vm-text-muted)]">
-                            {row.isFolder ? 'Folder' : row.ext ? `.${row.ext}` : 'File'}
-                          </td>
-                          <td className="py-2 px-2 text-[var(--vm-text-muted)] font-mono text-[10px] hidden lg:table-cell">
-                            {row.modifiedMs ? formatDateShort(row.modifiedMs) : '—'}
-                          </td>
-                          <td className="py-2 px-2 text-right">
-                            {row.kind === 'folder' ? (
-                              <div className="inline-flex items-center gap-1.5">
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    navigateTo({ source: 'workspace', folderId: row.id, localDepth: 0 });
-                                  }}
-                                  className="text-[10px] text-sky-400 hover:underline"
-                                >
-                                  Open
-                                </button>
-                                <button
-                                  type="button"
-                                  title="Delete Folder"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setPendingDeleteFolder({ id: row.id, name: row.name });
-                                  }}
-                                  className="p-0.5 rounded text-[var(--vm-text-muted)] hover:text-rose-400"
-                                >
-                                  <Trash2 className="w-3 h-3" />
-                                </button>
-                              </div>
-                            ) : (
-                              <span className="text-[10px] font-mono text-[var(--vm-text-muted)]">
-                                {row.sizeLabel}
-                              </span>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                    {rows.length === 0 && (
-                      <tr>
-                        <td colSpan={4} className="py-12 px-4 text-center text-xs text-[var(--vm-text-muted)] space-y-2">
-                          <div>No matching files in this location.</div>
-                          <div className="text-[11px]">
-                            Drop files here, open a local folder, or click <strong>Browse This PC...</strong>
-                          </div>
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              ) : (
-                <div className="p-3 grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-                  {rows.map((row) => {
-                    const active = selectedId === row.id;
-                    const thumb = row.project?.previewSvg ? svgTextToDataUrl(row.project.previewSvg) : null;
-                    return (
-                      <button
-                        key={row.id}
-                        type="button"
-                        onClick={() => {
-                          setSelectedId(row.id);
-                          if (!row.isFolder) setFilenameInput(row.name);
-                        }}
-                        onDoubleClick={() => void activateRow(row)}
-                        className={`p-2 rounded-lg border text-left transition-colors ${
-                          active
-                            ? 'border-sky-500 bg-sky-500/15'
-                            : 'border-[var(--vm-border)] bg-[var(--vm-bg-elevated)]/40 hover:bg-[var(--vm-bg-elevated)]'
-                        }`}
-                      >
-                        <div className="aspect-[4/3] rounded bg-[var(--vm-bg-app)] border border-[var(--vm-border)]/60 overflow-hidden flex items-center justify-center mb-1.5">
-                          {thumb ? (
-                            <img src={thumb} alt={row.name} className="w-full h-full object-contain p-1" />
-                          ) : (
-                            renderFileGlyph(row.ext, row.isFolder, 'w-8 h-8')
-                          )}
-                        </div>
-                        <div className="text-[11px] font-medium truncate">{row.name}</div>
-                        <div className="text-[10px] text-[var(--vm-text-muted)] font-mono flex items-center justify-between">
-                          <span>{row.isFolder ? 'FOLDER' : row.ext ? `.${row.ext.toUpperCase()}` : 'FILE'}</span>
-                          <span>{row.sizeLabel}</span>
-                        </div>
-                      </button>
-                    );
-                  })}
-                  {rows.length === 0 && (
-                    <div className="col-span-full py-12 text-center text-xs text-[var(--vm-text-muted)]">
-                      No matching files in this location.
-                    </div>
-                  )}
-                </div>
-              )}
+              <FileBrowserListView
+                items={listItems}
+                viewMode={viewMode}
+                selectedId={selectedId}
+                selectedIds={selectedIds}
+                sortField={sortField}
+                sortDir={sortDir}
+                loading={localLoading}
+                loadingMessage="Reading folder contents..."
+                emptyMessage="No matching files in this location."
+                emptyHint={
+                  <>
+                    Drop files here, open a local folder, or click <strong>Browse This PC...</strong>
+                  </>
+                }
+                onToggleSort={toggleSort}
+                onSelect={(id, modifiers) => {
+                  const row = rows.find((r) => r.id === id);
+                  if (!row) return;
+                  applyRowSelection(
+                    rows.map((r) => r.id),
+                    row.id,
+                    modifiers
+                  );
+                  setSelectedId(row.id);
+                  if (!row.isFolder) setFilenameInput(row.name);
+                }}
+                onActivate={(id) => {
+                  const row = rows.find((r) => r.id === id);
+                  if (row) void activateRow(row);
+                }}
+                onOpenFolder={(id) => navigateTo({ source: 'workspace', folderId: id, localDepth: 0 })}
+                onRename={(id) => {
+                  const row = rows.find((r) => r.id === id);
+                  if (!row) return;
+                  setRenameTarget(row);
+                  setRenameInput(row.name);
+                  setRenameError(null);
+                  setCreatingFolder(false);
+                }}
+                onDelete={(id) => {
+                  const row = rows.find((r) => r.id === id);
+                  if (!row) return;
+                  setPendingDeleteEntry({
+                    kind: row.kind === 'folder' ? 'folder' : row.kind === 'local-dir' ? 'local-dir' : 'local-file',
+                    id: row.id,
+                    name: row.name,
+                  });
+                }}
+                onMoveItemToFolder={handleMoveItemToFolder}
+              />
             </div>
 
             {/* Right File Preview Pane */}
@@ -1386,22 +1449,41 @@ export const OpenFileDialog: React.FC<OpenFileDialogProps> = ({
       </div>
 
       <ConfirmDialog
-        open={Boolean(pendingDeleteFolder)}
-        title="Delete Folder?"
-        message={`Delete folder "${pendingDeleteFolder?.name ?? ''}"? Any files inside will be moved safely to the Workspace root.`}
+        open={Boolean(pendingDeleteEntry)}
+        title={pendingDeleteEntry?.kind === 'local-file' ? 'Delete File?' : 'Delete Folder?'}
+        message={
+          pendingDeleteEntry?.kind === 'folder'
+            ? `Delete folder "${pendingDeleteEntry?.name ?? ''}"? Any files inside will be moved safely to the Workspace root.`
+            : pendingDeleteEntry?.kind === 'local-dir'
+              ? `Permanently delete local folder "${pendingDeleteEntry?.name ?? ''}" and its contents?`
+              : `Permanently delete local file "${pendingDeleteEntry?.name ?? ''}" from this PC folder?`
+        }
         variant="danger"
-        confirmLabel="Delete Folder"
-        onCancel={() => setPendingDeleteFolder(null)}
+        confirmLabel={pendingDeleteEntry?.kind === 'local-file' ? 'Delete File' : 'Delete Folder'}
+        onCancel={() => setPendingDeleteEntry(null)}
         onConfirm={() => {
-          if (pendingDeleteFolder) {
-            const next = deleteVirtualFolder(vfs, pendingDeleteFolder.id);
+          const target = pendingDeleteEntry;
+          setPendingDeleteEntry(null);
+          if (!target) return;
+          if (target.kind === 'folder') {
+            const next = deleteVirtualFolder(vfs, target.id);
             setVfs(next);
             saveVirtualFs(next);
-            if (location.folderId === pendingDeleteFolder.id) {
+            if (location.folderId === target.id) {
               navigateTo({ source: 'workspace', folderId: null, localDepth: 0 });
             }
+            return;
           }
-          setPendingDeleteFolder(null);
+          const activeLocalDir = localStack[localStack.length - 1];
+          if (!activeLocalDir) return;
+          void removeEntryInHandle(activeLocalDir, target.name, target.kind === 'local-dir').then(async (res) => {
+            if (!res.ok) {
+              setFolderError(res.error);
+              return;
+            }
+            if (selectedId === target.id) setSelectedId(null);
+            await readLocalDirectory(activeLocalDir);
+          });
         }}
       />
     </>

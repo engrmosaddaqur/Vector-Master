@@ -15,7 +15,8 @@
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
     "build:assets": "node scripts/generate-assets.mjs",
-    "android:configure": "node scripts/configure-android.mjs"
+    "android:configure": "node scripts/configure-android.mjs",
+    "budget": "node scripts/check-bundle-budget.mjs"
   },
   "dependencies": {
     "@google/genai": "^3.8.0",

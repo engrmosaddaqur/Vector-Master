@@ -1224,7 +1224,9 @@ test('Path Offset, Outline Stroke, Simplify, Blend Interpolation, Text Wrap, Spo
 
   // 8. Artboard Quick-Export & Smooth Slide Transitions Checks
   const canvasText = fs.readFileSync(path.resolve(process.cwd(), 'src/canvas/VectorCanvas.tsx'), 'utf8');
-  assert.ok(canvasText.includes('data-quick-export="png"') && canvasText.includes('data-quick-export="svg"'), 'Artboard header bar must include quick PNG & SVG export buttons');
+  const headerBarsText = fs.readFileSync(path.resolve(process.cwd(), 'src/canvas/ArtboardHeaderBars.tsx'), 'utf8');
+  const artboardUiText = `${canvasText}\n${headerBarsText}`;
+  assert.ok(artboardUiText.includes('data-quick-export="png"') && artboardUiText.includes('data-quick-export="svg"'), 'Artboard header bar must include quick PNG & SVG export buttons');
   const exportText = fs.readFileSync(path.resolve(process.cwd(), 'src/export/exportEngine.ts'), 'utf8');
   assert.ok(exportText.includes('zipSync') && exportText.includes('bundleZip'), 'Export engine must support ZIP batch bundling');
 });
@@ -2338,8 +2340,13 @@ test('Pillar 3 & 4: Live Paint Regions/Flood/Expand, Trim & Minus-Back, Path Pre
 
   // Pro View Modes + Multi-level Isolation UI wiring check
   const canvasText = fs.readFileSync(path.resolve(process.cwd(), 'src/canvas/VectorCanvas.tsx'), 'utf8');
-  assert.ok(canvasText.includes("viewMode === 'outline'") && canvasText.includes("viewMode === 'overprint'"));
-  assert.ok(canvasText.includes('Isolation Mode Breadcrumb Bar') && canvasText.includes('chain.unshift(cur)'));
+  const memoObjText = fs.readFileSync(path.resolve(process.cwd(), 'src/canvas/MemoVectorObject.tsx'), 'utf8');
+  assert.ok(memoObjText.includes("viewMode === 'outline'") && memoObjText.includes("viewMode === 'overprint'"));
+  const isolationText = fs.readFileSync(path.resolve(process.cwd(), 'src/canvas/IsolationBreadcrumbBar.tsx'), 'utf8');
+  assert.ok(
+    canvasText.includes('Isolation Mode Breadcrumb Bar') &&
+      (canvasText.includes('chain.unshift(cur)') || isolationText.includes('chain.unshift(cur)'))
+  );
   const menuRegText = fs.readFileSync(path.resolve(process.cwd(), 'src/engine/menuRegistry.ts'), 'utf8');
   assert.ok(menuRegText.includes('Ctrl+Y') && menuRegText.includes('Outline'));
 });
@@ -3176,13 +3183,17 @@ test('Type tool uses in-place InlineTextEditor with floating formatting controls
   );
 
   const canvasText = fs.readFileSync(path.resolve(root, 'src/canvas/VectorCanvas.tsx'), 'utf8');
+  const memoObjText = fs.readFileSync(path.resolve(root, 'src/canvas/MemoVectorObject.tsx'), 'utf8');
+  const selectionHandlesText = fs.readFileSync(path.resolve(root, 'src/canvas/SelectionHandlesOverlay.tsx'), 'utf8');
+  const contextMenuText = fs.readFileSync(path.resolve(root, 'src/canvas/CanvasContextMenu.tsx'), 'utf8');
+  const combinedCanvasText = `${canvasText}\n${selectionHandlesText}\n${contextMenuText}`;
   assert.ok(canvasText.includes('<InlineTextEditor'), 'VectorCanvas must render InlineTextEditor instead of centered modal');
   assert.ok(canvasText.includes('worldToLocal'), 'VectorCanvas must project world coords to screen coords for in-place edit');
-  assert.ok(canvasText.includes('opacity: editingTextId === obj.id ? 0 : 1'), 'SVG text must hide during non-path in-place edit');
+  assert.ok(memoObjText.includes('opacity: editingTextId === obj.id ? 0 : 1'), 'SVG text must hide during non-path in-place edit');
   assert.ok(canvasText.includes("orig.textBoxMode !== 'area'"), 'Area Type resizing must reflow without scaling fontSize');
   assert.ok(canvasText.includes("'vertical-text'"), 'Vertical Type tool must show vertical-text cursor');
-  assert.ok(canvasText.includes('Overset text — click to auto-fit frame height'), 'Canvas must display red overset [+] indicator');
-  assert.ok(canvasText.includes('Convert to Area Type'), 'Canvas selection & context menu must support Point ↔ Area conversion');
+  assert.ok(combinedCanvasText.includes('Overset text — click to auto-fit frame height'), 'Canvas must display red overset [+] indicator');
+  assert.ok(combinedCanvasText.includes('Convert to Area Type'), 'Canvas selection & context menu must support Point ↔ Area conversion');
   assert.ok(!canvasText.includes('Inline Text Editor Modal'), 'Legacy dark backdrop text modal must be removed');
 
   const helpers = await import('../src/engine/typeToolHelpers');
@@ -3555,7 +3566,12 @@ test('Phase 3: Dockable Panels Schema, Swatches/Layers Upgrades & .vm/.vmpack/.v
   const menuText = fs.readFileSync(path.resolve(root, 'src/engine/menuRegistry.ts'), 'utf8');
   assert.ok(menuText.includes('file:save-vm') && menuText.includes('file:export-vmpack'));
   const appText = fs.readFileSync(path.resolve(root, 'src/App.tsx'), 'utf8');
-  assert.ok(appText.includes('parseVmPackage') && appText.includes('serializeToVmString') && appText.includes('.vmp,.vm,.vmpack'));
+  const saveHelpersText = fs.readFileSync(path.resolve(root, 'src/app/savePayloadHelpers.ts'), 'utf8');
+  assert.ok(
+    appText.includes('parseVmPackage') &&
+      (appText.includes('serializeToVmString') || saveHelpersText.includes('serializeToVmString')) &&
+      appText.includes('.vmp,.vm,.vmpack')
+  );
 });
 
 test('Phase 4: Control Bar & Context-Aware Ribbon Schema, Slot Matrix, Mixed Values & Overflow Priority', async () => {
@@ -6323,7 +6339,8 @@ test('Phase 23: Live App Wiring Verification (Dialogs, Native Bridges & File Ass
   assert.ok(appSrc.includes('<UnifiedExportDialog'));
   assert.ok(appSrc.includes('<CrashRecoveryDialog'));
   assert.ok(appSrc.includes('routeKeyShortcut'));
-  assert.ok(appSrc.includes('packVectorDocToVmPackZip'));
+  const saveHelpersSrc = fs.readFileSync(path.join(process.cwd(), 'src/app/savePayloadHelpers.ts'), 'utf8');
+  assert.ok(appSrc.includes('packVectorDocToVmPackZip') || saveHelpersSrc.includes('packVectorDocToVmPackZip'));
   assert.ok(appSrc.includes('unpackVmPackZipToVectorDoc'));
   assert.ok(mobileSrc.includes('<MobileModifierHud'));
   assert.ok(mobileSrc.includes('TouchStylusGestureEngine'));
@@ -6783,9 +6800,11 @@ test('Local Save Dialogs Support 12 Universal Formats Across Desktop, Android & 
       appSrc.includes('<SaveFileDialog'),
     'App.tsx must route all save actions through universal native dialog + SaveFileDialog'
   );
+  const importHelpersSrc = fs.readFileSync(path.resolve('src/app/importFileHelpers.ts'), 'utf8');
   assert.ok(
     appSrc.includes('.vmp,.vm,.vmpack,.pdf,.ai,.svg,.eps,.dxf,.png,.jpg,.jpeg,.webp,.json') &&
-      appSrc.includes("lower.endsWith('.pdf')") &&
+      (appSrc.includes("lower.endsWith('.pdf')") ||
+        (appSrc.includes('isImportableAssetFilename') && importHelpersSrc.includes("'pdf'"))) &&
       mainCjsSrc.includes("extensions: ['vmp', 'vm', 'vmpack']"),
     'File > Open must expose and import all universal project, vector, print, and raster formats'
   );
@@ -7649,10 +7668,11 @@ test('Master UI/UX Architecture: Virtual FS, Open/Save Dialogs, Toasts, Confirma
   assert.ok(feedbackSrc.includes('export const ToastHost') && feedbackSrc.includes('export const ConfirmDialog') && feedbackSrc.includes('export const SearchableDropdown'));
 
   const openSrc = fs.readFileSync(path.resolve('src/components/OpenFileDialog.tsx'), 'utf8');
-  assert.ok(openSrc.includes('Directory Breadcrumb') && openSrc.includes('New Folder') && openSrc.includes('File type filter'));
+  const toolbarSrc = fs.readFileSync(path.resolve('src/components/FileBrowserToolbar.tsx'), 'utf8');
+  assert.ok(toolbarSrc.includes('Directory Breadcrumb') && toolbarSrc.includes('New Folder') && openSrc.includes('File type filter'));
 
   const saveSrc = fs.readFileSync(path.resolve('src/components/SaveFileDialog.tsx'), 'utf8');
-  assert.ok(saveSrc.includes('Overwrite Existing File?') && saveSrc.includes('New Folder') && saveSrc.includes('getFolderBreadcrumbs'));
+  assert.ok(saveSrc.includes('Overwrite Existing File?') && toolbarSrc.includes('New Folder') && saveSrc.includes('getFolderBreadcrumbs'));
 
   const paletteSrc = fs.readFileSync(path.resolve('src/components/CommandPaletteModal.tsx'), 'utf8');
   assert.ok(paletteSrc.includes('FLATTENED_MENU_COMMANDS_LIST') && paletteSrc.includes('ALL_TOOLS'));
@@ -8382,10 +8402,11 @@ test('Native-style OpenFileDialog: preview helpers, SVG sanitization, sorting, f
 
   // 6. OpenFileDialog component & App wiring assertions
   const dlgSrc = fs.readFileSync(path.resolve('src/components/OpenFileDialog.tsx'), 'utf8');
+  const toolbarSrc = fs.readFileSync(path.resolve('src/components/FileBrowserToolbar.tsx'), 'utf8');
   const previewSrc = fs.readFileSync(path.resolve('src/components/OpenFilePreviewPane.tsx'), 'utf8');
   assert.ok(dlgSrc.includes('useFocusTrap'), 'OpenFileDialog must trap focus');
-  assert.ok(dlgSrc.includes('Navigate back') && dlgSrc.includes('Navigate forward'), 'Must include Back/Forward navigation');
-  assert.ok(dlgSrc.includes('Directory Breadcrumb') && dlgSrc.includes('showDirectoryPicker'), 'Must include breadcrumbs and local directory picker');
+  assert.ok(toolbarSrc.includes('Navigate back') && toolbarSrc.includes('Navigate forward') && dlgSrc.includes('FileBrowserToolbar'), 'Must include Back/Forward navigation');
+  assert.ok(toolbarSrc.includes('Directory Breadcrumb') && dlgSrc.includes('showDirectoryPicker'), 'Must include breadcrumbs and local directory picker');
   assert.ok(dlgSrc.includes('OpenFilePreviewPane') && dlgSrc.includes('svgTextToDataUrl'), 'Must delegate live preview to OpenFilePreviewPane');
   assert.ok(previewSrc.includes('File preview pane') && !previewSrc.includes('dangerouslySetInnerHTML'), 'OpenFilePreviewPane must render accessible, XSS-safe preview pane');
   assert.ok(dlgSrc.includes('Thumbnail grid view') && dlgSrc.includes('Details list view'), 'Must support grid and list views');
@@ -8418,7 +8439,8 @@ test('102. Roadmap Upgrades: TitleMenuBar cleanup, CommandPalette actions, SaveF
 
   // 3. SaveFileDialog native-style parity & App preview wiring
   const saveSrc = fs.readFileSync(path.resolve('src/components/SaveFileDialog.tsx'), 'utf8');
-  assert.ok(saveSrc.includes('Navigate back') && saveSrc.includes('Navigate forward'), 'SaveFileDialog must have Back/Forward history');
+  const toolbarSrc = fs.readFileSync(path.resolve('src/components/FileBrowserToolbar.tsx'), 'utf8');
+  assert.ok(toolbarSrc.includes('Navigate back') && toolbarSrc.includes('Navigate forward') && saveSrc.includes('FileBrowserToolbar'), 'SaveFileDialog must have Back/Forward history');
   assert.ok(saveSrc.includes('showDirectoryPicker'), 'SaveFileDialog must support local folder browsing');
   assert.ok(saveSrc.includes('Thumbnail grid view') && saveSrc.includes('Details list view'), 'SaveFileDialog must toggle grid/list view');
   assert.ok(saveSrc.includes('Overwrite Comparison') && saveSrc.includes('currentPreviewSvg'), 'SaveFileDialog must show preview and overwrite comparison pane');
@@ -8503,6 +8525,543 @@ test('102. Roadmap Upgrades: TitleMenuBar cleanup, CommandPalette actions, SaveF
   // 6. Vite chunk splitting for dialogs
   const viteSrc = fs.readFileSync(path.resolve('vite.config.ts'), 'utf8');
   assert.ok(viteSrc.includes("return 'chunk-dialogs'"), 'vite.config.ts must split dialog modules into chunk-dialogs');
+});
+
+test('103. Final Roadmap: Live Bangla PDF outlining, Drafting Aids card, direct local save, shared directory hook, lazy dialogs & extracted helpers', async () => {
+  // 1. Live HarfBuzz Bangla PDF outlining wired through exportWorker & UnifiedExportDialog
+  const workerSrc = fs.readFileSync(path.resolve('src/export/exportWorker.ts'), 'utf8');
+  const exportDlgSrc = fs.readFileSync(path.resolve('src/components/UnifiedExportDialog.tsx'), 'utf8');
+  assert.ok(
+    workerSrc.includes('outlineBengaliWithHarfBuzz') && workerSrc.includes('req.outlineBengaliWithHarfBuzz ?? true'),
+    'exportWorker must forward outlineBengaliWithHarfBuzz (default true) into PdfLibWriterAdapter'
+  );
+  assert.ok(
+    exportDlgSrc.includes('outlineBengaliWithHarfBuzz') && exportDlgSrc.includes('Outline Bangla text for print'),
+    'UnifiedExportDialog must expose and forward outlineBengaliWithHarfBuzz option'
+  );
+
+  // 2. Drafting Aids card & PERSP chip consistency
+  const coreSrc = fs.readFileSync(path.resolve('src/panels/CoreDesignPanels.tsx'), 'utf8');
+  const rightDockSrc = fs.readFileSync(path.resolve('src/panels/RightDockPanels.tsx'), 'utf8');
+  const appSrc = fs.readFileSync(path.resolve('src/App.tsx'), 'utf8');
+  assert.ok(
+    coreSrc.includes('Drafting Aids') && coreSrc.includes('view && setView'),
+    'PropertiesPanel must render live Drafting Aids card when view/setView are supplied'
+  );
+  assert.ok(
+    rightDockSrc.includes('view={props.view}') && rightDockSrc.includes('setView={props.setView}'),
+    'RightDockPanels must pass view and setView into PropertiesPanel'
+  );
+  assert.ok(
+    appSrc.includes('PERSP') && appSrc.includes('dark:bg-[#0d2b51] dark:border-[#38bdf8] dark:text-[#e6edf6]'),
+    'App status bar must style PERSP and drafting toggles with Blueprint CAD tokens'
+  );
+
+  // 3. Shared directory browser hook & safe direct folder writer
+  const dirHook = await import('../src/hooks/useDirectoryBrowser');
+  assert.equal(dirHook.isValidLocalFilename('poster.svg'), true);
+  assert.equal(dirHook.isValidLocalFilename('design-v2.vmp'), true);
+  for (const bad of ['', '.', '..', '../secret.vmp', 'sub/file.svg', 'sub\\file.svg', 'bad:name.svg']) {
+    assert.equal(dirHook.isValidLocalFilename(bad), false, `Expected invalid filename rejected: ${JSON.stringify(bad)}`);
+  }
+
+  let capturedName = '';
+  let closed = false;
+  let writtenPayload: unknown = null;
+  const mockDir = {
+    kind: 'directory' as const,
+    name: 'MockFolder',
+    values: async function* () {},
+    getFileHandle: async (name: string) => {
+      capturedName = name;
+      return {
+        kind: 'file' as const,
+        name,
+        getFile: async () => new File([''], name),
+        createWritable: async () => ({
+          write: async (data: unknown) => {
+            writtenPayload = data;
+          },
+          close: async () => {
+            closed = true;
+          },
+        }),
+      };
+    },
+  };
+  const okRes = await dirHook.writeFileToDirectoryHandle(mockDir, 'export.svg', '<svg/>', 'image/svg+xml');
+  assert.equal(okRes.ok, true);
+  assert.equal(capturedName, 'export.svg');
+  assert.equal(closed, true);
+  assert.ok(writtenPayload instanceof Blob);
+
+  const badRes = await dirHook.writeFileToDirectoryHandle(mockDir, '../escape.svg', '<svg/>', 'image/svg+xml');
+  assert.equal(badRes.ok, false, 'writeFileToDirectoryHandle must block path traversal filenames');
+
+  // 4. OpenFileDialog & SaveFileDialog share hook + direct Save Here action
+  const openSrc = fs.readFileSync(path.resolve('src/components/OpenFileDialog.tsx'), 'utf8');
+  const saveSrc = fs.readFileSync(path.resolve('src/components/SaveFileDialog.tsx'), 'utf8');
+  assert.ok(openSrc.includes("from '../hooks/useDirectoryBrowser'"), 'OpenFileDialog must use shared useDirectoryBrowser hook');
+  assert.ok(saveSrc.includes("from '../hooks/useDirectoryBrowser'"), 'SaveFileDialog must use shared useDirectoryBrowser hook');
+  assert.ok(saveSrc.includes('Save Here') && saveSrc.includes('targetDirHandle'), 'SaveFileDialog must support direct Save Here into open PC folder');
+
+  // 5. Lazy-loaded dialogs & direct folder save handler in App.tsx
+  assert.ok(appSrc.includes("import('./components/SaveFileDialog')"), 'App.tsx must lazy-load SaveFileDialog');
+  assert.ok(appSrc.includes("import('./components/OpenFileDialog')"), 'App.tsx must lazy-load OpenFileDialog');
+  assert.ok(appSrc.includes("import('./components/CommandPaletteModal')"), 'App.tsx must lazy-load CommandPaletteModal');
+  assert.ok(appSrc.includes('writeFileToDirectoryHandle('), 'App.tsx must handle direct folder saves via writeFileToDirectoryHandle');
+
+  // 6. Cohesive module extractions from VectorCanvas.tsx & App.tsx
+  const canvasSrc = fs.readFileSync(path.resolve('src/canvas/VectorCanvas.tsx'), 'utf8');
+  const memoObjSrc = fs.readFileSync(path.resolve('src/canvas/MemoVectorObject.tsx'), 'utf8');
+  const saveHelpersSrc = fs.readFileSync(path.resolve('src/app/savePayloadHelpers.ts'), 'utf8');
+  assert.ok(canvasSrc.includes("from './MemoVectorObject'") && memoObjSrc.includes('export const MemoVectorObject'), 'VectorCanvas must import extracted MemoVectorObject');
+  assert.ok(canvasSrc.split('\n').length < 10200, 'VectorCanvas.tsx line count should reflect MemoVectorObject extraction');
+  assert.ok(appSrc.includes("from './app/savePayloadHelpers'") && saveHelpersSrc.includes('export async function buildProjectSavePayload'), 'App.tsx must use extracted buildProjectSavePayload helper');
+});
+
+test('104. Polish & Architecture Suite: module shim, Illustrator chunk, CanvasSvgDefs, workspaceHelpers, CAD panel surface, FileBrowserToolbar, local New Folder, mixed Bangla shaping & strict CI E2E', async () => {
+  // 1. Vite module shim & IllustratorPanels chunk split
+  const viteSrc = fs.readFileSync(path.resolve('vite.config.ts'), 'utf8');
+  assert.ok(viteSrc.includes("src/shims/nodeModuleShim.ts"), 'vite.config.ts must alias Node module for harfbuzzjs');
+  assert.ok(viteSrc.includes("return 'chunk-panels-illustrator'"), 'vite.config.ts must split IllustratorPanels into its own chunk');
+  const shim = await import('../src/shims/nodeModuleShim');
+  assert.equal(typeof shim.createRequire, 'function');
+
+  // 2. CanvasSvgDefs & workspaceHelpers extractions
+  const canvasSrc = fs.readFileSync(path.resolve('src/canvas/VectorCanvas.tsx'), 'utf8');
+  const defsSrc = fs.readFileSync(path.resolve('src/canvas/CanvasSvgDefs.tsx'), 'utf8');
+  assert.ok(canvasSrc.includes("from './CanvasSvgDefs'") && defsSrc.includes('export const CanvasSvgDefs'), 'VectorCanvas must use extracted CanvasSvgDefs');
+  assert.ok(canvasSrc.split('\n').length < 9800, 'VectorCanvas.tsx line count should reflect CanvasSvgDefs extraction');
+
+  const wsHelpers = await import('../src/app/workspaceHelpers');
+  assert.deepEqual(
+    wsHelpers.reorderDocumentTabs([{ tabId: 'a' }, { tabId: 'b' }, { tabId: 'c' }], 'c', 'a').map((t) => t.tabId),
+    ['c', 'a', 'b']
+  );
+  assert.equal(wsHelpers.isEditableKeyboardTarget(null), false);
+
+  // 3. Unified Blueprint CAD dark theme surface across all dock panels & dialogs
+  const cssSrc = fs.readFileSync(path.resolve('src/index.css'), 'utf8');
+  const rightDockSrc = fs.readFileSync(path.resolve('src/panels/RightDockPanels.tsx'), 'utf8');
+  assert.ok(cssSrc.includes('.dark .vm-panel-surface') && cssSrc.includes('.dark .vm-cad-dialog'), 'index.css must define unified CAD panel & dialog rules');
+  assert.ok((rightDockSrc.match(/vm-panel-surface/g) ?? []).length >= 4, 'RightDockPanels must apply vm-panel-surface across all panel mounts');
+
+  // 4. Shared FileBrowserToolbar & createDirectoryInHandle
+  const openSrc = fs.readFileSync(path.resolve('src/components/OpenFileDialog.tsx'), 'utf8');
+  const saveSrc = fs.readFileSync(path.resolve('src/components/SaveFileDialog.tsx'), 'utf8');
+  assert.ok(openSrc.includes("from './FileBrowserToolbar'") && saveSrc.includes("from './FileBrowserToolbar'"), 'Open and Save dialogs must share FileBrowserToolbar');
+  assert.ok(saveSrc.includes('createDirectoryInHandle'), 'SaveFileDialog must create subfolders in open local PC folders');
+
+  const dirHook = await import('../src/hooks/useDirectoryBrowser');
+  let createdFolder = '';
+  const mockParent = {
+    kind: 'directory' as const,
+    name: 'Root',
+    values: async function* () {},
+    getDirectoryHandle: async (name: string) => {
+      createdFolder = name;
+      return { kind: 'directory' as const, name, values: async function* () {} };
+    },
+  };
+  const badFolder = await dirHook.createDirectoryInHandle(mockParent, '../evil');
+  assert.equal(badFolder.ok, false);
+  const okFolder = await dirHook.createDirectoryInHandle(mockParent, 'Print Exports');
+  assert.equal(okFolder.ok, true);
+  assert.equal(createdFolder, 'Print Exports');
+
+  // 5. Mixed Bangla + English script run shaping & preview helper + custom font hook
+  const outliner = await import('../src/export/pdfBanglaOutliner');
+  const runs = outliner.splitMixedScriptRuns('বাংলা Design 2026');
+  assert.equal(runs.length, 2, 'Should split into Bengali and Latin runs');
+  assert.equal(runs[0].isBengali, true);
+  assert.equal(runs[1].isBengali, false);
+  assert.equal(outliner.isCustomFontRegistered('NonExistentCustomFont'), false);
+
+  const exportDlgSrc = fs.readFileSync(path.resolve('src/components/UnifiedExportDialog.tsx'), 'utf8');
+  assert.ok(exportDlgSrc.includes('Preview Bangla outlines') && exportDlgSrc.includes('buildBanglaOutlinePreviewSvg'), 'UnifiedExportDialog must include inline Bangla outline QA preview');
+
+  // 6. Strict browser E2E mode in CI
+  const ciSrc = fs.readFileSync(path.resolve('.github/workflows/web-ci.yml'), 'utf8');
+  const e2eSrc = fs.readFileSync(path.resolve('tests/e2e-check.mjs'), 'utf8');
+  assert.ok(ciSrc.includes('--strict-browser') && e2eSrc.includes('--strict-browser'), 'Web CI must enforce strict Playwright browser execution');
+});
+
+test('105. File Browser & Modularity Suite: lazy secondary modals, IndexedDB recent folders, safe rename/delete, FileBrowserListView, SelectionHandlesOverlay, importFileHelpers, interactive Bangla QA & SW v4', async () => {
+  // 1. Lazy-loaded secondary modals routed to chunk-dialogs
+  const appSrc = fs.readFileSync(path.resolve('src/App.tsx'), 'utf8');
+  const viteSrc = fs.readFileSync(path.resolve('vite.config.ts'), 'utf8');
+  for (const modName of [
+    'PreferencesDialog',
+    'CrashRecoveryDialog',
+    'WorkspaceWindowManagerModal',
+    'KeyboardShortcutManagerModal',
+    'SoftProofPanelModal',
+    'StudioModals',
+    'StartWorkspace',
+  ]) {
+    assert.ok(
+      new RegExp(`const\\s+${modName}\\s*=\\s*(?:React\\.)?lazy\\(`).test(appSrc),
+      `App.tsx must lazy-load ${modName}`
+    );
+    assert.ok(viteSrc.includes(modName), `vite.config.ts must route ${modName} into chunk-dialogs`);
+  }
+
+  // 2. IndexedDB recent local folders store gracefully falls back when indexedDB is unavailable
+  const recentStore = await import('../src/storage/recentFoldersStore');
+  assert.deepEqual(await recentStore.listRecentLocalFolders(), []);
+  assert.equal(await recentStore.removeRecentLocalFolder('nonexistent'), false);
+
+  // 3. Safe Rename & Delete helpers validate filenames and protect against collisions
+  const dirHook = await import('../src/hooks/useDirectoryBrowser');
+  const files = new Map<string, Uint8Array>([
+    ['logo.svg', new TextEncoder().encode('<svg/>')],
+    ['existing.svg', new TextEncoder().encode('<svg id="old"/>')],
+  ]);
+  const removedNames: string[] = [];
+  const mockDir = {
+    kind: 'directory' as const,
+    name: 'Projects',
+    values: async function* () {},
+    getFileHandle: async (name: string, opts?: { create?: boolean }) => {
+      if (!files.has(name)) {
+        if (!opts?.create) throw new Error('NotFoundError');
+        files.set(name, new Uint8Array());
+      }
+      return {
+        kind: 'file' as const,
+        name,
+        getFile: async () => {
+          const buf = files.get(name)!;
+          return new File([buf.slice().buffer as ArrayBuffer], name);
+        },
+        createWritable: async () => ({
+          write: async (data: Blob | string | BufferSource) => {
+            if (data instanceof ArrayBuffer) files.set(name, new Uint8Array(data));
+          },
+          close: async () => {},
+        }),
+      };
+    },
+    removeEntry: async (name: string) => {
+      removedNames.push(name);
+      files.delete(name);
+    },
+  };
+  assert.equal((await dirHook.renameFileInHandle(mockDir, '../bad', 'ok.svg')).ok, false);
+  assert.equal((await dirHook.renameFileInHandle(mockDir, 'logo.svg', 'bad:name.svg')).ok, false);
+  assert.equal((await dirHook.renameFileInHandle(mockDir, 'logo.svg', 'existing.svg')).ok, false);
+  const renamed = await dirHook.renameFileInHandle(mockDir, 'logo.svg', 'brand.svg');
+  assert.equal(renamed.ok, true);
+  assert.equal(files.has('brand.svg'), true);
+  assert.equal(files.has('logo.svg'), false);
+  assert.equal((await dirHook.removeEntryInHandle(mockDir, '../evil')).ok, false);
+  assert.equal((await dirHook.removeEntryInHandle(mockDir, 'brand.svg')).ok, true);
+  assert.equal(files.has('brand.svg'), false);
+  assert.ok(removedNames.includes('logo.svg') && removedNames.includes('brand.svg'));
+
+  const vfsMod = await import('../src/storage/virtualFileSystem');
+  const baseVfs = vfsMod.createDefaultVirtualFs();
+  const badRename = vfsMod.renameVirtualFolder(baseVfs, 'fld_exports', 'bad/name');
+  assert.equal(badRename.folder, null);
+  const dupRename = vfsMod.renameVirtualFolder(baseVfs, 'fld_exports', 'Archive');
+  assert.equal(dupRename.folder, null);
+  const okRename = vfsMod.renameVirtualFolder(baseVfs, 'fld_exports', 'Print Ready');
+  assert.equal(okRename.folder?.name, 'Print Ready');
+
+  // 4. Shared FileBrowserListView adopted by OpenFileDialog & SaveFileDialog
+  const openSrc = fs.readFileSync(path.resolve('src/components/OpenFileDialog.tsx'), 'utf8');
+  const saveSrc = fs.readFileSync(path.resolve('src/components/SaveFileDialog.tsx'), 'utf8');
+  assert.ok(
+    openSrc.includes("from './FileBrowserListView'") && saveSrc.includes("from './FileBrowserListView'"),
+    'OpenFileDialog and SaveFileDialog must share FileBrowserListView'
+  );
+  assert.ok(
+    openSrc.includes('Recent Folders') && saveSrc.includes('Recent Folders'),
+    'OpenFileDialog and SaveFileDialog must display Recent Folders sidebar section'
+  );
+  assert.ok(
+    openSrc.includes('renameFileInHandle') && saveSrc.includes('renameFileInHandle'),
+    'OpenFileDialog and SaveFileDialog must support safe local file rename'
+  );
+
+  // 5. SelectionHandlesOverlay & importFileHelpers extractions
+  const canvasSrc = fs.readFileSync(path.resolve('src/canvas/VectorCanvas.tsx'), 'utf8');
+  const overlaySrc = fs.readFileSync(path.resolve('src/canvas/SelectionHandlesOverlay.tsx'), 'utf8');
+  assert.ok(
+    canvasSrc.includes("from './SelectionHandlesOverlay'") && overlaySrc.includes('export const SelectionHandlesOverlay'),
+    'VectorCanvas must render extracted SelectionHandlesOverlay'
+  );
+  assert.ok(canvasSrc.split('\n').length < 9550, 'VectorCanvas.tsx line count should reflect SelectionHandlesOverlay extraction');
+
+  const importHelpers = await import('../src/app/importFileHelpers');
+  assert.equal(importHelpers.isImportableAssetFilename('diagram.SVG'), true);
+  assert.equal(importHelpers.isImportableAssetFilename('project.vmp'), false);
+  assert.ok(appSrc.includes("from './app/importFileHelpers'"), 'App.tsx must use extracted importFileHelpers');
+
+  // 6. Interactive Bangla Export QA controls & SW cache v4 bump
+  const exportDlgSrc = fs.readFileSync(path.resolve('src/components/UnifiedExportDialog.tsx'), 'utf8');
+  assert.ok(
+    exportDlgSrc.includes('Bangla QA test phrase') &&
+      exportDlgSrc.includes('Bangla QA font family') &&
+      exportDlgSrc.includes('getRegisteredCustomFonts'),
+    'UnifiedExportDialog must expose editable Bangla QA text input and font selector'
+  );
+  const swSrc = fs.readFileSync(path.resolve('public/sw.js'), 'utf8');
+  assert.ok(/CACHE_NAME = 'vector-master-offline-v[4-9]\d*'/.test(swSrc), 'public/sw.js must be at CACHE_NAME v4 or newer');
+});
+
+test('106. Dialog chunk split, lazy importers, desktop file browser DnD/keys, Bangla QA v2, canvas/menu extractions, E2E & SW v5', async () => {
+  // 1. Dialog chunk split in vite.config.ts
+  const viteSrc = fs.readFileSync(path.resolve('vite.config.ts'), 'utf8');
+  assert.ok(
+    viteSrc.includes("return 'chunk-file-browser'") &&
+      viteSrc.includes("return 'chunk-start-workspace'") &&
+      viteSrc.includes("return 'chunk-dialogs'"),
+    'vite.config.ts must split dialog bundles into chunk-file-browser, chunk-start-workspace, and chunk-dialogs'
+  );
+
+  // 2. Dynamic imports in importFileHelpers and no static fileImporter/svgInteropValidator in App.tsx
+  const importHelpersSrc = fs.readFileSync(path.resolve('src/app/importFileHelpers.ts'), 'utf8');
+  const appSrc = fs.readFileSync(path.resolve('src/App.tsx'), 'utf8');
+  assert.ok(
+    importHelpersSrc.includes("import('../import/fileImporter')") &&
+      importHelpersSrc.includes("import('../engine/svgInteropValidator')"),
+    'importFileHelpers must lazily import heavy parsers'
+  );
+  assert.ok(
+    !/^import\s+.*from\s+['"]\.\/import\/fileImporter['"]/m.test(appSrc) &&
+      !/^import\s+.*from\s+['"]\.\/engine\/svgInteropValidator['"]/m.test(appSrc),
+    'App.tsx must not statically import fileImporter or svgInteropValidator'
+  );
+
+  // 3. Virtual FS move helpers (with cycle/duplicate protection) + F2/Delete/DnD wiring
+  const vfsMod = await import('../src/storage/virtualFileSystem');
+  const baseVfs = vfsMod.createDefaultVirtualFs();
+  const rootA = vfsMod.createVirtualFolder(baseVfs, null, 'Alpha');
+  assert.ok(!rootA.error, 'Creating Alpha folder should succeed');
+  const rootB = vfsMod.createVirtualFolder(rootA.state, null, 'Beta');
+  assert.ok(!rootB.error, 'Creating Beta folder should succeed');
+  const alphaId = rootB.state.folders.find((f) => f.name === 'Alpha')!.id;
+  const betaId = rootB.state.folders.find((f) => f.name === 'Beta')!.id;
+  const childAlpha = vfsMod.createVirtualFolder(rootB.state, alphaId, 'Child');
+  const childId = childAlpha.state.folders.find((f) => f.name === 'Child')!.id;
+
+  const cycleRes = vfsMod.moveVirtualFolderToParent(childAlpha.state, alphaId, childId);
+  assert.ok(cycleRes.error, 'Moving a folder into its own descendant must be rejected');
+
+  const moveOk = vfsMod.moveVirtualFolderToParent(childAlpha.state, childId, betaId);
+  assert.ok(!moveOk.error, 'Moving Child into Beta should succeed');
+  assert.equal(moveOk.state.folders.find((f) => f.id === childId)?.parentId, betaId);
+
+  const dupFolder = vfsMod.createVirtualFolder(moveOk.state, null, 'Child');
+  const dupId = dupFolder.state.folders.find((f) => f.name === 'Child' && f.parentId === null)!.id;
+  const dupMove = vfsMod.moveVirtualFolderToParent(dupFolder.state, dupId, betaId);
+  assert.ok(dupMove.error, 'Moving duplicate-named folder into same parent must be rejected');
+
+  const movedFileState = vfsMod.moveVirtualFileToFolder(
+    moveOk.state,
+    { id: 'proj_1', projectId: 'proj_1', name: 'Poster', format: 'vmp' },
+    betaId
+  );
+  assert.equal(movedFileState.files.find((f) => f.projectId === 'proj_1')?.folderId, betaId);
+
+  const openSrc = fs.readFileSync(path.resolve('src/components/OpenFileDialog.tsx'), 'utf8');
+  const saveSrc = fs.readFileSync(path.resolve('src/components/SaveFileDialog.tsx'), 'utf8');
+  const listViewSrc = fs.readFileSync(path.resolve('src/components/FileBrowserListView.tsx'), 'utf8');
+  assert.ok(
+    listViewSrc.includes('onMoveItemToFolder') &&
+      openSrc.includes('onMoveItemToFolder') &&
+      saveSrc.includes('onMoveItemToFolder') &&
+      openSrc.includes("e.key === 'F2'") &&
+      saveSrc.includes("e.key === 'F2'") &&
+      openSrc.includes("e.key === 'Delete'") &&
+      saveSrc.includes("e.key === 'Delete'"),
+    'File browser dialogs must wire F2 rename, Delete confirm, and drag-and-drop move'
+  );
+  assert.ok(
+    openSrc.includes('Renaming local PC folders is not supported by browser File System APIs.') &&
+      saveSrc.includes('Renaming local PC folders is not supported by browser File System APIs.'),
+    'File browser dialogs must explain local PC folder rename browser limitation'
+  );
+
+  // 4. Deeper Bangla Print QA controls & standalone SVG formatter
+  const outliner = await import('../src/export/pdfBanglaOutliner');
+  assert.equal(typeof outliner.buildBanglaOutlinePreviewSvg, 'function');
+  const qaSvg = outliner.formatOutlinePreviewAsStandaloneSvg(
+    {
+      paths: ['M 10 10 L 40 10 L 40 40 Z'],
+      viewBox: '0 0 120 40',
+      width: 120,
+      height: 40,
+    },
+    '#112233'
+  );
+  assert.ok(
+    qaSvg.startsWith('<?xml') &&
+      qaSvg.includes('<svg ') &&
+      qaSvg.includes('viewBox="0 0 120 40"') &&
+      qaSvg.includes('fill="#112233"') &&
+      qaSvg.includes('d="M 10 10 L 40 10 L 40 40 Z"'),
+    'formatOutlinePreviewAsStandaloneSvg must emit valid standalone SVG'
+  );
+  const exportDlgSrc = fs.readFileSync(path.resolve('src/components/UnifiedExportDialog.tsx'), 'utf8');
+  assert.ok(
+    exportDlgSrc.includes('outlinePreviewWeight') &&
+      exportDlgSrc.includes('outlinePreviewSize') &&
+      exportDlgSrc.includes('outlineCompareSideBySide') &&
+      exportDlgSrc.includes('Download QA SVG'),
+    'UnifiedExportDialog must include weight, size, side-by-side compare, and Download QA SVG controls'
+  );
+
+  // 5. ArtboardHeaderBars, CanvasContextMenu, and menuActionHelpers extractions
+  const canvasSrc = fs.readFileSync(path.resolve('src/canvas/VectorCanvas.tsx'), 'utf8');
+  assert.ok(
+    canvasSrc.includes("from './ArtboardHeaderBars'") &&
+      canvasSrc.includes("from './CanvasContextMenu'") &&
+      canvasSrc.includes('<ArtboardHeaderBars') &&
+      canvasSrc.includes('<CanvasContextMenu'),
+    'VectorCanvas must render extracted ArtboardHeaderBars and CanvasContextMenu'
+  );
+  assert.ok(
+    canvasSrc.split('\n').length < 9300,
+    `VectorCanvas.tsx line count should reflect header/context-menu extraction (got ${canvasSrc.split('\n').length})`
+  );
+
+  const menuHelpers = await import('../src/app/menuActionHelpers');
+  assert.equal(menuHelpers.resolvePrefsTabFromMenuAction('edit:prefs:units'), 'units');
+  assert.equal(menuHelpers.resolvePrefsTabFromMenuAction('unknown:action'), null);
+  const sampleDoc = createNewDocument({ name: 'Menu Helper Doc', width: 800, height: 600, starterContent: false });
+  const abId = sampleDoc.activeArtboardId;
+  const insideObj = createVectorObject('rect', sampleDoc.activeLayerId, { x: 100, y: 100, width: 100, height: 100 });
+  const outsideObj = createVectorObject('rect', sampleDoc.activeLayerId, { x: 2500, y: 2500, width: 100, height: 100 });
+  sampleDoc.objects[insideObj.id] = insideObj;
+  sampleDoc.objects[outsideObj.id] = outsideObj;
+  sampleDoc.layers[0].objectIds.push(insideObj.id, outsideObj.id);
+  const scopedIds = menuHelpers.getArtboardScopedObjectIds(sampleDoc, abId);
+  assert.deepEqual(scopedIds, [insideObj.id]);
+  assert.ok(appSrc.includes("from './app/menuActionHelpers'"), 'App.tsx must use extracted menuActionHelpers');
+
+  // 6. E2E checks expansion & SW v5 precache asset integrity
+  const e2eSrc = fs.readFileSync(path.resolve('tests/e2e-check.mjs'), 'utf8');
+  assert.ok(
+    e2eSrc.includes('pageerror') &&
+      e2eSrc.includes('Open File Dialog') &&
+      e2eSrc.includes('Bangla QA test phrase') &&
+      e2eSrc.includes('Download QA SVG'),
+    'tests/e2e-check.mjs must cover runtime errors, file browser, and Bangla QA controls'
+  );
+  const swSrc = fs.readFileSync(path.resolve('public/sw.js'), 'utf8');
+  assert.ok(/CACHE_NAME = 'vector-master-offline-v[5-9]\d*'/.test(swSrc), 'public/sw.js must be at CACHE_NAME v5 or newer');
+  const precacheBlock = swSrc.match(/PRECACHE_ASSETS\s*=\s*\[([\s\S]*?)\]/);
+  assert.ok(precacheBlock, 'PRECACHE_ASSETS array must exist in public/sw.js');
+  const assetEntries = [...precacheBlock[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
+  assert.ok(assetEntries.length >= 10, 'PRECACHE_ASSETS should list core offline assets');
+  for (const rel of assetEntries) {
+    if (rel === './' || rel === './index.html') continue;
+    const diskPath = path.resolve('public', rel.replace(/^\.\//, ''));
+    assert.ok(fs.existsSync(diskPath), `Precached asset missing on disk: ${diskPath}`);
+  }
+});
+
+test('107. Bundle isolation & budget gate, shared useFileBrowserState, canvas overlay extractions, Bangla QA presets/warnings & breadcrumb drops', async () => {
+  // 1. Chunk isolation & lazy imports in App.tsx / ArtboardHeaderBars.tsx
+  const viteSrc = fs.readFileSync(path.resolve('vite.config.ts'), 'utf8');
+  assert.ok(
+    viteSrc.includes("return 'chunk-file-importers'") &&
+      viteSrc.includes("return 'chunk-trace-qr'") &&
+      viteSrc.includes("return 'chunk-ai-panel'"),
+    'vite.config.ts must isolate file importers, trace/QR engines, and AI panel chunks'
+  );
+  const appSrc = fs.readFileSync(path.resolve('src/App.tsx'), 'utf8');
+  for (const modPath of [
+    './export/exportEngine',
+    './engine/imageTraceEngine',
+    './engine/qrEngine',
+    './engine/vmPackage',
+    './engine/vmpackZipBridge',
+    './panels/AiAssistantPanel',
+  ]) {
+    const escaped = modPath.replace(/[./]/g, '\\$&');
+    assert.ok(
+      !new RegExp(`^import\\s+.*from\\s+['"]${escaped}['"]`, 'm').test(appSrc),
+      `App.tsx must not statically import ${modPath}`
+    );
+  }
+  const headerBarsSrc = fs.readFileSync(path.resolve('src/canvas/ArtboardHeaderBars.tsx'), 'utf8');
+  assert.ok(
+    !/^import\s+.*from\s+['"]\.\.\/export\/exportEngine['"]/m.test(headerBarsSrc) &&
+      headerBarsSrc.includes("import('../export/exportEngine')"),
+    'ArtboardHeaderBars must dynamically import exportEngine on click'
+  );
+
+  // 2. Automated bundle-size budget script & npm script
+  assert.ok(fs.existsSync(path.resolve('scripts/check-bundle-budget.mjs')), 'scripts/check-bundle-budget.mjs must exist');
+  const pkg = JSON.parse(fs.readFileSync(path.resolve('package.json'), 'utf8'));
+  assert.equal(pkg.scripts?.budget, 'node scripts/check-bundle-budget.mjs');
+
+  // 3. Shared useFileBrowserState helpers (multi-select & up-folder shortcut)
+  const fbHook = await import('../src/hooks/useFileBrowserState');
+  assert.equal(fbHook.isUpFolderShortcut({ key: 'Backspace', altKey: false }), true);
+  assert.equal(fbHook.isUpFolderShortcut({ key: 'ArrowUp', altKey: true }), true);
+  assert.equal(fbHook.isUpFolderShortcut({ key: 'ArrowUp', altKey: false }), false);
+
+  const ordered = ['a', 'b', 'c', 'd'];
+  const single = fbHook.computeBrowserMultiSelection(ordered, [], null, 'b', {});
+  assert.deepEqual(single.nextIds, ['b']);
+  const toggled = fbHook.computeBrowserMultiSelection(ordered, single.nextIds, single.nextAnchorId, 'd', { ctrlKey: true });
+  assert.deepEqual(toggled.nextIds, ['b', 'd']);
+  const untoggled = fbHook.computeBrowserMultiSelection(ordered, toggled.nextIds, toggled.nextAnchorId, 'b', { metaKey: true });
+  assert.deepEqual(untoggled.nextIds, ['d']);
+  const ranged = fbHook.computeBrowserMultiSelection(ordered, ['a'], 'a', 'c', { shiftKey: true });
+  assert.deepEqual(ranged.nextIds, ['a', 'b', 'c']);
+
+  // 4. Canvas overlay extractions
+  const canvasSrc = fs.readFileSync(path.resolve('src/canvas/VectorCanvas.tsx'), 'utf8');
+  assert.ok(
+    canvasSrc.includes("from './IsolationBreadcrumbBar'") &&
+      canvasSrc.includes("from './VertexEditingHud'") &&
+      canvasSrc.includes("from './GuideEditorPopover'") &&
+      canvasSrc.includes('<IsolationBreadcrumbBar') &&
+      canvasSrc.includes('<VertexEditingHud') &&
+      canvasSrc.includes('<GuideEditorPopover'),
+    'VectorCanvas must render extracted IsolationBreadcrumbBar, VertexEditingHud, and GuideEditorPopover'
+  );
+  assert.ok(
+    canvasSrc.split('\n').length < 8950,
+    `VectorCanvas.tsx line count should reflect extracted overlays (got ${canvasSrc.split('\n').length})`
+  );
+
+  // 5. Bangla QA presets, knockout contrast toggle & font fallback warning
+  const exportDlgSrc = fs.readFileSync(path.resolve('src/components/UnifiedExportDialog.tsx'), 'utf8');
+  assert.ok(
+    exportDlgSrc.includes('BANGLA_QA_PRESETS') &&
+      exportDlgSrc.includes('outlineInvertPreview') &&
+      exportDlgSrc.includes('banglaFallbackWarnings') &&
+      exportDlgSrc.includes('White on Dark') &&
+      exportDlgSrc.includes('Conjuncts'),
+    'UnifiedExportDialog must include Bangla QA presets, contrast toggle, and fallback warning banner'
+  );
+
+  // 6. Breadcrumb drop-to-move-up & multi-select wiring across file browser components
+  const toolbarSrc = fs.readFileSync(path.resolve('src/components/FileBrowserToolbar.tsx'), 'utf8');
+  const listViewSrc = fs.readFileSync(path.resolve('src/components/FileBrowserListView.tsx'), 'utf8');
+  const openSrc = fs.readFileSync(path.resolve('src/components/OpenFileDialog.tsx'), 'utf8');
+  const saveSrc = fs.readFileSync(path.resolve('src/components/SaveFileDialog.tsx'), 'utf8');
+  assert.ok(
+    toolbarSrc.includes('onDropItem') &&
+      listViewSrc.includes('selectedIds') &&
+      openSrc.includes('useFileBrowserState') &&
+      saveSrc.includes('useFileBrowserState') &&
+      openSrc.includes('onDropItem') &&
+      saveSrc.includes('onDropItem') &&
+      openSrc.includes('isUpFolderShortcut') &&
+      saveSrc.includes('isUpFolderShortcut'),
+    'File browser dialogs must wire shared hook, multi-select, Alt+Up/Backspace, and breadcrumb drop moves'
+  );
+
+  const swSrc = fs.readFileSync(path.resolve('public/sw.js'), 'utf8');
+  assert.ok(swSrc.includes("CACHE_NAME = 'vector-master-offline-v6'"), 'public/sw.js must bump CACHE_NAME to v6');
 });
 
 async function runAll() {

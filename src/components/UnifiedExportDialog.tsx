@@ -14,6 +14,27 @@ import {
 } from '../export/rasterExporter';
 import { runExportJob } from '../export/exportWorkerClient';
 import type { PdfScope } from '../export/pdfExporter';
+import {
+  type OutlinePreviewResult,
+  buildBanglaOutlinePreviewSvg,
+  containsBengaliScript,
+  formatOutlinePreviewAsStandaloneSvg,
+} from '../export/pdfBanglaOutliner';
+import { getRegisteredCustomFonts } from '../engine/fontOutlineEngine';
+
+const BUNDLED_QA_FONTS = [
+  'Noto Sans Bengali',
+  'Noto Sans',
+  'Plus Jakarta Sans',
+  'DM Sans',
+  'JetBrains Mono',
+] as const;
+
+const BANGLA_QA_PRESETS = [
+  { id: 'mixed', label: 'Mixed BN+EN', text: 'বাংলা প্রিন্ট — Vector QA 2026' },
+  { id: 'conjuncts', label: 'Conjuncts', text: 'বিজ্ঞান ও প্রযুক্তি, ক্ষত্রিয়, স্বাস্থ্য, প্রজ্ঞা' },
+  { id: 'multiline', label: 'Multi-line', text: 'প্রথম লাইন: বাংলা গ্রাফিক্স\nSecond line: Print Ready' },
+] as const;
 
 export type UnifiedExportFormat = 'svg' | 'png' | 'webp' | 'pdf' | 'vmpack';
 
@@ -49,6 +70,15 @@ export const UnifiedExportDialog: React.FC<UnifiedExportDialogProps> = ({
   const [transparentBg, setTransparentBg] = useState<boolean>(true);
   const [pdfDpi, setPdfDpi] = useState<number>(300);
   const [useRasterFallback, setUseRasterFallback] = useState<boolean>(true);
+  const [outlineBengaliWithHarfBuzz, setOutlineBengaliWithHarfBuzz] = useState<boolean>(true);
+  const [showOutlinePreview, setShowOutlinePreview] = useState<boolean>(false);
+  const [outlinePreviewText, setOutlinePreviewText] = useState<string>('বাংলা প্রিন্ট — Vector QA');
+  const [outlinePreviewFont, setOutlinePreviewFont] = useState<string>('Noto Sans Bengali');
+  const [outlinePreviewWeight, setOutlinePreviewWeight] = useState<400 | 700>(400);
+  const [outlinePreviewSize, setOutlinePreviewSize] = useState<number>(24);
+  const [outlineCompareSideBySide, setOutlineCompareSideBySide] = useState<boolean>(true);
+  const [outlineInvertPreview, setOutlineInvertPreview] = useState<boolean>(false);
+  const [outlinePreview, setOutlinePreview] = useState<OutlinePreviewResult | null>(null);
   const [exporting, setExporting] = useState<boolean>(false);
   const [warnings, setWarnings] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -80,6 +110,96 @@ export const UnifiedExportDialog: React.FC<UnifiedExportDialogProps> = ({
   }, [selectedArtboard, includeBleed, doc.bleed, scaleVal]);
 
   const gamutReport = useMemo(() => (open && format === 'pdf' ? analyzeDocumentSoftProof(doc, 'swop-v2') : null), [open, format, doc]);
+
+  const sampleBanglaNode = useMemo(() => {
+    const objs = Object.values(doc.objects);
+    return (
+      objs.find((o) => o.type === 'text' && o.text && containsBengaliScript(o.text)) ??
+      objs.find((o) => o.type === 'text' && o.text?.trim()) ??
+      null
+    );
+  }, [doc.objects]);
+
+  const banglaFallbackWarnings = useMemo(() => {
+    const customSet = new Set(getRegisteredCustomFonts().map((f) => f.family.trim().toLowerCase()));
+    const flagged: string[] = [];
+    for (const o of Object.values(doc.objects)) {
+      if (o.type !== 'text' || !o.text || !containsBengaliScript(o.text)) continue;
+      const fam = (o.fontFamily || '').trim();
+      const lower = fam.toLowerCase();
+      const hasBengaliMetrics =
+        !fam || /bengali|siliguri/i.test(fam) || customSet.has(lower);
+      if (!hasBengaliMetrics) {
+        flagged.push(`${o.name || o.id} (${fam})`);
+      }
+    }
+    return flagged;
+  }, [doc.objects]);
+
+  const qaFontOptions = useMemo(() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const f of BUNDLED_QA_FONTS) {
+      seen.add(f.toLowerCase());
+      list.push(f);
+    }
+    if (sampleBanglaNode?.fontFamily) {
+      const k = sampleBanglaNode.fontFamily.trim().toLowerCase();
+      if (k && !seen.has(k)) {
+        seen.add(k);
+        list.push(sampleBanglaNode.fontFamily.trim());
+      }
+    }
+    for (const cf of getRegisteredCustomFonts()) {
+      const k = cf.family.trim().toLowerCase();
+      if (k && !seen.has(k)) {
+        seen.add(k);
+        list.push(cf.family.trim());
+      }
+    }
+    return list;
+  }, [sampleBanglaNode]);
+
+  React.useEffect(() => {
+    if (!open) return;
+    if (sampleBanglaNode?.text?.trim()) {
+      setOutlinePreviewText(sampleBanglaNode.text.trim());
+    }
+    if (sampleBanglaNode?.fontFamily?.trim()) {
+      setOutlinePreviewFont(sampleBanglaNode.fontFamily.trim());
+    }
+  }, [open, sampleBanglaNode]);
+
+  React.useEffect(() => {
+    if (!open || format !== 'pdf' || !showOutlinePreview || !outlineBengaliWithHarfBuzz) {
+      return;
+    }
+    let cancelled = false;
+    const sampleText = outlinePreviewText.trim() || 'বাংলা প্রিন্ট — Vector QA';
+    const sampleFont = outlinePreviewFont || 'Noto Sans Bengali';
+    void buildBanglaOutlinePreviewSvg(sampleText, sampleFont, outlinePreviewSize, outlinePreviewWeight)
+      .then((res) => {
+        if (!cancelled) setOutlinePreview(res);
+      })
+      .catch(() => {
+        if (!cancelled) setOutlinePreview(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, format, showOutlinePreview, outlineBengaliWithHarfBuzz, outlinePreviewText, outlinePreviewFont, outlinePreviewSize, outlinePreviewWeight]);
+
+  const handleDownloadQaSvg = () => {
+    if (!outlinePreview || outlinePreview.paths.length === 0) return;
+    const svg = formatOutlinePreviewAsStandaloneSvg(
+      outlinePreview,
+      outlineInvertPreview ? '#f8fafc' : '#0f172a'
+    );
+    const bytes = new TextEncoder().encode(svg);
+    const slug = (outlinePreviewFont || 'bangla').toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    void onSaveExportBytes(`bangla-qa-${slug}-${outlinePreviewWeight}.svg`, bytes, 'image/svg+xml');
+    onNotify?.('Downloaded Bangla QA vector outline SVG.');
+  };
 
   if (!open) return null;
 
@@ -170,6 +290,7 @@ export const UnifiedExportDialog: React.FC<UnifiedExportDialogProps> = ({
           colorSpaceHint: doc.colorMode === 'CMYK' ? 'CMYK' : 'sRGB',
         },
         useRasterFallback,
+        outlineBengaliWithHarfBuzz,
       });
       if (!res.ok || res.kind !== 'pdf') {
         throw new Error(res.ok ? 'Unexpected export response' : res.error);
@@ -203,8 +324,8 @@ export const UnifiedExportDialog: React.FC<UnifiedExportDialogProps> = ({
       aria-label="Unified Export Pipeline"
       className="fixed inset-0 z-[65] flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm"
     >
-      <div ref={dialogRef} className="w-full max-w-lg overflow-hidden rounded-xl border border-white/10 bg-neutral-900 text-neutral-100 shadow-2xl">
-        <div className="flex items-center justify-between border-b border-white/10 px-4 py-3">
+      <div ref={dialogRef} className="vm-cad-dialog w-full max-w-lg overflow-hidden rounded-xl border border-white/10 bg-neutral-900 text-neutral-100 shadow-2xl">
+        <div className="vm-cad-dialog-header flex items-center justify-between border-b border-white/10 px-4 py-3">
           <div className="flex items-center gap-2">
             <img src="./icons/icon-64.png" alt="" className="h-5 w-5 object-contain shrink-0" draggable={false} />
             <h2 className="text-sm font-semibold">Export Pipeline</h2>
@@ -373,24 +494,220 @@ export const UnifiedExportDialog: React.FC<UnifiedExportDialogProps> = ({
                     />
                     Rasterize FX Fallback
                   </label>
+                  <label className="flex items-center gap-2 text-neutral-200" title="Converts Bengali conjuncts (juktakkhor) to HarfBuzz vector outlines for identical rendering in every PDF viewer">
+                    <input
+                      type="checkbox"
+                      checked={outlineBengaliWithHarfBuzz}
+                      onChange={(e) => setOutlineBengaliWithHarfBuzz(e.target.checked)}
+                    />
+                    Outline Bangla text for print
+                  </label>
                 </>
               )}
             </div>
           )}
 
           {format === 'pdf' && (
-            <div className="flex items-center justify-between gap-3">
-              <label className="text-neutral-300">Raster Effects DPI</label>
-              <select
-                value={pdfDpi}
-                onChange={(e) => setPdfDpi(Number(e.target.value))}
-                className="rounded border border-white/10 bg-neutral-800 px-2 py-1 text-xs text-neutral-100"
-              >
-                <option value={72}>72 DPI (Screen)</option>
-                <option value={150}>150 DPI (Medium)</option>
-                <option value={300}>300 DPI (Print)</option>
-              </select>
-            </div>
+            <>
+              <div className="flex items-center justify-between gap-3">
+                <label className="text-neutral-300">Raster Effects DPI</label>
+                <select
+                  value={pdfDpi}
+                  onChange={(e) => setPdfDpi(Number(e.target.value))}
+                  className="rounded border border-white/10 bg-neutral-800 px-2 py-1 text-xs text-neutral-100"
+                >
+                  <option value={72}>72 DPI (Screen)</option>
+                  <option value={150}>150 DPI (Medium)</option>
+                  <option value={300}>300 DPI (Print)</option>
+                </select>
+              </div>
+              {outlineBengaliWithHarfBuzz && (
+                <div className="rounded-lg border border-white/10 bg-neutral-950/60 p-2.5 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium text-neutral-200">
+                      Bangla Outline Print QA
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowOutlinePreview((v) => !v)}
+                      className="rounded border border-sky-500/40 bg-sky-500/15 px-2 py-0.5 text-[10.5px] font-medium text-sky-300 hover:bg-sky-500/25"
+                    >
+                      {showOutlinePreview ? 'Hide Preview' : 'Preview Bangla outlines'}
+                    </button>
+                  </div>
+                  {banglaFallbackWarnings.length > 0 && (
+                    <div
+                      role="status"
+                      className="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-1.5 text-[10.5px] text-amber-200 flex items-start gap-1.5"
+                    >
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-300" />
+                      <span>
+                        Bengali text using non-Bengali font will fall back to <strong className="font-semibold">Noto Sans Bengali</strong>:{' '}
+                        {banglaFallbackWarnings.slice(0, 3).join(', ')}
+                        {banglaFallbackWarnings.length > 3 ? ` (+${banglaFallbackWarnings.length - 3} more)` : ''}
+                      </span>
+                    </div>
+                  )}
+                  {showOutlinePreview && (
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap items-center gap-1">
+                        {BANGLA_QA_PRESETS.map((preset) => (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            onClick={() => setOutlinePreviewText(preset.text)}
+                            className={`h-5 px-1.5 rounded border text-[10px] transition-colors ${
+                              outlinePreviewText === preset.text
+                                ? 'border-sky-400 bg-sky-500/20 text-sky-200'
+                                : 'border-white/10 bg-neutral-900 text-neutral-300 hover:bg-neutral-800'
+                            }`}
+                          >
+                            {preset.label}
+                          </button>
+                        ))}
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-[1fr_150px] gap-1.5">
+                        <textarea
+                          rows={outlinePreviewText.includes('\n') ? 2 : 1}
+                          aria-label="Bangla QA test phrase"
+                          value={outlinePreviewText}
+                          onChange={(e) => setOutlinePreviewText(e.target.value)}
+                          placeholder="Type Bangla / English text to test…"
+                          className="rounded border border-white/10 bg-neutral-900 px-2 py-1 text-[11px] text-neutral-100 outline-none focus:border-sky-400 resize-y"
+                        />
+                        <select
+                          aria-label="Bangla QA font family"
+                          value={outlinePreviewFont}
+                          onChange={(e) => setOutlinePreviewFont(e.target.value)}
+                          className="h-7 rounded border border-white/10 bg-neutral-900 px-2 text-[11px] text-neutral-100 outline-none focus:border-sky-400"
+                        >
+                          {qaFontOptions.map((fontName) => (
+                            <option key={fontName} value={fontName}>
+                              {fontName}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px]">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <select
+                            aria-label="Bangla QA font weight"
+                            value={outlinePreviewWeight}
+                            onChange={(e) => setOutlinePreviewWeight(Number(e.target.value) === 700 ? 700 : 400)}
+                            className="h-6 rounded border border-white/10 bg-neutral-900 px-1.5 text-[10.5px] text-neutral-100 outline-none focus:border-sky-400"
+                          >
+                            <option value={400}>Regular (400)</option>
+                            <option value={700}>Bold (700)</option>
+                          </select>
+                          <select
+                            aria-label="Bangla QA font size"
+                            value={outlinePreviewSize}
+                            onChange={(e) => setOutlinePreviewSize(Number(e.target.value) || 24)}
+                            className="h-6 rounded border border-white/10 bg-neutral-900 px-1.5 text-[10.5px] text-neutral-100 outline-none focus:border-sky-400"
+                          >
+                            <option value={18}>18 px</option>
+                            <option value={24}>24 px</option>
+                            <option value={32}>32 px</option>
+                            <option value={44}>44 px</option>
+                          </select>
+                          <label className="inline-flex items-center gap-1 text-neutral-300 cursor-pointer ml-1">
+                            <input
+                              type="checkbox"
+                              checked={outlineCompareSideBySide}
+                              onChange={(e) => setOutlineCompareSideBySide(e.target.checked)}
+                              className="accent-sky-500"
+                            />
+                            <span>Side-by-side</span>
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => setOutlineInvertPreview((v) => !v)}
+                            aria-pressed={outlineInvertPreview}
+                            title="Toggle dark-on-light vs. white-on-dark knockout preview"
+                            className={`h-6 rounded border px-1.5 text-[10px] font-medium transition-colors ${
+                              outlineInvertPreview
+                                ? 'border-sky-400 bg-slate-900 text-slate-100'
+                                : 'border-white/10 bg-neutral-900 text-neutral-300 hover:bg-neutral-800'
+                            }`}
+                          >
+                            {outlineInvertPreview ? 'White on Dark' : 'Dark on Light'}
+                          </button>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={!outlinePreview || outlinePreview.paths.length === 0}
+                          onClick={handleDownloadQaSvg}
+                          className="inline-flex items-center gap-1 h-6 rounded border border-sky-500/40 bg-sky-500/15 px-2 text-[10.5px] font-medium text-sky-300 hover:bg-sky-500/25 disabled:opacity-40"
+                        >
+                          <Download className="w-3 h-3" />
+                          <span>Download QA SVG</span>
+                        </button>
+                      </div>
+                      <div className={outlineCompareSideBySide ? 'grid grid-cols-1 sm:grid-cols-2 gap-2' : ''}>
+                        <div
+                          aria-label="Bangla outline vector preview"
+                          className={`rounded border border-white/10 p-2 overflow-x-auto space-y-1 ${
+                            outlineInvertPreview ? 'bg-slate-950' : 'bg-white'
+                          }`}
+                        >
+                          <div
+                            className={`text-[9px] font-mono uppercase tracking-wide ${
+                              outlineInvertPreview ? 'text-slate-400' : 'text-slate-500'
+                            }`}
+                          >
+                            HarfBuzz Outlines
+                          </div>
+                          {outlinePreview && outlinePreview.paths.length > 0 ? (
+                            <svg
+                              viewBox={outlinePreview.viewBox}
+                              className={outlinePreviewText.includes('\n') ? 'h-20 max-w-full' : 'h-12 max-w-full'}
+                              role="img"
+                              aria-label="Shaped Bangla glyph outlines preview"
+                            >
+                              {outlinePreview.paths.map((d, idx) => (
+                                <path key={idx} d={d} fill={outlineInvertPreview ? '#f8fafc' : '#0f172a'} />
+                              ))}
+                            </svg>
+                          ) : (
+                            <span className={`text-[11px] ${outlineInvertPreview ? 'text-slate-400' : 'text-slate-500'}`}>
+                              Shaping glyph outlines…
+                            </span>
+                          )}
+                        </div>
+                        {outlineCompareSideBySide && (
+                          <div
+                            aria-label="Live browser font comparison"
+                            className={`rounded border border-white/10 p-2 overflow-x-auto space-y-1 ${
+                              outlineInvertPreview ? 'bg-slate-950' : 'bg-white'
+                            }`}
+                          >
+                            <div
+                              className={`text-[9px] font-mono uppercase tracking-wide ${
+                                outlineInvertPreview ? 'text-slate-400' : 'text-slate-500'
+                              }`}
+                            >
+                              Live Browser Text
+                            </div>
+                            <div
+                              style={{
+                                fontFamily: `"${outlinePreviewFont}", "Noto Sans Bengali", sans-serif`,
+                                fontWeight: outlinePreviewWeight,
+                                fontSize: `${Math.min(outlinePreviewSize, 32)}px`,
+                                lineHeight: 1.3,
+                                color: outlineInvertPreview ? '#f8fafc' : '#0f172a',
+                              }}
+                              className="whitespace-pre min-h-[3rem] flex items-center"
+                            >
+                              {outlinePreviewText.trim() || 'বাংলা প্রিন্ট — Vector QA'}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </>
           )}
 
           {format === 'vmpack' && (

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'vector-master-offline-v3';
+const CACHE_NAME = 'vector-master-offline-v6';
 
 // Core startup fonts are precached immediately; all secondary and italic fonts
 // in /fonts/*.ttf are cached on first use by the same-origin cache-first handler below.
@@ -45,6 +45,17 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(req.url);
   if (url.pathname.startsWith('/api/')) return;
+  if (
+    url.pathname.startsWith('/src/') ||
+    url.pathname.startsWith('/node_modules/') ||
+    url.pathname.startsWith('/@vite/') ||
+    url.pathname.startsWith('/@fs/') ||
+    url.pathname.startsWith('/@react-refresh') ||
+    url.searchParams.has('v') ||
+    url.searchParams.has('t')
+  ) {
+    return;
+  }
 
   // Cache-first for fonts, icons, and static assets (same-origin)
   if (

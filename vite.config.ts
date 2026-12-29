@@ -32,6 +32,7 @@ export default defineConfig(({ command }) => {
     resolve: {
       alias: {
         '@': path.resolve(import.meta.dirname, '.'),
+        module: path.resolve(import.meta.dirname, 'src/shims/nodeModuleShim.ts'),
       },
     },
     optimizeDeps: {
@@ -71,7 +72,25 @@ export default defineConfig(({ command }) => {
             if (id.includes('/src/export/exportEngine')) {
               return 'chunk-export-engine';
             }
-            if (id.includes('/src/panels/AdvancedPanels') || id.includes('/src/panels/IllustratorPanels')) {
+            if (
+              id.includes('/src/import/fileImporter') ||
+              id.includes('/src/engine/svgInteropValidator')
+            ) {
+              return 'chunk-file-importers';
+            }
+            if (
+              id.includes('/src/engine/imageTraceEngine') ||
+              id.includes('/src/engine/qrEngine')
+            ) {
+              return 'chunk-trace-qr';
+            }
+            if (id.includes('/src/panels/AiAssistantPanel')) {
+              return 'chunk-ai-panel';
+            }
+            if (id.includes('/src/panels/IllustratorPanels')) {
+              return 'chunk-panels-illustrator';
+            }
+            if (id.includes('/src/panels/AdvancedPanels')) {
               return 'chunk-panels-advanced';
             }
             if (id.includes('/src/panels/CoreDesignPanels')) {
@@ -81,8 +100,25 @@ export default defineConfig(({ command }) => {
               id.includes('/src/components/OpenFileDialog') ||
               id.includes('/src/components/SaveFileDialog') ||
               id.includes('/src/components/OpenFilePreviewPane') ||
+              id.includes('/src/components/FileBrowserToolbar') ||
+              id.includes('/src/components/FileBrowserListView') ||
+              id.includes('/src/hooks/useFileBrowserState') ||
+              id.includes('/src/storage/openFilePreview') ||
+              id.includes('/src/storage/recentFoldersStore')
+            ) {
+              return 'chunk-file-browser';
+            }
+            if (id.includes('/src/components/StartWorkspace')) {
+              return 'chunk-start-workspace';
+            }
+            if (
               id.includes('/src/components/CommandPaletteModal') ||
-              id.includes('/src/storage/openFilePreview')
+              id.includes('/src/components/PreferencesDialog') ||
+              id.includes('/src/components/CrashRecoveryDialog') ||
+              id.includes('/src/components/WorkspaceWindowManagerModal') ||
+              id.includes('/src/components/KeyboardShortcutManagerModal') ||
+              id.includes('/src/components/SoftProofPanelModal') ||
+              id.includes('/src/components/StudioModals')
             ) {
               return 'chunk-dialogs';
             }
