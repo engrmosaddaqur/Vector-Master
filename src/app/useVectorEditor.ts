@@ -115,6 +115,12 @@ import {
   saveProjectToStore,
   scheduleAutosaveRecovery,
 } from '../storage/projectStorage';
+import {
+  type ClipboardTree,
+  cloneSubtreeForPaste,
+  collectObjectTreeFromDoc,
+} from './editorClipboardHelpers';
+import { DEFAULT_TOOL_OPTIONS } from './editorDefaults';
 
 export type DrawMode = 'normal' | 'behind' | 'inside';
 
@@ -168,73 +174,6 @@ export interface ToolOptions {
   shapeBuilderUseFill: boolean;
 }
 
-interface ClipboardTree {
-  roots: string[];
-  objects: Record<string, VectorObject>;
-}
-
-function cloneSubtreeForPaste(
-  tree: ClipboardTree,
-  offset: number
-): { rootIds: string[]; items: VectorObject[] } {
-  const idMap = new Map<string, string>();
-  const allClones: Record<string, VectorObject> = {};
-
-  for (const oldId of Object.keys(tree.objects)) {
-    const src = tree.objects[oldId];
-    const cloned = structuredClone(src);
-    const newId = nextId(src.type === 'group' ? 'grp' : 'obj');
-    idMap.set(oldId, newId);
-    cloned.id = newId;
-    allClones[oldId] = cloned;
-  }
-
-  for (const oldId of Object.keys(allClones)) {
-    const cloned = allClones[oldId];
-    const isRoot = tree.roots.includes(oldId);
-    if (isRoot) {
-      cloned.name = `${cloned.name} Copy`;
-      cloned.x += offset;
-      cloned.y += offset;
-      cloned.parentId = null;
-    } else if (cloned.parentId) {
-      cloned.parentId = idMap.get(cloned.parentId) ?? null;
-    }
-    if (cloned.childrenIds?.length) {
-      cloned.childrenIds = cloned.childrenIds.map((cid) => idMap.get(cid) ?? cid);
-    }
-  }
-
-  return {
-    rootIds: tree.roots.map((rid) => idMap.get(rid)!).filter(Boolean),
-    items: Object.values(allClones),
-  };
-}
-
-function collectObjectTreeFromDoc(
-  selected: VectorObject[],
-  allObjects: Record<string, VectorObject>
-): ClipboardTree {
-  const captured: Record<string, VectorObject> = {};
-  const visit = (obj: VectorObject) => {
-    if (captured[obj.id]) return;
-    captured[obj.id] = structuredClone(obj);
-    if (obj.childrenIds?.length) {
-      for (const cid of obj.childrenIds) {
-        const child = allObjects[cid];
-        if (child) visit(child);
-      }
-    }
-  };
-  for (const root of selected) {
-    visit(root);
-  }
-  return {
-    roots: selected.map((o) => o.id),
-    objects: captured,
-  };
-}
-
 export function useVectorEditor() {
   const [initialDoc] = useState<VectorDocument>(() => {
     const recovered = loadAutosaveRecovery();
@@ -269,55 +208,7 @@ export function useVectorEditor() {
   const [clipboard, setClipboard] = useState<ClipboardTree | null>(null);
 
   const [activeTool, setActiveTool] = useState<ToolId>('select');
-  const [toolOptions, setToolOptions] = useState<ToolOptions>({
-    polygonSides: 6,
-    starSpikes: 5,
-    cornerRadius: 16,
-    smoothTension: 0.35,
-    selectedShapePresetId: 'sh_shield',
-    calloutArrowStyle: 'arrow',
-    repeatRows: 2,
-    repeatCols: 3,
-    repeatGap: 24,
-    strokeWidth: 2,
-    brushSize: 8,
-    defaultFill: '#38BDF8',
-    defaultStroke: '#0F172A',
-    defaultFillNone: false,
-    defaultStrokeNone: false,
-    defaultDashArray: [],
-    defaultLineCap: 'round',
-    defaultOpacity: 1,
-    drawMode: 'normal',
-    qrText: 'https://vectormaster.studio',
-    qrEcc: 'M',
-    qrStyle: 'square',
-    qrMargin: 2,
-    qrFgColor: '#0F172A',
-    qrBgColor: '#FFFFFF',
-    qrTransparentBg: false,
-    qrSize: 220,
-    magicWandTolerance: 22,
-    magicWandMatchStroke: false,
-    symbolPreset: 'sparkle',
-    symbolSize: 56,
-    graphType: 'bar',
-    graphValues: '42, 72, 56, 94',
-    blendSteps: 5,
-    brushTaper: 'none',
-    meshGridSize: 2,
-    eraserSize: 16,
-    vectorGridPattern: 'lines',
-    vectorGridCols: 6,
-    vectorGridRows: 6,
-    vectorGridDotRadius: 4,
-    vectorGridIncludeBorder: true,
-    liquifyMode: 'twirl',
-    liquifyRadius: 36,
-    liquifyStrength: 0.4,
-    shapeBuilderMode: 'merge',
-    shapeBuilderUseFill: false,
-  });
+  const [toolOptions, setToolOptions] = useState<ToolOptions>(() => ({ ...DEFAULT_TOOL_OPTIONS }));
   const drawModeRef = useRef<DrawMode>('normal');
   drawModeRef.current = toolOptions.drawMode;
   const selectedIdsRef = useRef<string[]>([]);

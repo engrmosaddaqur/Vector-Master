@@ -183,6 +183,54 @@ export async function removeRecentLocalFolder(id: string): Promise<boolean> {
 }
 
 /**
+ * Remove all persisted recent local folder handles.
+ */
+export async function clearAllRecentLocalFolders(): Promise<boolean> {
+  const db = await openDb();
+  if (!db) return false;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).clear();
+      tx.oncomplete = () => {
+        db.close();
+        resolve(true);
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve(false);
+      };
+    } catch {
+      db.close();
+      resolve(false);
+    }
+  });
+}
+
+/**
+ * Query the current permission state of a persisted directory handle without
+ * triggering a browser permission prompt.
+ */
+export async function queryFolderPermissionState(
+  handle: FileSystemDirectoryHandle,
+  mode: 'read' | 'readwrite' = 'read',
+): Promise<'granted' | 'prompt' | 'denied' | 'unknown'> {
+  if (!handle) return 'unknown';
+  const permHandle = handle as FileSystemDirectoryHandle & {
+    queryPermission?: (descriptor: { mode: 'read' | 'readwrite' }) => Promise<PermissionState>;
+  };
+  try {
+    if (typeof permHandle.queryPermission === 'function') {
+      const state = await permHandle.queryPermission({ mode });
+      if (state === 'granted' || state === 'prompt' || state === 'denied') return state;
+    }
+    return 'unknown';
+  } catch {
+    return 'unknown';
+  }
+}
+
+/**
  * Verify (and optionally prompt for) permission on a persisted directory handle.
  * Returns `true` when granted, `false` otherwise.
  */

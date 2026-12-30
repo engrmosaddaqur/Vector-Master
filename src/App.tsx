@@ -67,7 +67,7 @@ import { StudioStatusIndicators } from './components/StudioStatusIndicators';
 import { OfflineIndicator } from './components/PWAInstallButton';
 import { useStudioEngines } from './app/useStudioEngines';
 import { openPopoutChannel, PopoutMessage, PopoutStateSnapshot } from './platform/popoutSync';
-import { SOFT_PROOF_PROFILES, SoftProofProfile, analyzeDocumentSoftProof } from './engine/softProofEngine';
+import { SOFT_PROOF_PROFILES, SoftProofProfile, analyzeDocumentSoftProof, clampHexToSafeCmyk } from './engine/softProofEngine';
 const UnifiedExportDialog = lazy(() =>
   import('./components/UnifiedExportDialog').then((m) => ({ default: m.UnifiedExportDialog }))
 );
@@ -99,7 +99,10 @@ import { CommandAndLayoutBar, CommandSuggestion } from './components/CommandAndL
 import { renderDocumentThumbnailSvg } from './export/svgThumbnails';
 import { TitleMenuBar } from './components/TitleMenuBar';
 import { ToolsLayoutMode, ToolsSidebar } from './components/ToolsSidebar';
-import { ExactShapeCreateParams, UniversalToolDialog } from './components/UniversalToolDialog';
+import type { ExactShapeCreateParams } from './components/UniversalToolDialog';
+const UniversalToolDialog = lazy(() =>
+  import('./components/UniversalToolDialog').then((m) => ({ default: m.UniversalToolDialog }))
+);
 import { ExportRibbonState, TraceRibbonState } from './engine/controlBarSchema';
 import { ScreenMode, nextScreenMode } from './engine/toolStateSchema';
 import {
@@ -116,15 +119,11 @@ import {
   getToolDoubleClickAction,
   rememberLastTransform,
 } from './tools/universalToolSystem';
-import { registerCustomFontBuffer } from './engine/fontOutlineEngine';
 import { nextId, shapeToPathData, simplifyPathData } from './engine/pathEngine';
-import { FreeDistortPresetId, buildFreeDistortPresetQuad } from './engine/dynamicWidgetsEngine';
-import { applyNonDestructiveFreeDistort, resetFreeDistortObject } from './engine/liveDistortEngine';
-import { createRichDataGraphObjects, parseDelimitedGraphData } from './engine/universalStudioEngine';
+import type { FreeDistortPresetId } from './engine/dynamicWidgetsEngine';
 import { CollabPeer, CollabRoomClient, applyIdempotentObjectDelete, applyIdempotentObjectUpsert, createUndoOwnerGuard } from './engine/collabClient';
 const StudioCloudToolsModal = lazy(() => import('./components/StudioCloudToolsModal').then((m) => ({ default: m.StudioCloudToolsModal })));
 import { DEFAULT_PERSPECTIVE_SETTINGS } from './engine/perspectiveEngine';
-import { generateVectorGridObjects } from './engine/vectorGridEngine';
 import { resolveShortcutMatch } from './engine/shortcutRegistry';
 import { PathfinderOp } from './engine/booleanOps';
 import {
@@ -1139,17 +1138,20 @@ export default function App() {
     try {
       const stored = await listCustomFonts();
       const families: string[] = [];
-      for (const asset of stored) {
-        const buf = base64ToArrayBuffer(asset.dataBase64);
-        registerCustomFontBuffer(asset.family, buf, asset.weight);
-        if (!families.includes(asset.family)) families.push(asset.family);
-        if (typeof FontFace !== 'undefined' && document.fonts) {
-          try {
-            const face = new FontFace(asset.family, buf, { weight: String(asset.weight) });
-            await face.load();
-            document.fonts.add(face);
-          } catch {
-            // Keep registered outline buffer even if DOM FontFace fails
+      if (stored.length > 0) {
+        const { registerCustomFontBuffer } = await import('./engine/fontOutlineEngine');
+        for (const asset of stored) {
+          const buf = base64ToArrayBuffer(asset.dataBase64);
+          registerCustomFontBuffer(asset.family, buf, asset.weight);
+          if (!families.includes(asset.family)) families.push(asset.family);
+          if (typeof FontFace !== 'undefined' && document.fonts) {
+            try {
+              const face = new FontFace(asset.family, buf, { weight: String(asset.weight) });
+              await face.load();
+              document.fonts.add(face);
+            } catch {
+              // Keep registered outline buffer even if DOM FontFace fails
+            }
           }
         }
       }
@@ -4091,27 +4093,29 @@ export default function App() {
   };
 
   const insertQuickVectorGridToCanvas = () => {
-    const ab = editor.activeArtboard;
-    const w = Math.min(480, Math.max(180, Math.round(ab.width * 0.5)));
-    const h = Math.min(480, Math.max(180, Math.round(ab.height * 0.5)));
-    const res = generateVectorGridObjects({
-      x: Math.round(ab.x + (ab.width - w) / 2),
-      y: Math.round(ab.y + (ab.height - h) / 2),
-      width: w,
-      height: h,
-      pattern: editor.toolOptions.vectorGridPattern,
-      cols: editor.toolOptions.vectorGridCols,
-      rows: editor.toolOptions.vectorGridRows,
-      strokeColor: editor.toolOptions.defaultStroke,
-      strokeWidth: Math.max(1, editor.toolOptions.strokeWidth || 1.5),
-      dotRadius: editor.toolOptions.vectorGridDotRadius,
-      fillColor: editor.toolOptions.defaultFillNone ? editor.toolOptions.defaultStroke : editor.toolOptions.defaultFill,
-      includeBorder: editor.toolOptions.vectorGridIncludeBorder,
-      opacity: editor.toolOptions.defaultOpacity ?? 1,
-      layerId: editor.doc.activeLayerId || editor.doc.layers[0].id,
+    void import('./engine/vectorGridEngine').then(({ generateVectorGridObjects }) => {
+      const ab = editor.activeArtboard;
+      const w = Math.min(480, Math.max(180, Math.round(ab.width * 0.5)));
+      const h = Math.min(480, Math.max(180, Math.round(ab.height * 0.5)));
+      const res = generateVectorGridObjects({
+        x: Math.round(ab.x + (ab.width - w) / 2),
+        y: Math.round(ab.y + (ab.height - h) / 2),
+        width: w,
+        height: h,
+        pattern: editor.toolOptions.vectorGridPattern,
+        cols: editor.toolOptions.vectorGridCols,
+        rows: editor.toolOptions.vectorGridRows,
+        strokeColor: editor.toolOptions.defaultStroke,
+        strokeWidth: Math.max(1, editor.toolOptions.strokeWidth || 1.5),
+        dotRadius: editor.toolOptions.vectorGridDotRadius,
+        fillColor: editor.toolOptions.defaultFillNone ? editor.toolOptions.defaultStroke : editor.toolOptions.defaultFill,
+        includeBorder: editor.toolOptions.vectorGridIncludeBorder,
+        opacity: editor.toolOptions.defaultOpacity ?? 1,
+        layerId: editor.doc.activeLayerId || editor.doc.layers[0].id,
+      });
+      editor.addObjects(res.objects, true, `Generate Vector ${editor.toolOptions.vectorGridPattern} Grid`);
+      editor.setStatusMessage(`Generated ${res.rootGroup.name} (${res.elementCount} vector objects)`);
     });
-    editor.addObjects(res.objects, true, `Generate Vector ${editor.toolOptions.vectorGridPattern} Grid`);
-    editor.setStatusMessage(`Generated ${res.rootGroup.name} (${res.elementCount} vector objects)`);
   };
 
   return (
@@ -4213,29 +4217,37 @@ export default function App() {
               editor.setStatusMessage('Select a vector shape or path first to apply Free Distort.');
               return;
             }
-            const quad = buildFreeDistortPresetQuad(bounds, preset);
-            editor.commitDoc((draft) => {
-              editor.selectedIds.forEach((id) => {
-                const obj = draft.objects[id];
-                if (!obj) return;
-                if (obj.type === 'group' && obj.childrenIds) {
-                  obj.childrenIds.forEach((cid) => {
-                    const c = draft.objects[cid];
-                    if (c) applyNonDestructiveFreeDistort(c, bounds, quad);
-                  });
-                } else {
-                  applyNonDestructiveFreeDistort(obj, bounds, quad);
-                }
-              });
-            }, `Free Distort (${preset})`);
+            void (async () => {
+              const [{ buildFreeDistortPresetQuad }, { applyNonDestructiveFreeDistort }] = await Promise.all([
+                import('./engine/dynamicWidgetsEngine'),
+                import('./engine/liveDistortEngine'),
+              ]);
+              const quad = buildFreeDistortPresetQuad(bounds, preset);
+              editor.commitDoc((draft) => {
+                editor.selectedIds.forEach((id) => {
+                  const obj = draft.objects[id];
+                  if (!obj) return;
+                  if (obj.type === 'group' && obj.childrenIds) {
+                    obj.childrenIds.forEach((cid) => {
+                      const c = draft.objects[cid];
+                      if (c) applyNonDestructiveFreeDistort(c, bounds, quad);
+                    });
+                  } else {
+                    applyNonDestructiveFreeDistort(obj, bounds, quad);
+                  }
+                });
+              }, `Free Distort (${preset})`);
+            })();
           }}
           onResetFreeDistort={() => {
-            editor.commitDoc((draft) => {
-              editor.selectedIds.forEach((id) => {
-                const obj = draft.objects[id];
-                if (obj) resetFreeDistortObject(obj);
-              });
-            }, 'Reset Free Distort');
+            void import('./engine/liveDistortEngine').then(({ resetFreeDistortObject }) => {
+              editor.commitDoc((draft) => {
+                editor.selectedIds.forEach((id) => {
+                  const obj = draft.objects[id];
+                  if (obj) resetFreeDistortObject(obj);
+                });
+              }, 'Reset Free Distort');
+            });
           }}
         >
           {canvasElement}
@@ -4358,27 +4370,7 @@ export default function App() {
                 })();
               }}
               onInsertVectorGrid={() => {
-                const ab = editor.activeArtboard;
-                const w = Math.min(480, Math.max(180, Math.round(ab.width * 0.5)));
-                const h = Math.min(480, Math.max(180, Math.round(ab.height * 0.5)));
-                const res = generateVectorGridObjects({
-                  x: Math.round(ab.x + (ab.width - w) / 2),
-                  y: Math.round(ab.y + (ab.height - h) / 2),
-                  width: w,
-                  height: h,
-                  pattern: editor.toolOptions.vectorGridPattern,
-                  cols: editor.toolOptions.vectorGridCols,
-                  rows: editor.toolOptions.vectorGridRows,
-                  strokeColor: editor.toolOptions.defaultStroke,
-                  strokeWidth: Math.max(1, editor.toolOptions.strokeWidth || 1.5),
-                  dotRadius: editor.toolOptions.vectorGridDotRadius,
-                  fillColor: editor.toolOptions.defaultFillNone ? editor.toolOptions.defaultStroke : editor.toolOptions.defaultFill,
-                  includeBorder: editor.toolOptions.vectorGridIncludeBorder,
-                  opacity: editor.toolOptions.defaultOpacity ?? 1,
-                  layerId: editor.doc.activeLayerId || editor.doc.layers[0].id,
-                });
-                editor.addObjects(res.objects, true, `Generate Vector ${editor.toolOptions.vectorGridPattern} Grid`);
-                editor.setStatusMessage(`Generated ${res.rootGroup.name} (${res.elementCount} vector objects)`);
+                insertQuickVectorGridToCanvas();
               }}
               liveSyncEnabled={editor.liveSyncEnabled}
               onToggleLiveSync={() => editor.setLiveSyncEnabled((v) => !v)}
@@ -4392,73 +4384,83 @@ export default function App() {
                   editor.setStatusMessage('Select a vector shape or path first to apply Free Distort.');
                   return;
                 }
-                const quad = buildFreeDistortPresetQuad(bounds, preset);
-                let count = 0;
-                editor.commitDoc((draft) => {
-                  editor.selectedIds.forEach((id) => {
-                    const obj = draft.objects[id];
-                    if (!obj) return;
-                    if (obj.type === 'group' && obj.childrenIds) {
-                      obj.childrenIds.forEach((cid) => {
-                        const c = draft.objects[cid];
-                        if (c && applyNonDestructiveFreeDistort(c, bounds, quad)) count += 1;
-                      });
-                    } else if (applyNonDestructiveFreeDistort(obj, bounds, quad)) {
-                      count += 1;
-                    }
-                  });
-                }, `Free Distort (${preset})`);
-                editor.setStatusMessage(
-                  count > 0
-                    ? `Applied non-destructive Free Distort (${preset.replace('-', ' ')}) to ${count} object${count === 1 ? '' : 's'}.`
-                    : 'Select a vector shape or path to apply Free Distort.'
-                );
+                void (async () => {
+                  const [{ buildFreeDistortPresetQuad }, { applyNonDestructiveFreeDistort }] = await Promise.all([
+                    import('./engine/dynamicWidgetsEngine'),
+                    import('./engine/liveDistortEngine'),
+                  ]);
+                  const quad = buildFreeDistortPresetQuad(bounds, preset);
+                  let count = 0;
+                  editor.commitDoc((draft) => {
+                    editor.selectedIds.forEach((id) => {
+                      const obj = draft.objects[id];
+                      if (!obj) return;
+                      if (obj.type === 'group' && obj.childrenIds) {
+                        obj.childrenIds.forEach((cid) => {
+                          const c = draft.objects[cid];
+                          if (c && applyNonDestructiveFreeDistort(c, bounds, quad)) count += 1;
+                        });
+                      } else if (applyNonDestructiveFreeDistort(obj, bounds, quad)) {
+                        count += 1;
+                      }
+                    });
+                  }, `Free Distort (${preset})`);
+                  editor.setStatusMessage(
+                    count > 0
+                      ? `Applied non-destructive Free Distort (${preset.replace('-', ' ')}) to ${count} object${count === 1 ? '' : 's'}.`
+                      : 'Select a vector shape or path to apply Free Distort.'
+                  );
+                })();
               }}
               onResetFreeDistort={() => {
-                let resetCount = 0;
-                editor.commitDoc((draft) => {
-                  editor.selectedIds.forEach((id) => {
-                    const obj = draft.objects[id];
-                    if (!obj) return;
-                    if (obj.type === 'group' && obj.childrenIds) {
-                      obj.childrenIds.forEach((cid) => {
-                        const c = draft.objects[cid];
-                        if (c && resetFreeDistortObject(c)) resetCount += 1;
-                      });
-                    } else if (resetFreeDistortObject(obj)) {
-                      resetCount += 1;
-                    }
-                  });
-                }, 'Reset Free Distort');
-                if (resetCount > 0) editor.setStatusMessage(`Restored ${resetCount} distorted object(s) to original shape.`);
+                void import('./engine/liveDistortEngine').then(({ resetFreeDistortObject }) => {
+                  let resetCount = 0;
+                  editor.commitDoc((draft) => {
+                    editor.selectedIds.forEach((id) => {
+                      const obj = draft.objects[id];
+                      if (!obj) return;
+                      if (obj.type === 'group' && obj.childrenIds) {
+                        obj.childrenIds.forEach((cid) => {
+                          const c = draft.objects[cid];
+                          if (c && resetFreeDistortObject(c)) resetCount += 1;
+                        });
+                      } else if (resetFreeDistortObject(obj)) {
+                        resetCount += 1;
+                      }
+                    });
+                  }, 'Reset Free Distort');
+                  if (resetCount > 0) editor.setStatusMessage(`Restored ${resetCount} distorted object(s) to original shape.`);
+                });
               }}
               onUpdateGraphData={(groupId: string, chartType: GraphChartType, valuesCsv: string) => {
                 const existing = editor.doc.objects[groupId];
                 if (!existing || existing.type !== 'group' || !existing.graphData) return;
-                const parsed = parseDelimitedGraphData(valuesCsv || existing.graphData.values.join(', '));
-                const regenerated = createRichDataGraphObjects(
-                  {
-                    chartType,
-                    labels: parsed.labels,
-                    values: parsed.values,
-                    multiSeries: parsed.multiSeries,
-                    seriesNames: parsed.seriesNames,
-                  },
-                  existing.layerId,
-                  { x: existing.x, y: existing.y, width: existing.width, height: existing.height },
-                  existing.opacity ?? 1,
-                  existing.id
-                );
-                editor.commitDoc((draft) => {
-                  const prev = draft.objects[groupId];
-                  if (prev?.childrenIds) {
-                    for (const cid of prev.childrenIds) delete draft.objects[cid];
-                  }
-                  for (const item of regenerated) {
-                    draft.objects[item.id] = item;
-                  }
-                }, 'Update Live Chart Data');
-                editor.setStatusMessage(`Updated chart (${chartType}) with ${parsed.values.length} data points.`);
+                void import('./engine/universalStudioEngine').then(({ createRichDataGraphObjects, parseDelimitedGraphData }) => {
+                  const parsed = parseDelimitedGraphData(valuesCsv || existing.graphData!.values.join(', '));
+                  const regenerated = createRichDataGraphObjects(
+                    {
+                      chartType,
+                      labels: parsed.labels,
+                      values: parsed.values,
+                      multiSeries: parsed.multiSeries,
+                      seriesNames: parsed.seriesNames,
+                    },
+                    existing.layerId,
+                    { x: existing.x, y: existing.y, width: existing.width, height: existing.height },
+                    existing.opacity ?? 1,
+                    existing.id
+                  );
+                  editor.commitDoc((draft) => {
+                    const prev = draft.objects[groupId];
+                    if (prev?.childrenIds) {
+                      for (const cid of prev.childrenIds) delete draft.objects[cid];
+                    }
+                    for (const item of regenerated) {
+                      draft.objects[item.id] = item;
+                    }
+                  }, 'Update Live Chart Data');
+                  editor.setStatusMessage(`Updated chart (${chartType}) with ${parsed.values.length} data points.`);
+                });
               }}
               onOpenVersionHistory={() => setCloudModal({ open: true, tab: 'history' })}
               onOpenLiveRoom={() => setCloudModal({ open: true, tab: 'collab' })}
@@ -5608,8 +5610,10 @@ export default function App() {
         </Suspense>
       )}
 
-      <UniversalToolDialog
-        mode={universalDialog}
+      {universalDialog && (
+        <Suspense fallback={null}>
+          <UniversalToolDialog
+            mode={universalDialog}
         hasSelection={editor.selectedIds.length > 0}
         defaultPolygonSides={editor.toolOptions.polygonSides}
         defaultStarSpikes={editor.toolOptions.starSpikes}
@@ -5727,8 +5731,10 @@ export default function App() {
           editor.addObjects([shape], true, `Create ${params.tool}`);
           editor.setActiveTool('select');
           editor.setStatusMessage(`Created ${params.width}×${params.height}px ${params.tool}`);
-        }}
-      />
+          }}
+        />
+        </Suspense>
+      )}
 
       {studioPrefsOpen && (
         <Suspense fallback={null}>
@@ -5758,6 +5764,71 @@ export default function App() {
             activeArtboardId={editor.activeArtboard.id}
             onClose={() => setUnifiedExportOpen(false)}
             onNotify={(msg) => editor.setStatusMessage(msg)}
+            onFixBanglaFontsToNoto={() => {
+              const bengaliRe = /[\u0980-\u09FF]/;
+              let fixed = 0;
+              editor.commitDoc((draft) => {
+                for (const obj of Object.values(draft.objects)) {
+                  if (obj.type !== 'text' || !obj.text || !bengaliRe.test(obj.text)) continue;
+                  const fam = (obj.fontFamily || '').trim();
+                  if (!fam || /bengali|siliguri/i.test(fam)) continue;
+                  obj.fontFamily = 'Noto Sans Bengali';
+                  fixed += 1;
+                }
+              }, 'Fix Bengali Fonts to Noto Sans Bengali');
+              return fixed;
+            }}
+            onFixMissingFonts={(objectIds, fallbackFont = 'Inter') => {
+              if (objectIds.length === 0) return 0;
+              const idSet = new Set(objectIds);
+              const bengaliRe = /[\u0980-\u09FF]/;
+              let fixed = 0;
+              editor.commitDoc((draft) => {
+                for (const obj of Object.values(draft.objects)) {
+                  if (obj.type !== 'text' || !idSet.has(obj.id)) continue;
+                  const nextFont = obj.text && bengaliRe.test(obj.text) ? 'Noto Sans Bengali' : fallbackFont;
+                  if (obj.fontFamily !== nextFont) {
+                    obj.fontFamily = nextFont;
+                    fixed += 1;
+                  }
+                }
+              }, 'Replace Missing Fonts');
+              return fixed;
+            }}
+            onSelectFlaggedObjects={(ids) => {
+              if (ids.length === 0) return;
+              editor.setSelectedIds(ids);
+              setUnifiedExportOpen(false);
+              editor.setStatusMessage(
+                `Selected ${ids.length} flagged object${ids.length === 1 ? '' : 's'} for inspection`
+              );
+            }}
+            onClampOutOfGamut={(profile) => {
+              const report = analyzeDocumentSoftProof(editor.doc, profile);
+              if (report.issues.length === 0) return 0;
+              const inkLimit = SOFT_PROOF_PROFILES[profile].inkLimit;
+              let clampedCount = 0;
+              editor.commitDoc((draft) => {
+                for (const issue of report.issues) {
+                  const obj = draft.objects[issue.objectId];
+                  if (!obj) continue;
+                  if (issue.channel === 'fill' && obj.fill?.type === 'solid' && obj.fill.color) {
+                    const nextHex = clampHexToSafeCmyk(obj.fill.color, inkLimit).safeHex;
+                    if (nextHex.toUpperCase() !== obj.fill.color.toUpperCase()) {
+                      obj.fill.color = nextHex;
+                      clampedCount += 1;
+                    }
+                  } else if (issue.channel === 'stroke' && obj.stroke?.type === 'solid' && obj.stroke.color) {
+                    const nextHex = clampHexToSafeCmyk(obj.stroke.color, inkLimit).safeHex;
+                    if (nextHex.toUpperCase() !== obj.stroke.color.toUpperCase()) {
+                      obj.stroke.color = nextHex;
+                      clampedCount += 1;
+                    }
+                  }
+                }
+              }, `Clamp Colors to Safe ${profile.toUpperCase()}`);
+              return clampedCount;
+            }}
             onSaveExportBytes={async (fileName, bytes, mimeType) => {
               const extMatch = fileName.match(/\.([a-z0-9]+)$/i);
               const ext = extMatch ? extMatch[1].toLowerCase() : 'bin';

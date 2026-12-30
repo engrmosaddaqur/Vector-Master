@@ -267,12 +267,20 @@ async function checkPlaywrightIfAvailable() {
       await page.waitForSelector('text=Document Health Inspector', { timeout: 5000 });
       await page.keyboard.press('Escape');
 
-      // 5. Lazy-loaded OpenFileDialog sanity check (Ctrl+O) + New Folder / Rename / Cancel flow
+      // 5. Lazy-loaded OpenFileDialog sanity check (Ctrl+O) + New Folder / Rename / Cancel + Multi-select / Select All
       await page.keyboard.press('Control+o');
       await page.waitForSelector('[aria-label="Open File Dialog"]', { timeout: 5000 });
       const openPreviewVisible = await page.locator('[aria-label="File preview pane"]').count();
       if (openPreviewVisible === 0) {
         throw new Error('OpenFileDialog preview pane did not render');
+      }
+      await page.locator('[aria-label="Open File Dialog"]').click({ position: { x: 420, y: 260 } }).catch(() => {});
+      await page.keyboard.press('Control+a');
+      await page.waitForTimeout(150);
+      const selectAllBtnCount = await page.locator('[aria-label="Open File Dialog"] >> text=Select All').count();
+      const selectedBadgeCount = await page.locator('[aria-label="Open File Dialog"] >> text=/\\d+ selected/').count();
+      if (selectAllBtnCount === 0 && selectedBadgeCount === 0) {
+        throw new Error('OpenFileDialog missing Select All / multi-select controls');
       }
       const renameBtn = page.locator('button[title*="Rename"]').first();
       if ((await renameBtn.count()) > 0) {
@@ -286,33 +294,122 @@ async function checkPlaywrightIfAvailable() {
 
       // 6. Lazy-loaded SaveFileDialog sanity check (Ctrl+Shift+S or Save As button)
       await page.keyboard.press('Control+Shift+S');
-      const saveOpened = await page
+      let saveOpened = await page
         .waitForSelector('#vm-save-format-select', { timeout: 2500 })
         .then(() => true)
         .catch(() => false);
-      if (saveOpened) {
-        await page.keyboard.press('Escape');
-      } else {
+      if (!saveOpened) {
         const saveAsBtn = page.locator('text=Save As').first();
         if ((await saveAsBtn.count()) > 0) {
           await saveAsBtn.click();
-          await page.waitForSelector('#vm-save-format-select', { timeout: 5000 }).catch(() => {});
-          await page.keyboard.press('Escape');
+          saveOpened = await page
+            .waitForSelector('#vm-save-format-select', { timeout: 5000 })
+            .then(() => true)
+            .catch(() => false);
         }
       }
+      if (saveOpened) {
+        const saveHasSelectAllOrEmpty =
+          (await page.locator('text=Select All').count()) > 0 ||
+          (await page.locator('text=Empty folder').count()) > 0 ||
+          (await page.locator('#vm-save-filename-input').count()) > 0;
+        if (!saveHasSelectAllOrEmpty) {
+          throw new Error('SaveFileDialog missing expected file browser controls');
+        }
+        const recentSectionCount = await page.locator('text=Recent Folders').count();
+        if (recentSectionCount > 0) {
+          const statusDotCount = await page
+            .locator('[aria-label="Ready"], [aria-label="Reconnect needed"], [aria-label="Status unknown"]')
+            .count();
+          if (statusDotCount === 0) {
+            throw new Error('SaveFileDialog Recent Folders section missing permission status indicator');
+          }
+        }
+        // Optional Rename button check when a single renamable folder is selected
+        const renameBtn = page.locator('button[title="Rename selected item (F2)"]');
+        if ((await renameBtn.count()) > 0) {
+          await renameBtn.first().click();
+          const renameInput = page.locator('input[placeholder="New name..."]').first();
+          if ((await renameInput.count()) > 0) {
+            await renameInput.press('Escape');
+          }
+        }
+        await page.keyboard.press('Escape');
+      }
 
-      // 6b. Unified Export dialog Bangla Outline QA controls check
+      // 6b. Unified Export dialog Bangla Outline QA & Print Preflight strip check
       await page.keyboard.press('Control+Shift+E');
       const exportOpened = await page
-        .waitForSelector('[aria-label="Bangla QA test phrase"]', { timeout: 2500 })
+        .waitForSelector('[aria-label="Print Preflight Summary"]', { timeout: 2500 })
         .then(() => true)
         .catch(() => false);
       if (exportOpened) {
-        const qaControlsPresent =
-          (await page.locator('[aria-label="Bangla QA font family"]').count()) > 0 &&
-          (await page.locator('text=Download QA SVG').count()) > 0;
-        if (!qaControlsPresent) {
-          throw new Error('UnifiedExportDialog missing expected Bangla QA controls');
+        const preflightEl = page.locator('[aria-label="Print Preflight Summary"]');
+        const preflightText = (await preflightEl.textContent()) || '';
+        if (!preflightText.includes('Print Preflight') || (!preflightText.includes('BN ready') && !preflightText.includes('No BN text'))) {
+          throw new Error(`UnifiedExportDialog Print Preflight strip missing expected indicators: ${preflightText}`);
+        }
+        // Format-switching verification on Print Preflight Summary
+        const svgTab = page.locator('button:has-text("SVG")').first();
+        if ((await svgTab.count()) > 0) {
+          await svgTab.click();
+          const svgPreflight = (await preflightEl.textContent()) || '';
+          if (!svgPreflight.includes('Vector SVG')) {
+            throw new Error(`Print Preflight strip did not update for SVG format: ${svgPreflight}`);
+          }
+        }
+        const vmpackTab = page.locator('button:has-text(".vmpack")').first();
+        if ((await vmpackTab.count()) > 0) {
+          await vmpackTab.click();
+          const packPreflight = (await preflightEl.textContent()) || '';
+          if (!packPreflight.includes('ZIP archive')) {
+            throw new Error(`Print Preflight strip did not update for .vmpack format: ${packPreflight}`);
+          }
+        }
+        const pdfTab = page.locator('button:has-text("PDF")').first();
+        if ((await pdfTab.count()) > 0) {
+          await pdfTab.click();
+        }
+        const gamutBtn = preflightEl.locator('button:has-text("out-of-gamut")');
+        if ((await gamutBtn.count()) > 0) {
+          await gamutBtn.click();
+          await page.waitForSelector('[aria-label="CMYK Gamut Issues"]', { timeout: 2000 });
+          if ((await page.locator('text=Clamp to Safe CMYK').count()) === 0) {
+            throw new Error('CMYK Gamut Issues drawer missing Clamp to Safe CMYK button');
+          }
+        }
+        const presetInputVisible = await page.locator('[aria-label="Export preset name"]').count();
+        const savePresetVisible = await page.locator('button:has-text("Save Preset")').count();
+        if (presetInputVisible === 0 || savePresetVisible === 0) {
+          throw new Error('UnifiedExportDialog missing Export Presets input or Save Preset button');
+        }
+        const preflightBtn = preflightEl.locator('button:has-text("preflight"), button:has-text("notice")').first();
+        if ((await preflightBtn.count()) > 0) {
+          await preflightBtn.click();
+          await page.waitForSelector('[aria-label="Export Preflight Issues"]', { timeout: 2000 });
+          const copyJsonVisible = await page.locator('button:has-text("Copy Preflight JSON")').count();
+          const downloadJsonVisible = await page.locator('button:has-text("Download Preflight JSON")').count();
+          if (copyJsonVisible === 0 || downloadJsonVisible === 0) {
+            throw new Error('Export Preflight Issues drawer missing Copy/Download Preflight JSON buttons');
+          }
+        }
+        const qaToggle = page.locator('text=Preview Bangla outlines').first();
+        if ((await qaToggle.count()) > 0) {
+          await qaToggle.click();
+          await page.waitForSelector('[aria-label="Bangla QA test phrase"]', { timeout: 2500 }).catch(() => {});
+          const qaControlsPresent =
+            (await page.locator('[aria-label="Bangla QA font family"]').count()) > 0 &&
+            (await page.locator('text=Download QA SVG').count()) > 0 &&
+            (await page.locator('text=Copy QA SVG').count()) > 0 &&
+            (await page.locator('text=Checkerboard').count()) > 0;
+          if (!qaControlsPresent) {
+            throw new Error('UnifiedExportDialog missing expected Bangla QA controls');
+          }
+        }
+        if (preflightText.includes('BN ready') && (await page.locator('text=Fix All to Noto Sans Bengali').count()) > 0) {
+          if ((await page.locator('text=Select Flagged').count()) === 0) {
+            throw new Error('UnifiedExportDialog flagged Bangla text missing Select Flagged button');
+          }
         }
         await page.keyboard.press('Escape');
       }

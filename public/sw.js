@@ -1,4 +1,4 @@
-const CACHE_NAME = 'vector-master-offline-v6';
+const CACHE_NAME = 'vector-master-offline-v12';
 
 // Core startup fonts are precached immediately; all secondary and italic fonts
 // in /fonts/*.ttf are cached on first use by the same-origin cache-first handler below.

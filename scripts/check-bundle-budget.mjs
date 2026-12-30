@@ -9,7 +9,10 @@ const ASSETS_DIR = path.resolve(process.cwd(), 'dist/assets');
 
 export const CHUNK_BUDGETS_KB = {
   index: 1550,
+  exportWorker: 2250,
+  'chunk-export-pdf': 2150,
   'chunk-export-engine': 850,
+  'chunk-ai-panel': 800,
   'chunk-dialogs': 340,
   'chunk-file-browser': 260,
   'chunk-start-workspace': 290,
@@ -17,6 +20,10 @@ export const CHUNK_BUDGETS_KB = {
   'chunk-panels-core': 320,
   'chunk-panels-advanced': 260,
   'chunk-panels-illustrator': 200,
+  'vendor-pdfjs': 900,
+  'vendor-react': 620,
+  'vendor-html2canvas': 380,
+  'vendor-canvg': 380,
 };
 
 function runBudgetCheck() {

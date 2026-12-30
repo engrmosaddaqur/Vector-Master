@@ -21,8 +21,19 @@ import { applyEraserStrokeToDoc } from '../engine/eraserEngine';
 import { buildFontFeatureStyleStrings, wrapTextLines } from '../engine/fontOutlineEngine';
 import { ArtboardHeaderBars } from './ArtboardHeaderBars';
 import { CanvasContextMenu } from './CanvasContextMenu';
+import { CanvasObjectGizmosOverlay } from './CanvasObjectGizmosOverlay';
+import { CanvasPrepressOverlays } from './CanvasPrepressOverlays';
+import { FreeDistortQuadOverlay } from './FreeDistortQuadOverlay';
+import { GradientMeshGizmosOverlay } from './GradientMeshGizmosOverlay';
 import { GuideEditorPopover, type GuideEditorState } from './GuideEditorPopover';
 import { IsolationBreadcrumbBar } from './IsolationBreadcrumbBar';
+import { LiveCornerWidgetsOverlay } from './LiveCornerWidgetsOverlay';
+import { LiveMeasureOverlay } from './LiveMeasureOverlay';
+import { LiveShapeWidgetsOverlay } from './LiveShapeWidgetsOverlay';
+import { LiveTelemetryHud } from './LiveTelemetryHud';
+import { MeasureActionCard } from './MeasureActionCard';
+import { PenFinishHud } from './PenFinishHud';
+import { TouchTypeHud } from './TouchTypeHud';
 import { VertexEditingHud } from './VertexEditingHud';
 import {
   computeCatmullRomHandles,
@@ -68,11 +79,6 @@ import {
   computeRepeatRadiusFromDrag,
   computeStarInnerRatioFromDrag,
   computeStarSpikesFromDrag,
-  getLiveCornerWidgetPositions,
-  getPolygonSidesWidgetPosition,
-  getRepeatRadiusWidgetPosition,
-  getStarInnerRadiusWidgetPosition,
-  getStarSpikesWidgetPosition,
   RectCornerKey,
 } from '../engine/dynamicWidgetsEngine';
 import {
@@ -6716,179 +6722,27 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                 );
               })()}
 
-            {/* Live Measure & Dimension Overlay */}
-            {(() => {
-              const m =
-                drag.kind === 'measure' || drag.kind === 'dimension'
-                  ? { start: drag.startWorld, end: drag.currWorld }
-                  : activeTool === 'measure'
-                    ? lastMeasure
-                    : null;
-              if (!m) return null;
-              const dx = m.end.x - m.start.x;
-              const dy = m.end.y - m.start.y;
-              const dist = Math.hypot(dx, dy);
-              if (dist < 1) return null;
-              const midX = (m.start.x + m.end.x) / 2;
-              const midY = (m.start.y + m.end.y) / 2;
-              const sw = 1.6 / view.zoom;
-              const isDim = drag.kind === 'dimension';
-              const accent = isDim ? '#0EA5E9' : '#F59E0B';
-              const measLabel = isDim ? formatDimensionMeasurement(m.start.x, m.start.y, m.end.x, m.end.y, doc.units).label : `${Math.round(dist)} px`;
-              return (
-                <g pointerEvents="none">
-                  {/* Delta X / Delta Y right-triangle guides */}
-                  <polyline
-                    points={`${m.start.x},${m.start.y} ${m.end.x},${m.start.y} ${m.end.x},${m.end.y}`}
-                    fill="none"
-                    stroke="rgba(56,189,248,0.45)"
-                    strokeWidth={1 / view.zoom}
-                    strokeDasharray={`${4 / view.zoom} ${3 / view.zoom}`}
-                  />
-                  <line
-                    x1={m.start.x}
-                    y1={m.start.y}
-                    x2={m.end.x}
-                    y2={m.end.y}
-                    stroke={accent}
-                    strokeWidth={sw}
-                    markerStart="url(#mk_circle)"
-                    markerEnd="url(#mk_circle)"
-                  />
-                  <rect
-                    x={midX - 42 / view.zoom}
-                    y={midY - 22 / view.zoom}
-                    width={84 / view.zoom}
-                    height={16 / view.zoom}
-                    rx={3 / view.zoom}
-                    fill="#0F172A"
-                    stroke={accent}
-                    strokeWidth={1 / view.zoom}
-                  />
-                  <text
-                    x={midX}
-                    y={midY - 11 / view.zoom}
-                    textAnchor="middle"
-                    fill={isDim ? '#E0F2FE' : '#FDE68A'}
-                    fontSize={10 / view.zoom}
-                    fontFamily="JetBrains Mono, monospace"
-                    fontWeight={600}
-                  >
-                    {measLabel}
-                  </text>
-                </g>
-              );
-            })()}
+            <LiveMeasureOverlay
+              doc={doc}
+              activeTool={activeTool}
+              zoom={view.zoom}
+              dragKind={drag.kind}
+              dragStartWorld={
+                drag.kind === 'measure' || drag.kind === 'dimension' ? drag.startWorld : undefined
+              }
+              dragCurrWorld={
+                drag.kind === 'measure' || drag.kind === 'dimension' ? drag.currWorld : undefined
+              }
+              lastMeasure={lastMeasure}
+            />
 
-            {/* Flattener Preview Live Highlight Overlay */}
-            {view.flattenerPreview?.enabled && view.flattenerPreview.highlight !== 'none' && !view.presentationMode && (() => {
-              const mode = view.flattenerPreview.highlight;
-              return (
-                <g pointerEvents="none">
-                  {Object.values(doc.objects).map((o) => {
-                    if (!o.visible) return null;
-                    const isTrans = o.opacity < 0.999 || o.blendMode !== 'normal' || Boolean(o.opacityMask?.enabled);
-                    const isRaster = Boolean(
-                      o.effects?.dropShadow?.enabled ||
-                        o.effects?.innerShadow?.enabled ||
-                        o.effects?.glow?.enabled ||
-                        o.effects?.blur?.enabled ||
-                        o.liveEffects?.some((fx) => fx.enabled && fx.type.startsWith('3d-'))
-                    );
-                    const isOverprint = Boolean(o.overprintFill || o.overprintStroke);
-                    const hit =
-                      (mode === 'transparent' && isTrans) ||
-                      (mode === 'raster-affected' && isRaster) ||
-                      (mode === 'overprint' && isOverprint) ||
-                      (mode === 'all-affected' && (isTrans || isRaster || isOverprint));
-                    if (!hit) return null;
-                    const color = isOverprint ? '#0EA5E9' : isRaster ? '#F59E0B' : '#EF4444';
-                    return (
-                      <rect
-                        key={`fp_${o.id}`}
-                        x={o.x}
-                        y={o.y}
-                        width={Math.max(4, o.width)}
-                        height={Math.max(4, o.height)}
-                        fill={color}
-                        fillOpacity={0.28}
-                        stroke={color}
-                        strokeWidth={1.6 / view.zoom}
-                      />
-                    );
-                  })}
-                </g>
-              );
-            })()}
-
-            {/* Print Tiling Printable Area Overlay */}
-            {(view.showPrintTiling || activeTool === 'print-tiling') && !view.presentationMode && (() => {
-              const pOrig = view.printTileOrigin ?? { x: activeArtboard.x, y: activeArtboard.y };
-              const pad = 24;
-              return (
-                <g pointerEvents="none">
-                  <rect
-                    x={pOrig.x}
-                    y={pOrig.y}
-                    width={activeArtboard.width}
-                    height={activeArtboard.height}
-                    fill="none"
-                    stroke="#6366F1"
-                    strokeWidth={1.6 / view.zoom}
-                    strokeDasharray={`${8 / view.zoom} ${4 / view.zoom}`}
-                  />
-                  <rect
-                    x={pOrig.x + pad}
-                    y={pOrig.y + pad}
-                    width={Math.max(10, activeArtboard.width - pad * 2)}
-                    height={Math.max(10, activeArtboard.height - pad * 2)}
-                    fill="none"
-                    stroke="#6366F1"
-                    strokeOpacity={0.5}
-                    strokeWidth={1.1 / view.zoom}
-                    strokeDasharray={`${4 / view.zoom} ${4 / view.zoom}`}
-                  />
-                </g>
-              );
-            })()}
-
-            {/* Export Slices Overlay */}
-            {(view.showSlices || activeTool === 'slice' || activeTool === 'slice-select') &&
-              !view.presentationMode &&
-              (doc.slices ?? []).map((slice, idx) => {
-                const isSel = selectedSliceId === slice.id;
-                return (
-                  <g key={slice.id} pointerEvents="none">
-                    <rect
-                      x={slice.x}
-                      y={slice.y}
-                      width={slice.width}
-                      height={slice.height}
-                      fill={isSel ? 'rgba(16, 185, 129, 0.14)' : 'rgba(16, 185, 129, 0.06)'}
-                      stroke={isSel ? '#059669' : '#10B981'}
-                      strokeWidth={(isSel ? 2.2 : 1.3) / view.zoom}
-                      strokeDasharray={isSel ? undefined : `${5 / view.zoom} ${3 / view.zoom}`}
-                    />
-                    <rect
-                      x={slice.x}
-                      y={slice.y}
-                      width={Math.max(22, 52 / view.zoom)}
-                      height={16 / view.zoom}
-                      fill={isSel ? '#059669' : '#10B981'}
-                    />
-                    <text
-                      x={slice.x + 4 / view.zoom}
-                      y={slice.y + 11.5 / view.zoom}
-                      fill="#FFFFFF"
-                      fontSize={9.5 / view.zoom}
-                      fontFamily="JetBrains Mono, monospace"
-                      fontWeight={700}
-                    >
-                      {String(idx + 1).padStart(2, '0')}
-                    </text>
-                  </g>
-                );
-              })}
+            <CanvasPrepressOverlays
+              doc={doc}
+              activeArtboard={activeArtboard}
+              activeTool={activeTool}
+              view={view}
+              selectedSliceId={selectedSliceId}
+            />
 
             {/* Live Path Eraser / Join Stroke Trail */}
             {(drag.kind === 'path-eraser' || drag.kind === 'join-stroke') && drag.points.length >= 2 && (
@@ -7218,222 +7072,33 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
             )}
 
             {/* Dynamic Live Shape Widgets (Corner Radius, Polygon Sides, Star Inner/Points, Radial Repeat Radius) */}
-            {!view.presentationMode &&
-              selectedObjects.length === 1 &&
-              !selectedObjects[0].locked &&
-              (activeTool === 'select' ||
-                activeTool === 'direct-select' ||
-                activeTool === 'rounded-rect' ||
-                activeTool === 'corner-radius' ||
-                activeTool === 'polygon' ||
-                activeTool === 'star') && (() => {
-                const obj = selectedObjects[0];
-                const dotR = (isTouchLayout ? 7.5 : 4.6) / view.zoom;
-                const dSize = (isTouchLayout ? 8.5 : 5.2) / view.zoom;
-                const renderDiamond = (
-                  key: string,
-                  pt: Point2D,
-                  color: string,
-                  title: string,
-                  onDown: (e: React.PointerEvent<SVGPolygonElement>) => void
-                ) => (
-                  <polygon
-                    key={key}
-                    points={`${pt.x},${pt.y - dSize} ${pt.x + dSize},${pt.y} ${pt.x},${pt.y + dSize} ${pt.x - dSize},${pt.y}`}
-                    fill="#FFFFFF"
-                    stroke={color}
-                    strokeWidth={1.7 / view.zoom}
-                    style={{ cursor: 'ew-resize' }}
-                    onPointerDown={onDown}
-                  >
-                    <title>{title}</title>
-                  </polygon>
-                );
-
-                return (
-                  <g>
-                    {obj.type === 'rect' &&
-                      getLiveCornerWidgetPositions(obj, view.zoom).map((cw) => (
-                        <circle
-                          key={`lc_${cw.key}`}
-                          cx={cw.pos.x}
-                          cy={cw.pos.y}
-                          r={dotR}
-                          fill="#FFFFFF"
-                          stroke="#0EA5E9"
-                          strokeWidth={1.7 / view.zoom}
-                          style={{ cursor: 'nwse-resize' }}
-                          onPointerDown={(e) => {
-                            if (e.pointerType === 'mouse' && e.button !== 0) return;
-                            e.stopPropagation();
-                            const w = clientToWorld(e.clientX, e.clientY);
-                            const curr = Math.round(Math.max(obj.rx || 0, obj.ry || 0));
-                            setDrag({
-                              kind: 'live-widget',
-                              widget: 'corner',
-                              objId: obj.id,
-                              corner: cw.key,
-                              startWorld: w,
-                              startVal: curr,
-                              currVal: curr,
-                              hudPos: cw.pos,
-                              changed: false,
-                            });
-                          }}
-                        >
-                          <title>Drag to round all corners (Alt+drag for single corner)</title>
-                        </circle>
-                      ))}
-
-                    {obj.type === 'polygon' && (() => {
-                      const pt = getPolygonSidesWidgetPosition(obj, view.zoom);
-                      const startVal = Math.max(3, obj.sides ?? 6);
-                      return renderDiamond(
-                        'poly_sides_w',
-                        pt,
-                        '#10B981',
-                        `Drag left/right to adjust polygon sides (${startVal})`,
-                        (e) => {
-                          if (e.pointerType === 'mouse' && e.button !== 0) return;
-                          e.stopPropagation();
-                          const w = clientToWorld(e.clientX, e.clientY);
-                          setDrag({
-                            kind: 'live-widget',
-                            widget: 'poly-sides',
-                            objId: obj.id,
-                            startWorld: w,
-                            startVal,
-                            currVal: startVal,
-                            hudPos: pt,
-                            changed: false,
-                          });
-                        }
-                      );
-                    })()}
-
-                    {obj.type === 'star' && (() => {
-                      const innerPt = getStarInnerRadiusWidgetPosition(obj);
-                      const spikesPt = getStarSpikesWidgetPosition(obj, view.zoom);
-                      const startInner = obj.innerRadiusRatio ?? 0.45;
-                      const startSpikes = Math.max(3, obj.spikes ?? 5);
-                      return (
-                        <>
-                          {renderDiamond(
-                            'star_inner_w',
-                            innerPt,
-                            '#F59E0B',
-                            `Drag radially to adjust star inner radius (${Math.round(startInner * 100)}%)`,
-                            (e) => {
-                              if (e.pointerType === 'mouse' && e.button !== 0) return;
-                              e.stopPropagation();
-                              const w = clientToWorld(e.clientX, e.clientY);
-                              setDrag({
-                                kind: 'live-widget',
-                                widget: 'star-inner',
-                                objId: obj.id,
-                                startWorld: w,
-                                startVal: startInner,
-                                currVal: startInner,
-                                hudPos: innerPt,
-                                changed: false,
-                              });
-                            }
-                          )}
-                          {renderDiamond(
-                            'star_spikes_w',
-                            spikesPt,
-                            '#10B981',
-                            `Drag left/right to adjust star points (${startSpikes})`,
-                            (e) => {
-                              if (e.pointerType === 'mouse' && e.button !== 0) return;
-                              e.stopPropagation();
-                              const w = clientToWorld(e.clientX, e.clientY);
-                              setDrag({
-                                kind: 'live-widget',
-                                widget: 'star-spikes',
-                                objId: obj.id,
-                                startWorld: w,
-                                startVal: startSpikes,
-                                currVal: startSpikes,
-                                hudPos: spikesPt,
-                                changed: false,
-                              });
-                            }
-                          )}
-                        </>
-                      );
-                    })()}
-
-                    {obj.type === 'group' && obj.repeatMode === 'radial' && (() => {
-                      const rPt = getRepeatRadiusWidgetPosition(obj);
-                      const startR = Math.round(obj.repeatRadius ?? Math.max(obj.width, obj.height) * 0.6);
-                      return renderDiamond(
-                        'repeat_radius_w',
-                        rPt,
-                        '#A855F7',
-                        `Drag radially to resize live repeat radius (${startR}px)`,
-                        (e) => {
-                          if (e.pointerType === 'mouse' && e.button !== 0) return;
-                          e.stopPropagation();
-                          const w = clientToWorld(e.clientX, e.clientY);
-                          setDrag({
-                            kind: 'live-widget',
-                            widget: 'repeat-radius',
-                            objId: obj.id,
-                            startWorld: w,
-                            startVal: startR,
-                            currVal: startR,
-                            hudPos: rPt,
-                            changed: false,
-                          });
-                        }
-                      );
-                    })()}
-
-                    {drag.kind === 'live-widget' && (() => {
-                      const text =
-                        drag.widget === 'corner'
-                          ? `R: ${drag.currVal}px`
-                          : drag.widget === 'poly-sides'
-                            ? `Sides: ${drag.currVal}`
-                            : drag.widget === 'star-inner'
-                              ? `Inner: ${Math.round(drag.currVal * 100)}%`
-                              : drag.widget === 'star-spikes'
-                                ? `Points: ${drag.currVal}`
-                                : `Radius: ${drag.currVal}px`;
-                      const bx = drag.hudPos.x + 12 / view.zoom;
-                      const by = drag.hudPos.y - 24 / view.zoom;
-                      const bw = (text.length * 6.4 + 14) / view.zoom;
-                      const bh = 18 / view.zoom;
-                      return (
-                        <g pointerEvents="none">
-                          <rect
-                            x={bx}
-                            y={by}
-                            width={bw}
-                            height={bh}
-                            rx={4 / view.zoom}
-                            fill="#0F172A"
-                            fillOpacity={0.92}
-                            stroke="#38BDF8"
-                            strokeWidth={1 / view.zoom}
-                          />
-                          <text
-                            x={bx + 7 / view.zoom}
-                            y={by + 12.5 / view.zoom}
-                            fill="#F8FAFC"
-                            fontSize={10 / view.zoom}
-                            fontFamily="JetBrains Mono, monospace"
-                            fontWeight={600}
-                          >
-                            {text}
-                          </text>
-                        </g>
-                      );
-                    })()}
-                  </g>
-                );
-              })()}
+            {!view.presentationMode && selectedObjects.length === 1 && (
+              <LiveShapeWidgetsOverlay
+                obj={selectedObjects[0]}
+                activeTool={activeTool}
+                zoom={view.zoom}
+                isTouchLayout={isTouchLayout}
+                activeWidgetHud={
+                  drag.kind === 'live-widget'
+                    ? { widget: drag.widget, currVal: drag.currVal, hudPos: drag.hudPos }
+                    : null
+                }
+                clientToWorld={clientToWorld}
+                onStartLiveWidgetDrag={({ widget, objId, corner, startWorld, startVal, hudPos }) => {
+                  setDrag({
+                    kind: 'live-widget',
+                    widget,
+                    objId,
+                    corner,
+                    startWorld,
+                    startVal,
+                    currVal: startVal,
+                    hudPos,
+                    changed: false,
+                  });
+                }}
+              />
+            )}
 
             <CanvasStatusOverlays
               doc={doc}
@@ -7443,114 +7108,28 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
               collabPeers={collabPeers}
             />
 
-            {/* Free Distort 4-Corner Perspective Quad Overlay */}
-            {activeTool === 'free-distort' && selectionBounds && !view.presentationMode && (() => {
-              const singleDistorted = selectedObjects.length === 1 ? selectedObjects[0].freeDistort : undefined;
-              const quad: FreeDistortQuad =
-                drag.kind === 'free-distort'
-                  ? drag.currQuad
-                  : singleDistorted
-                    ? singleDistorted.quad
-                    : {
-                        tl: { x: selectionBounds.x, y: selectionBounds.y },
-                        tr: { x: selectionBounds.x + selectionBounds.width, y: selectionBounds.y },
-                        br: { x: selectionBounds.x + selectionBounds.width, y: selectionBounds.y + selectionBounds.height },
-                        bl: { x: selectionBounds.x, y: selectionBounds.y + selectionBounds.height },
-                      };
-              const hs = (isTouchLayout ? 10 : 6.5) / view.zoom;
-              const startCornerDrag = (corner: 'tl' | 'tr' | 'br' | 'bl', e: React.PointerEvent<SVGRectElement>) => {
-                if (e.pointerType === 'mouse' && e.button !== 0) return;
-                e.stopPropagation();
-                const origWorldPaths: Record<string, PathData> = {};
-                const addObjPath = (o: VectorObject) => {
-                  if (o.locked || o.type === 'group' || o.type === 'image' || o.type === 'text') return;
-                  const pd = o.pathData ?? shapeToPathData(o);
-                  const rad = ((o.rotation || 0) * Math.PI) / 180;
-                  const cos = Math.cos(rad);
-                  const sin = Math.sin(rad);
-                  const cx = o.x + o.width / 2;
-                  const cy = o.y + o.height / 2;
-                  const toW = (lx: number, ly: number) => {
-                    const rx = o.x + lx - cx;
-                    const ry = o.y + ly - cy;
-                    return { x: cx + rx * cos - ry * sin, y: cy + rx * sin + ry * cos };
-                  };
-                  origWorldPaths[o.id] = {
-                    closed: pd.closed,
-                    points: pd.points.map((p) => {
-                      const wp = toW(p.x, p.y);
-                      const inW = p.inHandle ? toW(p.x + p.inHandle.dx, p.y + p.inHandle.dy) : null;
-                      const outW = p.outHandle ? toW(p.x + p.outHandle.dx, p.y + p.outHandle.dy) : null;
-                      return {
-                        ...p,
-                        x: wp.x,
-                        y: wp.y,
-                        inHandle: inW ? { dx: inW.x - wp.x, dy: inW.y - wp.y } : undefined,
-                        outHandle: outW ? { dx: outW.x - wp.x, dy: outW.y - wp.y } : undefined,
-                      };
-                    }),
-                  };
-                };
-                selectedObjects.forEach((o) => {
-                  if (o.type === 'group' && o.childrenIds) {
-                    o.childrenIds.forEach((cid) => {
-                      const c = doc.objects[cid];
-                      if (c) addObjPath(c);
-                    });
-                  } else {
-                    addObjPath(o);
-                  }
-                });
-                if (Object.keys(origWorldPaths).length === 0) {
-                  onSetStatus('Select a vector path or shape to apply Free Distort');
-                  return;
-                }
-                setDrag({
-                  kind: 'free-distort',
-                  corner,
-                  origBounds: { ...selectionBounds },
-                  origQuad: { ...quad },
-                  currQuad: { ...quad },
-                  origWorldPaths,
-                  changed: false,
-                });
-              };
-              const corners: Array<{ key: 'tl' | 'tr' | 'br' | 'bl'; pt: Point2D }> = [
-                { key: 'tl', pt: quad.tl },
-                { key: 'tr', pt: quad.tr },
-                { key: 'br', pt: quad.br },
-                { key: 'bl', pt: quad.bl },
-              ];
-              return (
-                <g>
-                  <polygon
-                    points={`${quad.tl.x},${quad.tl.y} ${quad.tr.x},${quad.tr.y} ${quad.br.x},${quad.br.y} ${quad.bl.x},${quad.bl.y}`}
-                    fill="rgba(14, 165, 233, 0.05)"
-                    stroke="#0EA5E9"
-                    strokeWidth={1.5 / view.zoom}
-                    strokeDasharray={`${5 / view.zoom} ${3 / view.zoom}`}
-                    pointerEvents="none"
-                  />
-                  {corners.map(({ key, pt }) => (
-                    <rect
-                      key={`fd_${key}`}
-                      x={pt.x - hs}
-                      y={pt.y - hs}
-                      width={hs * 2}
-                      height={hs * 2}
-                      rx={1.5 / view.zoom}
-                      fill="#FFFFFF"
-                      stroke="#0EA5E9"
-                      strokeWidth={1.6 / view.zoom}
-                      style={{ cursor: 'crosshair' }}
-                      onPointerDown={(e) => startCornerDrag(key, e)}
-                    >
-                      <title>Drag corner independently to Free Distort perspective</title>
-                    </rect>
-                  ))}
-                </g>
-              );
-            })()}
+            {activeTool === 'free-distort' && selectionBounds && !view.presentationMode && (
+              <FreeDistortQuadOverlay
+                doc={doc}
+                selectedObjects={selectedObjects}
+                selectionBounds={selectionBounds}
+                zoom={view.zoom}
+                isTouchLayout={isTouchLayout}
+                dragQuad={drag.kind === 'free-distort' ? drag.currQuad : null}
+                onSetStatus={onSetStatus}
+                onStartCornerDrag={({ corner, origBounds, origQuad, origWorldPaths }) => {
+                  setDrag({
+                    kind: 'free-distort',
+                    corner,
+                    origBounds,
+                    origQuad,
+                    currQuad: { ...origQuad },
+                    origWorldPaths,
+                    changed: false,
+                  });
+                }}
+              />
+            )}
 
             {/* Direct Selection, Corner Radius Widgets & Interactive Anchor Smooth Handles */}
             {(activeTool === 'direct-select' ||
@@ -7865,489 +7444,56 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
             {activeTool === 'select' &&
               !view.presentationMode &&
               selectedObjects.length === 1 &&
-              selectedObjects[0].type === 'rect' &&
-              (() => {
-                const obj = selectedObjects[0];
-                const maxR = Math.floor(Math.min(obj.width, obj.height) / 2);
-                if (maxR < 4) return null;
-                const curR = Math.max(0, Math.min(maxR, obj.rx ?? 0));
-                const inset = Math.min(maxR, Math.max(curR, 14 / view.zoom));
-                const cornerDefs = [
-                  { id: 'tl', lx: 0, ly: 0, dx: 1, dy: 1 },
-                  { id: 'tr', lx: obj.width, ly: 0, dx: -1, dy: 1 },
-                  { id: 'br', lx: obj.width, ly: obj.height, dx: -1, dy: -1 },
-                  { id: 'bl', lx: 0, ly: obj.height, dx: 1, dy: -1 },
-                ];
-                const widgetR = (isTouchLayout ? 6.5 : 4.2) / view.zoom;
-                return (
-                  <g>
-                    {cornerDefs.map((c) => {
-                      const cornerW = objectLocalToWorld(obj, { x: c.lx, y: c.ly });
-                      const widgetW = objectLocalToWorld(obj, { x: c.lx + c.dx * inset, y: c.ly + c.dy * inset });
-                      const dirLen = Math.hypot(widgetW.x - cornerW.x, widgetW.y - cornerW.y) || 1;
-                      const dirW = {
-                        x: ((widgetW.x - cornerW.x) / dirLen) * Math.SQRT2,
-                        y: ((widgetW.y - cornerW.y) / dirLen) * Math.SQRT2,
-                      };
-                      return (
-                        <g
-                          key={`rect_cr_${c.id}`}
-                          style={{ cursor: 'pointer' }}
-                          onPointerDown={(e) => {
-                            if (e.pointerType === 'mouse' && e.button !== 0) return;
-                            e.stopPropagation();
-                            setDrag({
-                              kind: 'live-rect-corner',
-                              objId: obj.id,
-                              cornerX: cornerW.x,
-                              cornerY: cornerW.y,
-                              dirX: dirW.x,
-                              dirY: dirW.y,
-                              maxRadius: maxR,
-                              radius: curR,
-                            });
-                          }}
-                        >
-                          <circle
-                            cx={widgetW.x}
-                            cy={widgetW.y}
-                            r={widgetR}
-                            fill="#FFFFFF"
-                            stroke="#0284C7"
-                            strokeWidth={1.5 / view.zoom}
-                          />
-                          <circle cx={widgetW.x} cy={widgetW.y} r={widgetR * 0.38} fill="#0284C7" pointerEvents="none" />
-                        </g>
-                      );
-                    })}
-                  </g>
-                );
-              })()}
-
-            {/* Draggable Text-on-Path Start Offset Handle */}
-            {!view.presentationMode &&
-              selectedObjects.length === 1 &&
-              selectedObjects[0].type === 'text' &&
-              selectedObjects[0].textOnPathData &&
-              selectedObjects[0].textOnPathData.points.length >= 2 &&
-              (() => {
-                const obj = selectedObjects[0];
-                const pts = obj.textOnPathData!.points;
-                const startPt = objectLocalToWorld(obj, pts[0]);
-                const endPt = objectLocalToWorld(obj, pts[pts.length - 1]);
-                const pct = Math.max(0, Math.min(85, obj.textPathStartOffset ?? 5));
-                const t = pct / 100;
-                const hx = startPt.x + (endPt.x - startPt.x) * t;
-                const hy = startPt.y + (endPt.y - startPt.y) * t;
-                const hr = (isTouchLayout ? 7.5 : 5) / view.zoom;
-                return (
-                  <g>
-                    <line
-                      x1={startPt.x}
-                      y1={startPt.y}
-                      x2={endPt.x}
-                      y2={endPt.y}
-                      stroke="rgba(245,158,11,0.45)"
-                      strokeWidth={1 / view.zoom}
-                      strokeDasharray={`${3 / view.zoom} ${3 / view.zoom}`}
-                      pointerEvents="none"
-                    />
-                    <rect
-                      x={hx - hr}
-                      y={hy - hr}
-                      width={hr * 2}
-                      height={hr * 2}
-                      transform={`rotate(45 ${hx} ${hy})`}
-                      fill="#F59E0B"
-                      stroke="#FFFFFF"
-                      strokeWidth={1.6 / view.zoom}
-                      style={{ cursor: 'ew-resize' }}
-                      onPointerDown={(e) => {
-                        if (e.pointerType === 'mouse' && e.button !== 0) return;
-                        e.stopPropagation();
-                        setDrag({
-                          kind: 'text-path-offset',
-                          objId: obj.id,
-                          startPt,
-                          endPt,
-                          offsetPct: pct,
-                        });
-                      }}
-                    />
-                  </g>
-                );
-              })()}
+              selectedObjects[0].type === 'rect' && (
+                <LiveCornerWidgetsOverlay
+                  obj={selectedObjects[0]}
+                  zoom={view.zoom}
+                  isTouchLayout={isTouchLayout}
+                  objectLocalToWorld={objectLocalToWorld}
+                  onStartRectCornerDrag={(params) => {
+                    setDrag({
+                      kind: 'live-rect-corner',
+                      ...params,
+                    });
+                  }}
+                />
+              )}
 
             {/* Interactive On-Canvas Gradient & 2x2 Mesh Node Gizmos (surfaced in Select, Gradient, and Mesh tools) */}
             {(activeTool === 'gradient' || activeTool === 'mesh' || (activeTool === 'select' && selectedObjects.length === 1)) &&
               !view.presentationMode &&
-              selectedObjects[0] &&
-              (() => {
-                const obj = selectedObjects[0];
-                const handleR = (isTouchLayout ? 9 : 6) / view.zoom;
-
-                if (obj.fill.type === 'mesh' && obj.fill.mesh?.nodes.length) {
-                  const nodes = obj.fill.mesh.nodes;
-                  const rows = Math.max(2, obj.fill.mesh.rows || Math.round(Math.sqrt(nodes.length)));
-                  const cols = Math.max(2, obj.fill.mesh.cols || Math.ceil(nodes.length / rows));
-                  const pts = nodes.map((n) => {
-                    const wPt = objectLocalToWorld(obj, { x: n.xRatio * obj.width, y: n.yRatio * obj.height });
-                    return {
-                      ...n,
-                      wx: wPt.x,
-                      wy: wPt.y,
-                    };
-                  });
-                  const wireSegments: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
-                  for (let r = 0; r < rows; r++) {
-                    for (let c = 0; c < cols; c++) {
-                      const idx = r * cols + c;
-                      const p = pts[idx];
-                      if (!p) continue;
-                      if (c + 1 < cols && pts[idx + 1]) {
-                        wireSegments.push({ x1: p.wx, y1: p.wy, x2: pts[idx + 1].wx, y2: pts[idx + 1].wy });
-                      }
-                      if (r + 1 < rows && pts[(r + 1) * cols + c]) {
-                        const pDown = pts[(r + 1) * cols + c];
-                        wireSegments.push({ x1: p.wx, y1: p.wy, x2: pDown.wx, y2: pDown.wy });
-                      }
-                    }
+              selectedObjects[0] && (
+                <GradientMeshGizmosOverlay
+                  doc={doc}
+                  obj={selectedObjects[0]}
+                  zoom={view.zoom}
+                  isTouchLayout={isTouchLayout}
+                  activeMeshNodeId={activeMeshNodeId}
+                  objectLocalToWorld={objectLocalToWorld}
+                  onSelectMeshNode={setActiveMeshNodeId}
+                  onStartMeshNodeDrag={({ objId, nodeId }) => setDrag({ kind: 'mesh-node', objId, nodeId })}
+                  onStartMeshTangentDrag={({ objId, nodeId, tangent }) =>
+                    setDrag({ kind: 'mesh-tangent', objId, nodeId, tangent })
                   }
-                  return (
-                    <g>
-                      {wireSegments.map((seg, sIdx) => (
-                        <line
-                          key={`mw_${sIdx}`}
-                          x1={seg.x1}
-                          y1={seg.y1}
-                          x2={seg.x2}
-                          y2={seg.y2}
-                          stroke="#38BDF8"
-                          strokeWidth={1.3 / view.zoom}
-                          strokeDasharray={`${4 / view.zoom} ${3 / view.zoom}`}
-                          pointerEvents="none"
-                        />
-                      ))}
-                      {pts.map((n) => {
-                        const isMeshActive = activeMeshNodeId === n.id;
-                        const tOutPt = isMeshActive
-                          ? objectLocalToWorld(obj, {
-                              x: (n.xRatio + (n.txOut ?? 0.14)) * obj.width,
-                              y: (n.yRatio + (n.tyOut ?? 0)) * obj.height,
-                            })
-                          : null;
-                        const tInPt = isMeshActive
-                          ? objectLocalToWorld(obj, {
-                              x: (n.xRatio + (n.txIn ?? -0.14)) * obj.width,
-                              y: (n.yRatio + (n.tyIn ?? 0)) * obj.height,
-                            })
-                          : null;
-                        return (
-                          <g key={n.id}>
-                            {isMeshActive && tOutPt && tInPt && (
-                              <>
-                                <line x1={n.wx} y1={n.wy} x2={tOutPt.x} y2={tOutPt.y} stroke="#38BDF8" strokeWidth={1.2 / view.zoom} pointerEvents="none" />
-                                <line x1={n.wx} y1={n.wy} x2={tInPt.x} y2={tInPt.y} stroke="#38BDF8" strokeWidth={1.2 / view.zoom} pointerEvents="none" />
-                                <circle
-                                  cx={tOutPt.x}
-                                  cy={tOutPt.y}
-                                  r={handleR * 0.7}
-                                  fill="#38BDF8"
-                                  stroke="#FFFFFF"
-                                  strokeWidth={1.4 / view.zoom}
-                                  style={{ cursor: 'crosshair' }}
-                                  onPointerDown={(e) => {
-                                    e.stopPropagation();
-                                    setDrag({ kind: 'mesh-tangent', objId: obj.id, nodeId: n.id, tangent: 'out' });
-                                  }}
-                                />
-                                <circle
-                                  cx={tInPt.x}
-                                  cy={tInPt.y}
-                                  r={handleR * 0.7}
-                                  fill="#38BDF8"
-                                  stroke="#FFFFFF"
-                                  strokeWidth={1.4 / view.zoom}
-                                  style={{ cursor: 'crosshair' }}
-                                  onPointerDown={(e) => {
-                                    e.stopPropagation();
-                                    setDrag({ kind: 'mesh-tangent', objId: obj.id, nodeId: n.id, tangent: 'in' });
-                                  }}
-                                />
-                              </>
-                            )}
-                            {isMeshActive && (
-                              <circle
-                                cx={n.wx}
-                                cy={n.wy}
-                                r={handleR * 1.65}
-                                fill="none"
-                                stroke="#38BDF8"
-                                strokeWidth={1.8 / view.zoom}
-                                pointerEvents="none"
-                              />
-                            )}
-                            <circle
-                              cx={n.wx}
-                              cy={n.wy}
-                              r={handleR * 1.1}
-                              fill={n.color}
-                              fillOpacity={n.opacity ?? 0.9}
-                              stroke={isMeshActive ? '#38BDF8' : '#FFFFFF'}
-                              strokeWidth={2 / view.zoom}
-                              style={{ cursor: 'move' }}
-                              onPointerDown={(e) => {
-                                if (e.pointerType === 'mouse' && e.button !== 0) return;
-                                e.stopPropagation();
-                                setActiveMeshNodeId(n.id);
-                                setDrag({ kind: 'mesh-node', objId: obj.id, nodeId: n.id });
-                              }}
-                            />
-                          </g>
-                        );
-                      })}
-                    </g>
-                  );
-                }
+                  onStartFreeformPointDrag={(params) => setDrag({ kind: 'freeform-point', ...params })}
+                  onStartGradientGizmoDrag={(params) => setDrag({ kind: 'gradient-gizmo', ...params })}
+                />
+              )}
 
-                if (obj.fill.type !== 'gradient' || !obj.fill.gradientId || !doc.gradients[obj.fill.gradientId]) {
-                  return null;
-                }
-                const grad = doc.gradients[obj.fill.gradientId];
-                if (grad.type === 'freeform' && grad.freeformPoints?.length) {
-                  return (
-                    <g>
-                      {grad.freeformPoints.map((fp) => {
-                        const wPt = objectLocalToWorld(obj, { x: fp.xRatio * obj.width, y: fp.yRatio * obj.height });
-                        return (
-                          <g key={`ff_h_${fp.id}`}>
-                            <circle
-                              cx={wPt.x}
-                              cy={wPt.y}
-                              r={handleR * 1.5}
-                              fill="none"
-                              stroke="rgba(255,255,255,0.6)"
-                              strokeWidth={1.2 / view.zoom}
-                              strokeDasharray={`${3 / view.zoom} ${2 / view.zoom}`}
-                              pointerEvents="none"
-                            />
-                            <circle
-                              cx={wPt.x}
-                              cy={wPt.y}
-                              r={handleR * 1.05}
-                              fill={fp.color}
-                              stroke="#FFFFFF"
-                              strokeWidth={2 / view.zoom}
-                              style={{ cursor: 'move' }}
-                              onPointerDown={(e) => {
-                                if (e.pointerType === 'mouse' && e.button !== 0) return;
-                                e.stopPropagation();
-                                setDrag({ kind: 'freeform-point', gradientId: grad.id, pointId: fp.id, objId: obj.id });
-                              }}
-                            />
-                          </g>
-                        );
-                      })}
-                    </g>
-                  );
-                }
-                if (grad.type === 'radial') {
-                  const gCenterLocal = { x: (grad.cx ?? 0.5) * obj.width, y: (grad.cy ?? 0.5) * obj.height };
-                  const gCenterW = objectLocalToWorld(obj, gCenterLocal);
-                  const radPx = (grad.r ?? 0.65) * Math.max(obj.width, obj.height);
-                  const radEdgeW = objectLocalToWorld(obj, { x: gCenterLocal.x + radPx, y: gCenterLocal.y });
-                  const radWorld = Math.hypot(radEdgeW.x - gCenterW.x, radEdgeW.y - gCenterW.y);
-                  return (
-                    <g>
-                      <circle
-                        cx={gCenterW.x}
-                        cy={gCenterW.y}
-                        r={radWorld}
-                        fill="none"
-                        stroke="#F59E0B"
-                        strokeWidth={1.2 / view.zoom}
-                        strokeDasharray={`${5 / view.zoom} ${3 / view.zoom}`}
-                        pointerEvents="none"
-                      />
-                      <line x1={gCenterW.x} y1={gCenterW.y} x2={radEdgeW.x} y2={radEdgeW.y} stroke="#F59E0B" strokeWidth={1.5 / view.zoom} pointerEvents="none" />
-                      <circle
-                        cx={gCenterW.x}
-                        cy={gCenterW.y}
-                        r={handleR}
-                        fill="#FFFFFF"
-                        stroke="#F59E0B"
-                        strokeWidth={2 / view.zoom}
-                        style={{ cursor: 'move' }}
-                        onPointerDown={(e) => {
-                          if (e.pointerType === 'mouse' && e.button !== 0) return;
-                          e.stopPropagation();
-                          setDrag({
-                            kind: 'gradient-gizmo',
-                            gradientId: grad.id,
-                            objId: obj.id,
-                            handle: 'center',
-                            origGradient: structuredClone(grad),
-                          });
-                        }}
-                      />
-                      <circle
-                        cx={radEdgeW.x}
-                        cy={radEdgeW.y}
-                        r={handleR}
-                        fill="#F59E0B"
-                        stroke="#FFFFFF"
-                        strokeWidth={2 / view.zoom}
-                        style={{ cursor: 'ew-resize' }}
-                        onPointerDown={(e) => {
-                          if (e.pointerType === 'mouse' && e.button !== 0) return;
-                          e.stopPropagation();
-                          setDrag({
-                            kind: 'gradient-gizmo',
-                            gradientId: grad.id,
-                            objId: obj.id,
-                            handle: 'radius',
-                            origGradient: structuredClone(grad),
-                          });
-                        }}
-                      />
-                    </g>
-                  );
-                }
-
-                const rad = ((grad.angle ?? 0) * Math.PI) / 180;
-                const centerW = objectLocalToWorld(obj, { x: obj.width / 2, y: obj.height / 2 });
-                const halfSpan = Math.max(obj.width * Math.abs(obj.scaleX || 1), obj.height * Math.abs(obj.scaleY || 1)) * 0.45;
-                const x1 = centerW.x - Math.cos(rad) * halfSpan;
-                const y1 = centerW.y - Math.sin(rad) * halfSpan;
-                const x2 = centerW.x + Math.cos(rad) * halfSpan;
-                const y2 = centerW.y + Math.sin(rad) * halfSpan;
-                return (
-                  <g>
-                    <line x1={x1} y1={y1} x2={x2} y2={y2} stroke="#F59E0B" strokeWidth={2 / view.zoom} pointerEvents="none" />
-                    {grad.stops.map((s) => (
-                      <circle
-                        key={s.id}
-                        cx={x1 + (x2 - x1) * s.offset}
-                        cy={y1 + (y2 - y1) * s.offset}
-                        r={handleR * 0.65}
-                        fill={s.color}
-                        stroke="#FFFFFF"
-                        strokeWidth={1.3 / view.zoom}
-                        pointerEvents="none"
-                      />
-                    ))}
-                    <circle
-                      cx={x1}
-                      cy={y1}
-                      r={handleR}
-                      fill="#FFFFFF"
-                      stroke="#F59E0B"
-                      strokeWidth={2 / view.zoom}
-                      style={{ cursor: 'grab' }}
-                      onPointerDown={(e) => {
-                        if (e.pointerType === 'mouse' && e.button !== 0) return;
-                        e.stopPropagation();
-                        setDrag({
-                          kind: 'gradient-gizmo',
-                          gradientId: grad.id,
-                          objId: obj.id,
-                          handle: 'start',
-                          origGradient: structuredClone(grad),
-                        });
-                      }}
-                    />
-                    <circle
-                      cx={x2}
-                      cy={y2}
-                      r={handleR}
-                      fill="#F59E0B"
-                      stroke="#FFFFFF"
-                      strokeWidth={2 / view.zoom}
-                      style={{ cursor: 'grab' }}
-                      onPointerDown={(e) => {
-                        if (e.pointerType === 'mouse' && e.button !== 0) return;
-                        e.stopPropagation();
-                        setDrag({
-                          kind: 'gradient-gizmo',
-                          gradientId: grad.id,
-                          objId: obj.id,
-                          handle: 'end',
-                          origGradient: structuredClone(grad),
-                        });
-                      }}
-                    />
-                  </g>
-                );
-              })()}
-
-            {/* Puppet Warp Pin Gizmos */}
-            {!view.presentationMode &&
-              selectedObjects.map((obj) => {
-                if (!obj.puppetPins?.length) return null;
-                const handleR = (isTouchLayout ? 9 : 6) / view.zoom;
-                return (
-                  <g key={`pw_pins_${obj.id}`}>
-                    {obj.puppetPins.map((pin) => {
-                      const wp = objectLocalToWorld(obj, { x: pin.x, y: pin.y });
-                      const origWp = objectLocalToWorld(obj, { x: pin.origX, y: pin.origY });
-                      return (
-                        <g key={pin.id}>
-                          <line
-                            x1={origWp.x}
-                            y1={origWp.y}
-                            x2={wp.x}
-                            y2={wp.y}
-                            stroke="#F59E0B"
-                            strokeWidth={1.2 / view.zoom}
-                            strokeDasharray={`${3 / view.zoom} ${2 / view.zoom}`}
-                            pointerEvents="none"
-                          />
-                          <circle
-                            cx={wp.x}
-                            cy={wp.y}
-                            r={handleR * 1.15}
-                            fill="#F59E0B"
-                            stroke="#0F172A"
-                            strokeWidth={2 / view.zoom}
-                            style={{ cursor: 'move' }}
-                            onPointerDown={(e) => {
-                              if (e.pointerType === 'mouse' && e.button !== 0) return;
-                              e.stopPropagation();
-                              setDrag({ kind: 'puppet-pin', objId: obj.id, pinId: pin.id });
-                            }}
-                          />
-                        </g>
-                      );
-                    })}
-                  </g>
-                );
-              })}
-
-            {/* Touch Type Active Letter Box */}
-            {activeTool === 'touch-type' &&
-              touchTypeTarget &&
-              doc.objects[touchTypeTarget.objId] &&
-              (() => {
-                const tObj = doc.objects[touchTypeTarget.objId];
-                const fs = tObj.fontSize ?? 24;
-                const avgW = Math.max(8, fs * 0.56 + (tObj.letterSpacing ?? 0));
-                const lt = tObj.letterTransforms?.find((l) => l.index === touchTypeTarget.charIndex);
-                const lx = touchTypeTarget.charIndex * avgW + (lt?.dx ?? 0);
-                const ly = lt?.dy ?? 0;
-                const boxPt = objectLocalToWorld(tObj, { x: lx, y: ly });
-                return (
-                  <rect
-                    x={boxPt.x}
-                    y={boxPt.y}
-                    width={avgW * (lt?.scale ?? 1)}
-                    height={fs * 1.2 * (lt?.scale ?? 1)}
-                    fill="rgba(56,189,248,0.12)"
-                    stroke="#38BDF8"
-                    strokeWidth={1.5 / view.zoom}
-                    pointerEvents="none"
-                  />
-                );
-              })()}
+            {/* Text-on-Path Offset Handle, Puppet Warp Pins & Touch Type Active Letter Box */}
+            {!view.presentationMode && (
+              <CanvasObjectGizmosOverlay
+                doc={doc}
+                selectedObjects={selectedObjects}
+                activeTool={activeTool}
+                zoom={view.zoom}
+                isTouchLayout={isTouchLayout}
+                touchTypeTarget={touchTypeTarget}
+                objectLocalToWorld={objectLocalToWorld}
+                onStartTextPathOffsetDrag={(params) => setDrag({ kind: 'text-path-offset', ...params })}
+                onStartPuppetPinDrag={(params) => setDrag({ kind: 'puppet-pin', ...params })}
+              />
+            )}
           </svg>
 
           {/* Interactive Artboard Header Bars with Single-Click PNG & SVG Quick Export */}
@@ -8375,72 +7521,13 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       )}
 
       {/* Touch Type Quick Character Transform Mini-HUD */}
-      {activeTool === 'touch-type' && touchTypeTarget && doc.objects[touchTypeTarget.objId] && !view.presentationMode && (() => {
-        const tObj = doc.objects[touchTypeTarget.objId];
-        const lt = tObj.letterTransforms?.find((l) => l.index === touchTypeTarget.charIndex);
-        const charLabel = Array.from(tObj.text ?? '')[touchTypeTarget.charIndex] ?? '?';
-        const patchChar = (delta: { scale?: number; rotate?: number; dy?: number }) => {
-          onCommitDoc((draft) => {
-            const target = draft.objects[tObj.id];
-            if (!target) return;
-            const list = [...(target.letterTransforms ?? [])];
-            const idx = list.findIndex((item) => item.index === touchTypeTarget.charIndex);
-            const base = idx >= 0 ? list[idx] : { index: touchTypeTarget.charIndex };
-            const updated = { ...base, ...delta };
-            if (idx >= 0) list[idx] = updated;
-            else list.push(updated);
-            target.letterTransforms = list;
-          }, 'Touch Type Glyph Transform');
-        };
-        return (
-          <div
-            className="absolute z-30 bottom-4 left-1/2 -translate-x-1/2 bg-slate-950/92 border border-sky-500/40 rounded-md shadow-xl px-3 py-1.5 flex items-center gap-3 text-xs text-slate-200"
-            onPointerDown={(e) => e.stopPropagation()}
-          >
-            <span className="font-semibold text-sky-300">Char #{touchTypeTarget.charIndex + 1} "{charLabel}"</span>
-            <label className="flex items-center gap-1">
-              <span className="text-[10px] text-slate-400">Scale</span>
-              <input
-                type="number"
-                step={0.1}
-                min={0.4}
-                max={3}
-                value={lt?.scale ?? 1}
-                onChange={(e) => patchChar({ scale: Number(e.target.value) || 1 })}
-                className="w-12 px-1 py-0.5 rounded bg-slate-800 border border-slate-700 font-mono-tabular text-[11px]"
-              />
-            </label>
-            <label className="flex items-center gap-1">
-              <span className="text-[10px] text-slate-400">Rot°</span>
-              <input
-                type="number"
-                step={5}
-                min={-180}
-                max={180}
-                value={lt?.rotate ?? 0}
-                onChange={(e) => patchChar({ rotate: Number(e.target.value) || 0 })}
-                className="w-12 px-1 py-0.5 rounded bg-slate-800 border border-slate-700 font-mono-tabular text-[11px]"
-              />
-            </label>
-            <button
-              type="button"
-              onClick={() => {
-                onCommitDoc((draft) => {
-                  const target = draft.objects[tObj.id];
-                  if (target) {
-                    target.letterTransforms = (target.letterTransforms ?? []).filter(
-                      (item) => item.index !== touchTypeTarget.charIndex
-                    );
-                  }
-                }, 'Reset Touch Type Glyph');
-              }}
-              className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[11px]"
-            >
-              Reset
-            </button>
-          </div>
-        );
-      })()}
+      {activeTool === 'touch-type' && touchTypeTarget && doc.objects[touchTypeTarget.objId] && !view.presentationMode && (
+        <TouchTypeHud
+          obj={doc.objects[touchTypeTarget.objId]}
+          charIndex={touchTypeTarget.charIndex}
+          onCommitDoc={onCommitDoc}
+        />
+      )}
 
       {/* Floating Perspective Cube Plane Switcher HUD */}
       {perspSettings.mode !== 'off' && !view.presentationMode && (
@@ -8453,301 +7540,38 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
 
       {/* Floating Measure Action Card after measuring */}
       {activeTool === 'measure' && lastMeasure && drag.kind === 'none' && (
-        <div
-          className="absolute z-30 bottom-4 left-1/2 -translate-x-1/2 bg-slate-950/92 border border-amber-500/40 rounded-md shadow-xl px-3 py-1.5 flex items-center gap-3 text-xs text-slate-200"
-          onPointerDown={(e) => e.stopPropagation()}
-        >
-          {(() => {
-            const dx = lastMeasure.end.x - lastMeasure.start.x;
-            const dy = lastMeasure.end.y - lastMeasure.start.y;
-            const dist = Math.hypot(dx, dy);
-            const ang = ((-Math.atan2(dy, dx) * 180) / Math.PI + 360) % 360;
-            return (
-              <>
-                <span className="font-mono-tabular text-amber-300">
-                  D: {pxToUnit(dist, doc.units)} {doc.units} ({Math.round(dist)} px) · ΔX {Math.round(dx)} · ΔY {Math.round(dy)} · {ang.toFixed(1)}°
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const layer = doc.layers.find((l) => l.id === doc.activeLayerId) ?? doc.layers[0];
-                    const norm = normalizePathToOrigin({
-                      closed: false,
-                      points: [
-                        { id: nextId(), x: lastMeasure.start.x, y: lastMeasure.start.y, pointType: 'corner' },
-                        { id: nextId(), x: lastMeasure.end.x, y: lastMeasure.end.y, pointType: 'corner' },
-                      ],
-                    });
-                    const dimLine = createVectorObject('path', layer.id, {
-                      name: `Dimension (${Math.round(dist)}px)`,
-                      x: norm.offsetX,
-                      y: norm.offsetY,
-                      width: norm.width,
-                      height: norm.height,
-                      pathData: norm.normalized,
-                      fill: createDefaultFill({ type: 'none' }),
-                      stroke: createDefaultStroke({
-                        color: toolOptions.defaultStroke,
-                        width: 1.5,
-                        startArrow: 'arrow',
-                        endArrow: 'arrow',
-                      }),
-                    });
-                    const labelObj = createVectorObject('text', layer.id, {
-                      name: 'Dimension Label',
-                      x: Math.round((lastMeasure.start.x + lastMeasure.end.x) / 2 - 28),
-                      y: Math.round((lastMeasure.start.y + lastMeasure.end.y) / 2 - 24),
-                      width: 96,
-                      height: 24,
-                      text: `${pxToUnit(dist, doc.units)} ${doc.units}`,
-                      fontFamily: 'JetBrains Mono',
-                      fontSize: 13,
-                      fontWeight: 600,
-                      fill: createDefaultFill({ color: toolOptions.defaultStroke }),
-                    });
-                    onAddObjects([dimLine, labelObj], true, 'Stamp Dimension');
-                    setLastMeasure(null);
-                  }}
-                  className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-amber-200 hover:bg-amber-500/30 whitespace-nowrap"
-                >
-                  Stamp Dimension
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setLastMeasure(null)}
-                  className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 hover:text-white whitespace-nowrap"
-                >
-                  Clear
-                </button>
-              </>
-            );
-          })()}
-        </div>
+        <MeasureActionCard
+          doc={doc}
+          start={lastMeasure.start}
+          end={lastMeasure.end}
+          defaultStrokeColor={toolOptions.defaultStroke}
+          onAddObjects={onAddObjects}
+          onClear={() => setLastMeasure(null)}
+        />
       )}
 
       {/* Live Transform, Corner Radius, Anchor Smooth, Reflect, CAD OSNAP & Polar Telemetry HUD near Cursor */}
-      {(drag.kind === 'resize' ||
-        drag.kind === 'shear' ||
-        drag.kind === 'rotate' ||
-        drag.kind === 'transform-tool' ||
-        drag.kind === 'draw-shape' ||
-        drag.kind === 'guide-drag' ||
-        drag.kind === 'corner-radius' ||
-        drag.kind === 'live-rect-corner' ||
-        drag.kind === 'text-path-offset' ||
-        drag.kind === 'anchor-smooth' ||
-        drag.kind === 'anchor-drag' ||
-        drag.kind === 'reflect-axis' ||
-        drag.kind === 'measure' ||
-        drag.kind === 'gradient-draw' ||
-        drag.kind === 'artboard-move' ||
-        drag.kind === 'artboard-resize' ||
-        activeSnap ||
-        activePolarRay) && (
-        <div
-          className="absolute z-40 pointer-events-none px-2 py-1 rounded bg-slate-950/90 border border-sky-500/40 text-[11px] font-mono-tabular text-sky-300 shadow-lg whitespace-nowrap flex items-center gap-2"
-          style={{
-            left: Math.max(28, cursorScreen.x + 16),
-            top: Math.max(28, cursorScreen.y + 18),
-          }}
-        >
-          {drag.kind === 'anchor-drag' && (() => {
-            const obj = doc.objects[drag.objId];
-            const pd = obj ? (obj.pathData ?? shapeToPathData(obj)) : null;
-            const pt = pd?.points[drag.pointIndex];
-            if (!obj || !pt) return null;
-            if (drag.part === 'point') {
-              const wPt = objectLocalToWorld(obj, pt);
-              return (
-                <span className="text-sky-300">
-                  Vertex #{drag.pointIndex + 1}: {pxToUnit(wPt.x - activeArtboard.x, doc.units)}, {pxToUnit(wPt.y - activeArtboard.y, doc.units)} {doc.units}
-                </span>
-              );
-            }
-            const h = drag.part === 'in' ? pt.inHandle : pt.outHandle;
-            const hLen = h ? Math.hypot(h.dx, h.dy) : 0;
-            const hAng = h ? ((-Math.atan2(h.dy, h.dx) * 180) / Math.PI + 360) % 360 : 0;
-            return (
-              <span className="text-sky-300">
-                {drag.part === 'in' ? 'In' : 'Out'} Handle: {Math.round(hLen)} px · {hAng.toFixed(0)}° · {pt.pointType} (Alt: Break)
-              </span>
-            );
-          })()}
-          {drag.kind === 'gradient-draw' && (() => {
-            const g = doc.gradients[drag.gradientId];
-            return (
-              <span className="text-amber-300">
-                {g?.type === 'radial'
-                  ? `Radial R: ${Math.round((g.r ?? 0.5) * 100)}%`
-                  : `Gradient Angle: ${g?.angle ?? 0}°`}
-              </span>
-            );
-          })()}
-          {(drag.kind === 'artboard-move' || drag.kind === 'artboard-resize') && (() => {
-            const ab = doc.artboards.find((a) => a.id === drag.artboardId);
-            return ab ? (
-              <span className="text-amber-300">
-                {ab.name}: {ab.width}×{ab.height} ({ab.x}, {ab.y})
-              </span>
-            ) : null;
-          })()}
-          {drag.kind === 'reflect-axis' && (() => {
-            const ang = ((-Math.atan2(drag.axisEnd.y - drag.axisStart.y, drag.axisEnd.x - drag.axisStart.x) * 180) / Math.PI + 360) % 360;
-            return (
-              <span className="text-pink-300">
-                Axis {ang.toFixed(0)}° · Hold Alt for mirror copy
-              </span>
-            );
-          })()}
-          {drag.kind === 'live-rect-corner' && (
-            <span className="text-sky-300">
-              Corner Radius: {drag.radius} px (max {drag.maxRadius} px)
-            </span>
-          )}
-          {drag.kind === 'text-path-offset' && (
-            <span className="text-amber-300">
-              Path Start Offset: {drag.offsetPct}%
-            </span>
-          )}
-          {drag.kind === 'corner-radius' && (
-            <span className="text-amber-300">
-              Corner R: {drag.radius} px (max {Math.round(drag.maxRadius)} px)
-            </span>
-          )}
-          {drag.kind === 'anchor-smooth' && (
-            <span className="text-emerald-300">
-              {drag.hasDragged
-                ? `Handle: ${Math.round(Math.hypot(drag.outDx, drag.outDy))} px · ${(
-                    ((-Math.atan2(drag.outDy, drag.outDx) * 180) / Math.PI + 360) %
-                    360
-                  ).toFixed(0)}°`
-                : 'Click to auto-smooth · Drag to sculpt Bezier handle'}
-            </span>
-          )}
-          {drag.kind === 'measure' && (() => {
-            const dx = drag.currWorld.x - drag.startWorld.x;
-            const dy = drag.currWorld.y - drag.startWorld.y;
-            const dist = Math.hypot(dx, dy);
-            const ang = ((-Math.atan2(dy, dx) * 180) / Math.PI + 360) % 360;
-            return (
-              <span className="text-amber-300">
-                D: {Math.round(dist)} px · ΔX {Math.round(dx)} · ΔY {Math.round(dy)} · {ang.toFixed(1)}°
-              </span>
-            );
-          })()}
-          {drag.kind === 'guide-drag' && (
-            <span className={drag.overRuler ? 'text-rose-400' : 'text-cyan-300'}>
-              {drag.overRuler
-                ? 'Release on ruler to remove guide'
-                : `${drag.orientation === 'horizontal' ? 'Guide Y' : 'Guide X'}: ${pxToUnit(
-                    drag.position - (drag.orientation === 'horizontal' ? activeArtboard.y : activeArtboard.x),
-                    doc.units
-                  )} ${doc.units}`}
-            </span>
-          )}
-          {drag.kind === 'resize' &&
-            selectionBounds &&
-            `W: ${pxToUnit(selectionBounds.width, doc.units)}  H: ${pxToUnit(selectionBounds.height, doc.units)} ${doc.units}`}
-          {drag.kind === 'shear' && selectedObjects[0] && (
-            <span className="text-sky-300">
-              Shear X: {selectedObjects[0].skewX || 0}° · Y: {selectedObjects[0].skewY || 0}°
-            </span>
-          )}
-          {drag.kind === 'rotate' && selectedObjects[0] && (
-            <span className="flex items-center gap-2">
-              <span>
-                Angle: {selectedObjects[0].rotation || 0}°
-                {rotationTelemetry ? ` (Δ ${rotationTelemetry.snapResult.deltaRotation >= 0 ? '+' : ''}${rotationTelemetry.snapResult.deltaRotation}°)` : ''}
-              </span>
-              {rotationTelemetry?.snapResult.snapped && rotationTelemetry.snapResult.snapLabel && (
-                <span className="px-1 py-0.5 rounded bg-pink-500/20 text-pink-300 border border-pink-500/40">
-                  {rotationTelemetry.snapResult.snapLabel}
-                </span>
-              )}
-              {rotationTelemetry && (
-                <span className="text-amber-300">
-                  R: {pxToUnit(rotationTelemetry.snapResult.radialDistancePx, doc.units)} {doc.units}
-                </span>
-              )}
-            </span>
-          )}
-          {drag.kind === 'transform-tool' &&
-            selectedObjects[0] &&
-            (drag.tool === 'rotate'
-              ? (
-                <span className="flex items-center gap-2">
-                  <span>
-                    Angle: {selectedObjects[0].rotation || 0}°
-                    {rotationTelemetry ? ` (Δ ${rotationTelemetry.snapResult.deltaRotation >= 0 ? '+' : ''}${rotationTelemetry.snapResult.deltaRotation}°)` : ''}
-                  </span>
-                  {rotationTelemetry?.snapResult.snapped && rotationTelemetry.snapResult.snapLabel && (
-                    <span className="px-1 py-0.5 rounded bg-pink-500/20 text-pink-300 border border-pink-500/40">
-                      {rotationTelemetry.snapResult.snapLabel}
-                    </span>
-                  )}
-                </span>
-              )
-              : drag.tool === 'scale'
-                ? `W: ${pxToUnit(selectedObjects[0].width, doc.units)}  H: ${pxToUnit(selectedObjects[0].height, doc.units)} ${doc.units}`
-                : `Skew: ${selectedObjects[0].skewX || 0}° / ${selectedObjects[0].skewY || 0}°`)}
-          {drag.kind === 'draw-shape' &&
-            (drag.tool === 'line' || drag.tool === 'callout'
-              ? `L: ${pxToUnit(Math.hypot(drag.currWorld.x - drag.startWorld.x, drag.currWorld.y - drag.startWorld.y), doc.units)} ${doc.units}`
-              : `W: ${pxToUnit(Math.abs(drag.currWorld.x - drag.startWorld.x), doc.units)}  H: ${pxToUnit(Math.abs(drag.currWorld.y - drag.startWorld.y), doc.units)} ${doc.units}`)}
-          {activePolarRay && (
-            <span className="text-emerald-400">
-              ∠ {activePolarRay.angleDeg}° · {pxToUnit(activePolarRay.distance, doc.units)} {doc.units}
-            </span>
-          )}
-          {activeSnap && activeSnap.kind !== 'polar' && (
-            <span className="text-amber-300">
-              [{activeSnap.label}] {pxToUnit(activeSnap.x - activeArtboard.x, doc.units)}, {pxToUnit(activeSnap.y - activeArtboard.y, doc.units)} {doc.units}
-            </span>
-          )}
-        </div>
-      )}
+      <LiveTelemetryHud
+        doc={doc}
+        activeArtboard={activeArtboard}
+        drag={drag as unknown as { kind: string; [key: string]: unknown }}
+        cursorScreen={cursorScreen}
+        selectionBounds={selectionBounds}
+        selectedObjects={selectedObjects}
+        rotationTelemetry={rotationTelemetry}
+        activePolarRay={activePolarRay}
+        activeSnap={activeSnap}
+        objectLocalToWorld={objectLocalToWorld}
+      />
 
       {/* Pen Tool Floating Finish HUD when drawing */}
-      {penPoints.length > 0 && (
-        <div
-          onPointerDown={(e) => e.stopPropagation()}
-          className="absolute bottom-4 left-1/2 -translate-x-1/2 z-30 max-w-[96%] overflow-x-auto flex items-center gap-2 px-3 py-2 rounded-lg bg-[var(--vm-bg-panel)] border border-[var(--vm-border)] shadow-lg text-xs"
-        >
-          <span className="text-[var(--vm-text-secondary)] font-mono-tabular whitespace-nowrap">
-            {activeTool === 'curvature' ? 'Curve' : 'Pen'}: {penPoints.length} pt{penPoints.length > 1 ? 's' : ''}
-          </span>
-          <button
-            type="button"
-            onClick={() => setPenPoints((pts) => pts.slice(0, -1))}
-            className="px-2.5 py-1 min-h-[32px] rounded bg-[var(--vm-bg-elevated)] border border-[var(--vm-border)] text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] whitespace-nowrap"
-          >
-            Undo Pt
-          </button>
-          <button
-            type="button"
-            onClick={() => commitPenPath(false)}
-            disabled={penPoints.length < 2}
-            className="px-2.5 py-1 min-h-[32px] rounded bg-sky-600 text-white hover:bg-sky-500 disabled:opacity-40 whitespace-nowrap"
-          >
-            Finish Open
-          </button>
-          <button
-            type="button"
-            onClick={() => commitPenPath(true)}
-            disabled={penPoints.length < 3}
-            className="px-2.5 py-1 min-h-[32px] rounded bg-emerald-600 text-white hover:bg-emerald-500 disabled:opacity-40 whitespace-nowrap"
-          >
-            Close Shape
-          </button>
-          <button
-            type="button"
-            onClick={() => setPenPoints([])}
-            className="px-2 py-1 min-h-[32px] rounded bg-[var(--vm-bg-elevated)] text-[var(--vm-text-secondary)] hover:text-[var(--vm-text-primary)] whitespace-nowrap"
-          >
-            Cancel
-          </button>
-        </div>
-      )}
+      <PenFinishHud
+        activeTool={activeTool}
+        pointCount={penPoints.length}
+        onUndoPoint={() => setPenPoints((pts) => pts.slice(0, -1))}
+        onFinish={commitPenPath}
+        onCancel={() => setPenPoints([])}
+      />
 
       {/* Floating Vertex Editing Control HUD (Direct Selection / Selected Vertex) */}
       {!view.presentationMode &&

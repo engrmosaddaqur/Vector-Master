@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { RecentFoldersSection } from './RecentFoldersSection';
 import {
   Clock,
   Folder,
@@ -15,7 +16,16 @@ import {
   X,
 } from 'lucide-react';
 import { useFocusTrap } from '../hooks/useFocusTrap';
-import { isUpFolderShortcut, useFileBrowserState } from '../hooks/useFileBrowserState';
+import {
+  isDeletableBrowserKind,
+  isRenamableBrowserKind,
+  isSelectAllShortcut,
+  isUndoShortcut,
+  isUpFolderShortcut,
+  loadFileBrowserPreferences,
+  saveFileBrowserPreferences,
+  useFileBrowserState,
+} from '../hooks/useFileBrowserState';
 import { FileBrowserToolbar } from './FileBrowserToolbar';
 import { FileBrowserListItem, FileBrowserListView } from './FileBrowserListView';
 import { ProjectSummary } from '../engine/types';
@@ -56,8 +66,10 @@ import {
 } from '../hooks/useDirectoryBrowser';
 import {
   RecentLocalFolderRecord,
+  clearAllRecentLocalFolders,
   ensureFolderReadWritePermission,
   listRecentLocalFolders,
+  queryFolderPermissionState,
   removeRecentLocalFolder,
   saveRecentLocalFolder,
 } from '../storage/recentFoldersStore';
@@ -136,10 +148,15 @@ export const OpenFileDialog: React.FC<OpenFileDialogProps> = ({
 
   const [query, setQuery] = useState('');
   const [filterId, setFilterId] = useState<string>(mode === 'import' ? 'vector' : 'all');
-  const [viewMode, setViewMode] = useState<'list' | 'grid'>('list');
-  const [sortField, setSortField] = useState<BrowserSortField>('name');
-  const [sortDir, setSortDir] = useState<BrowserSortDirection>('asc');
-  const [showPreview, setShowPreview] = useState(true);
+  const initialPrefs = useMemo(() => loadFileBrowserPreferences(), []);
+  const [viewMode, setViewMode] = useState<'list' | 'grid'>(initialPrefs.viewMode);
+  const [sortField, setSortField] = useState<BrowserSortField>(initialPrefs.sortField);
+  const [sortDir, setSortDir] = useState<BrowserSortDirection>(initialPrefs.sortDir);
+  const [showPreview, setShowPreview] = useState(initialPrefs.showPreview);
+
+  useEffect(() => {
+    saveFileBrowserPreferences({ viewMode, sortField, sortDir, showPreview });
+  }, [viewMode, sortField, sortDir, showPreview]);
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [filenameInput, setFilenameInput] = useState('');
@@ -147,13 +164,16 @@ export const OpenFileDialog: React.FC<OpenFileDialogProps> = ({
   const [newFolderName, setNewFolderName] = useState('');
   const [folderError, setFolderError] = useState<string | null>(null);
   const [recentFolders, setRecentFolders] = useState<RecentLocalFolderRecord[]>([]);
+  const [recentFolderPerms, setRecentFolderPerms] = useState<Record<string, 'granted' | 'prompt' | 'denied' | 'unknown'>>({});
   const [renameTarget, setRenameTarget] = useState<BrowserRow | null>(null);
   const [renameInput, setRenameInput] = useState('');
   const [renameError, setRenameError] = useState<string | null>(null);
   const [pendingDeleteEntry, setPendingDeleteEntry] = useState<{
-    kind: 'folder' | 'local-file' | 'local-dir';
-    id: string;
-    name: string;
+    items: Array<{ kind: 'folder' | 'local-file' | 'local-dir'; id: string; name: string }>;
+  } | null>(null);
+  const [lastVfsUndo, setLastVfsUndo] = useState<{
+    label: string;
+    prevState: ReturnType<typeof loadVirtualFs>;
   } | null>(null);
 
   const [preview, setPreview] = useState<PreviewState>({
@@ -205,6 +225,28 @@ export const OpenFileDialog: React.FC<OpenFileDialogProps> = ({
       .then((items) => setRecentFolders(items))
       .catch(() => setRecentFolders([]));
   }, [open, mode]);
+
+  useEffect(() => {
+    if (!lastVfsUndo) return;
+    const t = window.setTimeout(() => setLastVfsUndo(null), 8000);
+    return () => window.clearTimeout(t);
+  }, [lastVfsUndo]);
+
+  useEffect(() => {
+    if (!open || recentFolders.length === 0) return;
+    let cancelled = false;
+    void Promise.all(
+      recentFolders.map(async (rec) => [rec.id, await queryFolderPermissionState(rec.handle, 'read')] as const)
+    ).then((pairs) => {
+      if (cancelled) return;
+      const next: Record<string, 'granted' | 'prompt' | 'denied' | 'unknown'> = {};
+      for (const [id, state] of pairs) next[id] = state;
+      setRecentFolderPerms(next);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, recentFolders]);
 
   const navigateTo = useCallback(
     (next: NavLocation) => {
@@ -746,6 +788,22 @@ export const OpenFileDialog: React.FC<OpenFileDialogProps> = ({
       }
       const tag = (document.activeElement as HTMLElement | null)?.tagName?.toLowerCase();
       if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+      if (isSelectAllShortcut(e)) {
+        if (rows.length > 0) {
+          e.preventDefault();
+          const allIds = rows.map((r) => r.id);
+          setSelectedIds(allIds);
+          if (!selectedId) setSelectedId(allIds[0]);
+        }
+        return;
+      }
+      if (isUndoShortcut(e) && lastVfsUndo) {
+        e.preventDefault();
+        setVfs(lastVfsUndo.prevState);
+        saveVirtualFs(lastVfsUndo.prevState);
+        setLastVfsUndo(null);
+        return;
+      }
       if (isUpFolderShortcut(e) && canGoUp) {
         e.preventDefault();
         goUp();
@@ -754,12 +812,14 @@ export const OpenFileDialog: React.FC<OpenFileDialogProps> = ({
         const idx = rows.findIndex((r) => r.id === selectedId);
         const next = rows[Math.min(rows.length - 1, idx < 0 ? 0 : idx + 1)];
         setSelectedId(next.id);
+        setSelectedIds([next.id]);
         if (!next.isFolder) setFilenameInput(next.name);
       } else if (e.key === 'ArrowUp' && rows.length > 0) {
         e.preventDefault();
         const idx = rows.findIndex((r) => r.id === selectedId);
         const next = rows[Math.max(0, idx <= 0 ? 0 : idx - 1)];
         setSelectedId(next.id);
+        setSelectedIds([next.id]);
         if (!next.isFolder) setFilenameInput(next.name);
       } else if (e.key === 'Enter' && selectedRow) {
         e.preventDefault();
@@ -774,22 +834,29 @@ export const OpenFileDialog: React.FC<OpenFileDialogProps> = ({
         } else if (selectedRow.kind === 'local-dir') {
           setFolderError('Renaming local PC folders is not supported by browser File System APIs.');
         }
-      } else if (
-        e.key === 'Delete' &&
-        selectedRow &&
-        (selectedRow.kind === 'folder' || selectedRow.kind === 'local-file' || selectedRow.kind === 'local-dir')
-      ) {
-        e.preventDefault();
-        setPendingDeleteEntry({
-          kind: selectedRow.kind === 'folder' ? 'folder' : selectedRow.kind === 'local-dir' ? 'local-dir' : 'local-file',
-          id: selectedRow.id,
-          name: selectedRow.name,
-        });
+      } else if (e.key === 'Delete') {
+        const targets = (
+          selectedIds.length > 1
+            ? rows.filter((r) => selectedIds.includes(r.id))
+            : selectedRow
+              ? [selectedRow]
+              : []
+        ).filter((r) => r.kind === 'folder' || r.kind === 'local-file' || r.kind === 'local-dir');
+        if (targets.length > 0) {
+          e.preventDefault();
+          setPendingDeleteEntry({
+            items: targets.map((r) => ({
+              kind: r.kind === 'folder' ? 'folder' : r.kind === 'local-dir' ? 'local-dir' : 'local-file',
+              id: r.id,
+              name: r.name,
+            })),
+          });
+        }
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [activateRow, canGoUp, goUp, onCancel, open, pendingDeleteEntry, rows, selectedId, selectedRow]);
+  }, [activateRow, canGoUp, goUp, lastVfsUndo, onCancel, open, pendingDeleteEntry, rows, selectedId, selectedIds, selectedRow, setSelectedId, setSelectedIds, setVfs]);
 
   if (!open) return null;
 
@@ -907,6 +974,10 @@ export const OpenFileDialog: React.FC<OpenFileDialogProps> = ({
     }
 
     if (changed) {
+      setLastVfsUndo({
+        label: `Moved ${idsToMove.length} item${idsToMove.length === 1 ? '' : 's'}`,
+        prevState: vfs,
+      });
       setVfs(nextState);
       saveVirtualFs(nextState);
       setFolderError(lastError);
@@ -1254,40 +1325,23 @@ export const OpenFileDialog: React.FC<OpenFileDialogProps> = ({
                   <HardDrive className="w-3.5 h-3.5 shrink-0 text-sky-400" />
                   <span className="truncate">Browse This PC...</span>
                 </button>
-                {recentFolders.length > 0 && (
-                  <div className="pt-1.5 space-y-0.5">
-                    <div className="px-2 py-0.5 text-[9.5px] font-semibold uppercase tracking-wide text-[var(--vm-text-muted)]">
-                      Recent Folders
-                    </div>
-                    {recentFolders.map((rec) => (
-                      <div key={rec.id} className="group flex items-center gap-0.5">
-                        <button
-                          type="button"
-                          onClick={() => void handleOpenRecentFolder(rec)}
-                          title={`Open recent folder: ${rec.name}`}
-                          className="flex-1 min-w-0 h-6 px-2 rounded text-[11px] flex items-center gap-1.5 text-[var(--vm-text-secondary)] hover:bg-[var(--vm-bg-elevated)] hover:text-[var(--vm-text-primary)]"
-                        >
-                          <Folder className="w-3 h-3 text-amber-400 shrink-0" />
-                          <span className="truncate">{rec.name}</span>
-                        </button>
-                        <button
-                          type="button"
-                          title={`Remove ${rec.name} from recent folders`}
-                          aria-label={`Remove ${rec.name} from recent folders`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void removeRecentLocalFolder(rec.id).then(() =>
-                              listRecentLocalFolders().then(setRecentFolders)
-                            );
-                          }}
-                          className="w-5 h-5 rounded hidden group-hover:flex items-center justify-center text-[var(--vm-text-muted)] hover:text-rose-400 shrink-0"
-                        >
-                          <X className="w-3 h-3" />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
+                <RecentFoldersSection
+                  recentFolders={recentFolders}
+                  recentFolderPerms={recentFolderPerms}
+                  actionVerb="Open"
+                  onOpenFolder={handleOpenRecentFolder}
+                  onRemoveFolder={(id) =>
+                    removeRecentLocalFolder(id).then(() =>
+                      listRecentLocalFolders().then(setRecentFolders)
+                    )
+                  }
+                  onClearAll={() =>
+                    clearAllRecentLocalFolders().then(() => {
+                      setRecentFolders([]);
+                      setRecentFolderPerms({});
+                    })
+                  }
+                />
                 {hasRecovery && onOpenRecovery && (
                   <button
                     type="button"
@@ -1344,12 +1398,18 @@ export const OpenFileDialog: React.FC<OpenFileDialogProps> = ({
                   setCreatingFolder(false);
                 }}
                 onDelete={(id) => {
-                  const row = rows.find((r) => r.id === id);
-                  if (!row) return;
+                  const batchTargets = (
+                    selectedIds.length > 1 && selectedIds.includes(id)
+                      ? rows.filter((r) => selectedIds.includes(r.id))
+                      : rows.filter((r) => r.id === id)
+                  ).filter((r) => r.kind === 'folder' || r.kind === 'local-file' || r.kind === 'local-dir');
+                  if (batchTargets.length === 0) return;
                   setPendingDeleteEntry({
-                    kind: row.kind === 'folder' ? 'folder' : row.kind === 'local-dir' ? 'local-dir' : 'local-file',
-                    id: row.id,
-                    name: row.name,
+                    items: batchTargets.map((row) => ({
+                      kind: row.kind === 'folder' ? 'folder' : row.kind === 'local-dir' ? 'local-dir' : 'local-file',
+                      id: row.id,
+                      name: row.name,
+                    })),
                   });
                 }}
                 onMoveItemToFolder={handleMoveItemToFolder}
@@ -1426,6 +1486,95 @@ export const OpenFileDialog: React.FC<OpenFileDialogProps> = ({
                     <span>Folder</span>
                   </button>
                 )}
+                {rows.length > 0 && selectedIds.length < rows.length && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const allIds = rows.map((r) => r.id);
+                      setSelectedIds(allIds);
+                      if (!selectedId) setSelectedId(allIds[0]);
+                    }}
+                    className="h-7 px-2 rounded border border-[var(--vm-border)] bg-[var(--vm-bg-panel)] hover:bg-[var(--vm-bg-elevated)] text-[11px] text-[var(--vm-text-secondary)]"
+                  >
+                    Select All
+                  </button>
+                )}
+                {selectedIds.length <= 1 &&
+                  selectedRow &&
+                  isRenamableBrowserKind(selectedRow.kind) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRenameTarget(selectedRow);
+                        setRenameInput(selectedRow.name);
+                        setRenameError(null);
+                        setCreatingFolder(false);
+                      }}
+                      title="Rename selected item (F2)"
+                      className="h-7 px-2 rounded border border-[var(--vm-border)] bg-[var(--vm-bg-panel)] hover:bg-[var(--vm-bg-elevated)] hover:border-sky-500/60 text-[11px] text-[var(--vm-text-secondary)] flex items-center gap-1"
+                    >
+                      <Pencil className="w-3 h-3" />
+                      <span>Rename</span>
+                    </button>
+                  )}
+                {selectedIds.length > 1 && (
+                  <div className="flex items-center gap-1.5 pl-1">
+                    <span className="text-[11px] font-medium text-sky-300 font-mono-tabular">
+                      {selectedIds.length} selected
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedIds(selectedId ? [selectedId] : [])}
+                      className="h-7 px-2 rounded border border-[var(--vm-border)] bg-[var(--vm-bg-panel)] hover:bg-[var(--vm-bg-elevated)] text-[11px] text-[var(--vm-text-secondary)]"
+                    >
+                      Clear
+                    </button>
+                    {rows.some(
+                      (r) => selectedIds.includes(r.id) && isDeletableBrowserKind(r.kind)
+                    ) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const targets = rows.filter(
+                            (r) =>
+                              selectedIds.includes(r.id) &&
+                              (r.kind === 'folder' || r.kind === 'local-file' || r.kind === 'local-dir')
+                          );
+                          if (targets.length === 0) return;
+                          setPendingDeleteEntry({
+                            items: targets.map((r) => ({
+                              kind: r.kind === 'folder' ? 'folder' : r.kind === 'local-dir' ? 'local-dir' : 'local-file',
+                              id: r.id,
+                              name: r.name,
+                            })),
+                          });
+                        }}
+                        className="h-7 px-2.5 rounded border border-rose-500/40 bg-rose-500/15 hover:bg-rose-500/25 text-[11px] font-medium text-rose-300"
+                      >
+                        Delete Selected
+                      </button>
+                    )}
+                  </div>
+                )}
+                {lastVfsUndo && (
+                  <div
+                    role="status"
+                    className="flex items-center gap-2 h-7 px-2.5 rounded border border-sky-500/40 bg-sky-500/10 text-[11px] text-sky-200"
+                  >
+                    <span className="truncate">{lastVfsUndo.label}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setVfs(lastVfsUndo.prevState);
+                        saveVirtualFs(lastVfsUndo.prevState);
+                        setLastVfsUndo(null);
+                      }}
+                      className="font-semibold text-sky-300 hover:text-white underline underline-offset-2"
+                    >
+                      Undo
+                    </button>
+                  </div>
+                )}
               </div>
               <div className="flex items-center gap-2 ml-auto">
                 <button
@@ -1449,41 +1598,70 @@ export const OpenFileDialog: React.FC<OpenFileDialogProps> = ({
       </div>
 
       <ConfirmDialog
-        open={Boolean(pendingDeleteEntry)}
-        title={pendingDeleteEntry?.kind === 'local-file' ? 'Delete File?' : 'Delete Folder?'}
+        open={Boolean(pendingDeleteEntry && pendingDeleteEntry.items.length > 0)}
+        title={
+          pendingDeleteEntry && pendingDeleteEntry.items.length > 1
+            ? `Delete ${pendingDeleteEntry.items.length} Items?`
+            : pendingDeleteEntry?.items[0]?.kind === 'local-file'
+              ? 'Delete File?'
+              : 'Delete Folder?'
+        }
         message={
-          pendingDeleteEntry?.kind === 'folder'
-            ? `Delete folder "${pendingDeleteEntry?.name ?? ''}"? Any files inside will be moved safely to the Workspace root.`
-            : pendingDeleteEntry?.kind === 'local-dir'
-              ? `Permanently delete local folder "${pendingDeleteEntry?.name ?? ''}" and its contents?`
-              : `Permanently delete local file "${pendingDeleteEntry?.name ?? ''}" from this PC folder?`
+          pendingDeleteEntry && pendingDeleteEntry.items.length > 1
+            ? `Delete ${pendingDeleteEntry.items.length} selected items? Workspace folder files will be moved safely to the Workspace root; local PC files and folders will be permanently deleted.`
+            : pendingDeleteEntry?.items[0]?.kind === 'folder'
+              ? `Delete folder "${pendingDeleteEntry.items[0].name}"? Any files inside will be moved safely to the Workspace root.`
+              : pendingDeleteEntry?.items[0]?.kind === 'local-dir'
+                ? `Permanently delete local folder "${pendingDeleteEntry.items[0].name}" and its contents?`
+                : `Permanently delete local file "${pendingDeleteEntry?.items[0]?.name ?? ''}" from this PC folder?`
         }
         variant="danger"
-        confirmLabel={pendingDeleteEntry?.kind === 'local-file' ? 'Delete File' : 'Delete Folder'}
+        confirmLabel={
+          pendingDeleteEntry && pendingDeleteEntry.items.length > 1
+            ? `Delete ${pendingDeleteEntry.items.length} Items`
+            : pendingDeleteEntry?.items[0]?.kind === 'local-file'
+              ? 'Delete File'
+              : 'Delete Folder'
+        }
         onCancel={() => setPendingDeleteEntry(null)}
         onConfirm={() => {
-          const target = pendingDeleteEntry;
+          const items = pendingDeleteEntry?.items ?? [];
           setPendingDeleteEntry(null);
-          if (!target) return;
-          if (target.kind === 'folder') {
-            const next = deleteVirtualFolder(vfs, target.id);
+          if (items.length === 0) return;
+          const vFolders = items.filter((it) => it.kind === 'folder');
+          const localItems = items.filter((it) => it.kind === 'local-file' || it.kind === 'local-dir');
+          if (vFolders.length > 0) {
+            setLastVfsUndo({
+              label: `Deleted ${vFolders.length} folder${vFolders.length === 1 ? '' : 's'}`,
+              prevState: vfs,
+            });
+            let next = vfs;
+            for (const f of vFolders) {
+              next = deleteVirtualFolder(next, f.id);
+            }
             setVfs(next);
             saveVirtualFs(next);
-            if (location.folderId === target.id) {
+            if (location.folderId && vFolders.some((f) => f.id === location.folderId)) {
               navigateTo({ source: 'workspace', folderId: null, localDepth: 0 });
             }
-            return;
           }
-          const activeLocalDir = localStack[localStack.length - 1];
-          if (!activeLocalDir) return;
-          void removeEntryInHandle(activeLocalDir, target.name, target.kind === 'local-dir').then(async (res) => {
-            if (!res.ok) {
-              setFolderError(res.error);
-              return;
+          if (localItems.length > 0) {
+            const activeLocalDir = localStack[localStack.length - 1];
+            if (activeLocalDir) {
+              void (async () => {
+                const errors: string[] = [];
+                for (const li of localItems) {
+                  const res = await removeEntryInHandle(activeLocalDir, li.name, li.kind === 'local-dir');
+                  if (!res.ok) errors.push(`${li.name}: ${res.error}`);
+                }
+                if (errors.length > 0) setFolderError(errors.join('; '));
+                await readLocalDirectory(activeLocalDir);
+              })();
             }
-            if (selectedId === target.id) setSelectedId(null);
-            await readLocalDirectory(activeLocalDir);
-          });
+          }
+          const deletedIds = new Set(items.map((it) => it.id));
+          if (selectedId && deletedIds.has(selectedId)) setSelectedId(null);
+          setSelectedIds((prev) => prev.filter((id) => !deletedIds.has(id)));
         }}
       />
     </>
