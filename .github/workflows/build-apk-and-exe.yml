@@ -28,8 +28,9 @@ concurrency:
 
 jobs:
   verify:
-    name: Lint, Test & Web Build
+    name: Web CI, Lint, Test & Web Build
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -62,6 +63,39 @@ jobs:
 
       - name: Verify Production Web Bundle
         run: npm run build
+
+      - name: Check Bundle Size Budgets
+        run: npm run budget
+
+      - name: Verify Release Assets & Manifest
+        run: node scripts/verify-release.mjs
+
+      - name: Install Playwright Chromium for Headless Browser E2E
+        run: |
+          npm install --no-save --no-audit --no-fund --legacy-peer-deps playwright
+          npx playwright install --with-deps chromium
+
+      - name: Run Live HTTP, API, WebSocket & Chromium E2E Checks
+        env:
+          NODE_ENV: production
+          PORT: '3000'
+        run: |
+          npm start &
+          SERVER_PID=$!
+          trap "kill $SERVER_PID 2>/dev/null || true" EXIT
+          READY=0
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:3000/api/health >/dev/null; then
+              READY=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "$READY" -ne 1 ]; then
+            echo "ERROR: Server failed to respond on /api/health within 30s"
+            exit 1
+          fi
+          node tests/e2e-check.mjs http://127.0.0.1:3000 --strict-browser
 
   build-android-apk:
     name: Build Android APK

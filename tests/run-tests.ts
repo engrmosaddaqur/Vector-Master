@@ -8006,14 +8006,16 @@ test('Auto collab deltas, live menu/rail shortcut badges, panel error boundaries
   assert.ok(healthReport.issues.some((i) => i.category === 'image' && i.severity === 'error'));
   assert.ok(healthReport.score < 100 && healthReport.score >= 0);
 
-  // 5. Automated Web CI workflow
-  const ciSrc = fs.readFileSync(path.resolve('.github/workflows/web-ci.yml'), 'utf8');
+  // 5. Automated Web CI checks merged into single unified workflow
+  const ciSrc = fs.readFileSync(path.resolve('.github/workflows/build-apk-and-exe.yml'), 'utf8');
   assert.ok(
     ciSrc.includes('npm run lint') &&
       ciSrc.includes('npm test') &&
       ciSrc.includes('npm run build') &&
       ciSrc.includes('verify-release.mjs') &&
-      ciSrc.includes('e2e-check.mjs')
+      ciSrc.includes('e2e-check.mjs') &&
+      !fs.existsSync(path.resolve('.github/workflows/web-ci.yml')) &&
+      !ciSrc.includes('npm ci')
   );
 
   // 6. Export round-trip fidelity across SVG, DXF, and native PDF
@@ -8141,8 +8143,8 @@ test('Decoupled SVG Thumbnails, Variable Font SVG Export, DocumentHealthModal, M
   assert.ok(auditThemeContrast(THEME_TOKEN_SETS.light, 'light').pairs.length === 10);
   assert.ok(auditThemeContrast(THEME_TOKEN_SETS.dark, 'dark').pairs.length === 10);
 
-  // 6. Web CI includes Playwright Chromium install step
-  const ciText = fs.readFileSync(path.resolve('.github/workflows/web-ci.yml'), 'utf8');
+  // 6. Unified workflow includes Playwright Chromium install step
+  const ciText = fs.readFileSync(path.resolve('.github/workflows/build-apk-and-exe.yml'), 'utf8');
   assert.ok(ciText.includes('playwright install --with-deps chromium'));
 
   // 7. 1,000-object stress benchmark (health audit + thumbnail SVG serialization)
@@ -8705,10 +8707,10 @@ test('104. Polish & Architecture Suite: module shim, Illustrator chunk, CanvasSv
   const banglaQaSrc = fs.readFileSync(path.resolve('src/components/BanglaOutlineQaSection.tsx'), 'utf8');
   assert.ok(banglaQaSrc.includes('Preview Bangla outlines') && exportDlgSrc.includes('buildBanglaOutlinePreviewSvg'), 'UnifiedExportDialog/BanglaOutlineQaSection must include inline Bangla outline QA preview');
 
-  // 6. Strict browser E2E mode in CI
-  const ciSrc = fs.readFileSync(path.resolve('.github/workflows/web-ci.yml'), 'utf8');
+  // 6. Strict browser E2E mode in unified CI workflow
+  const ciSrc = fs.readFileSync(path.resolve('.github/workflows/build-apk-and-exe.yml'), 'utf8');
   const e2eSrc = fs.readFileSync(path.resolve('tests/e2e-check.mjs'), 'utf8');
-  assert.ok(ciSrc.includes('--strict-browser') && e2eSrc.includes('--strict-browser'), 'Web CI must enforce strict Playwright browser execution');
+  assert.ok(ciSrc.includes('--strict-browser') && e2eSrc.includes('--strict-browser'), 'Unified CI workflow must enforce strict Playwright browser execution');
 });
 
 test('105. File Browser & Modularity Suite: lazy secondary modals, IndexedDB recent folders, safe rename/delete, FileBrowserListView, SelectionHandlesOverlay, importFileHelpers, interactive Bangla QA & SW v4', async () => {
@@ -9094,9 +9096,9 @@ test('107. Bundle isolation & budget gate, shared useFileBrowserState, canvas ov
 });
 
 test('108. CI bundle budget, TouchType/Measure HUD extractions, core modularization, file browser multi-select batch delete, recent folder status & Bangla QA quick fixes', async () => {
-  // 1. CI enforces bundle size budgets
-  const ciSrc = fs.readFileSync(path.resolve('.github/workflows/web-ci.yml'), 'utf8');
-  assert.ok(ciSrc.includes('npm run budget'), 'web-ci.yml must run npm run budget');
+  // 1. Unified CI workflow enforces bundle size budgets
+  const ciSrc = fs.readFileSync(path.resolve('.github/workflows/build-apk-and-exe.yml'), 'utf8');
+  assert.ok(ciSrc.includes('npm run budget'), 'Unified workflow must run npm run budget');
 
   // 2. Extracted TouchTypeHud & MeasureActionCard rendered by VectorCanvas
   const canvasSrc = fs.readFileSync(path.resolve('src/canvas/VectorCanvas.tsx'), 'utf8');
