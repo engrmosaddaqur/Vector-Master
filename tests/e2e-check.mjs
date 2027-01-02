@@ -264,7 +264,7 @@ async function checkPlaywrightIfAvailable() {
       const paletteInput = page.locator('[aria-label="Command Palette"] input').first();
       await paletteInput.fill('Document Health');
       await page.keyboard.press('Enter');
-      await page.waitForSelector('text=Document Health Inspector', { timeout: 10000 });
+      await page.waitForSelector('[aria-label="Document Health Inspector"]', { timeout: 10000 });
       await page.keyboard.press('Escape');
 
       // 5. Lazy-loaded OpenFileDialog sanity check (Ctrl+O) + New Folder / Rename / Cancel + Multi-select / Select All
@@ -346,13 +346,14 @@ async function checkPlaywrightIfAvailable() {
         .then(() => true)
         .catch(() => false);
       if (exportOpened) {
-        const preflightEl = page.locator('[aria-label="Print Preflight Summary"]');
+        const exportDialog = page.locator('[aria-label="Unified Export Pipeline"]');
+        const preflightEl = exportDialog.locator('[aria-label="Print Preflight Summary"]');
         const preflightText = (await preflightEl.textContent()) || '';
         if (!preflightText.includes('Print Preflight') || (!preflightText.includes('BN ready') && !preflightText.includes('No BN text'))) {
           throw new Error(`UnifiedExportDialog Print Preflight strip missing expected indicators: ${preflightText}`);
         }
         // Format-switching verification on Print Preflight Summary
-        const svgTab = page.locator('button:has-text("SVG")').first();
+        const svgTab = exportDialog.locator('button:has-text("SVG")').first();
         if ((await svgTab.count()) > 0) {
           await svgTab.click();
           const svgPreflight = (await preflightEl.textContent()) || '';
@@ -360,7 +361,7 @@ async function checkPlaywrightIfAvailable() {
             throw new Error(`Print Preflight strip did not update for SVG format: ${svgPreflight}`);
           }
         }
-        const vmpackTab = page.locator('button:has-text(".vmpack")').first();
+        const vmpackTab = exportDialog.locator('button:has-text(".vmpack")').first();
         if ((await vmpackTab.count()) > 0) {
           await vmpackTab.click();
           const packPreflight = (await preflightEl.textContent()) || '';
@@ -368,7 +369,7 @@ async function checkPlaywrightIfAvailable() {
             throw new Error(`Print Preflight strip did not update for .vmpack format: ${packPreflight}`);
           }
         }
-        const pdfTab = page.locator('button:has-text("PDF")').first();
+        const pdfTab = exportDialog.locator('button:has-text("PDF")').first();
         if ((await pdfTab.count()) > 0) {
           await pdfTab.click();
         }
@@ -376,23 +377,23 @@ async function checkPlaywrightIfAvailable() {
         if ((await gamutBtn.count()) > 0) {
           await gamutBtn.click();
           await page.waitForSelector('[aria-label="CMYK Gamut Issues"]', { timeout: 2000 });
-          if ((await page.locator('text=Clamp to Safe CMYK').count()) === 0) {
+          if ((await exportDialog.locator('text=Clamp to Safe CMYK').count()) === 0) {
             throw new Error('CMYK Gamut Issues drawer missing Clamp to Safe CMYK button');
           }
         }
-        const presetInputVisible = await page.locator('[aria-label="Export preset name"]').count();
-        const savePresetVisible = await page.locator('button:has-text("Save Preset")').count();
-        const importPresetVisible = await page.locator('[aria-label="Import Presets JSON"]').count();
-        const exportPresetVisible = await page.locator('[aria-label="Export Presets JSON"]').count();
+        const presetInputVisible = await exportDialog.locator('[aria-label="Export preset name"]').count();
+        const savePresetVisible = await exportDialog.locator('button:has-text("Save Preset")').count();
+        const importPresetVisible = await exportDialog.locator('[aria-label="Import Presets JSON"]').count();
+        const exportPresetVisible = await exportDialog.locator('[aria-label="Export Presets JSON"]').count();
         if (presetInputVisible === 0 || savePresetVisible === 0 || importPresetVisible === 0 || exportPresetVisible === 0) {
           throw new Error('UnifiedExportDialog missing Export Presets controls or Import/Export JSON buttons');
         }
-        const readinessVisible = await page.locator('[aria-label="Print Readiness Score"]').count();
+        const readinessVisible = await exportDialog.locator('[aria-label="Print Readiness Score"]').count();
         if (readinessVisible === 0) {
           throw new Error('UnifiedExportDialog missing Print Readiness Score badge');
         }
-        const resetDefaultsVisible = await page.locator('button:has-text("Reset to Defaults")').count();
-        const exportStatusVisible = await page.locator('[aria-label="Export settings status"]').count();
+        const resetDefaultsVisible = await exportDialog.locator('button:has-text("Reset to Defaults")').count();
+        const exportStatusVisible = await exportDialog.locator('[aria-label="Export settings status"]').count();
         if (resetDefaultsVisible === 0 || exportStatusVisible === 0) {
           throw new Error('UnifiedExportDialog missing Reset to Defaults button or Export settings status indicator');
         }
@@ -404,28 +405,28 @@ async function checkPlaywrightIfAvailable() {
         if ((await preflightBtn.count()) > 0) {
           await preflightBtn.click();
           await page.waitForSelector('[aria-label="Export Preflight Issues"]', { timeout: 2000 });
-          const warningsOnlyVisible = await page.locator('[aria-label="Warnings Only"]').count();
-          const copyJsonVisible = await page.locator('button:has-text("Copy Preflight JSON")').count();
-          const downloadJsonVisible = await page.locator('button:has-text("Download Preflight JSON")').count();
+          const warningsOnlyVisible = await exportDialog.locator('[aria-label="Warnings Only"]').count();
+          const copyJsonVisible = await exportDialog.locator('button:has-text("Copy Preflight JSON")').count();
+          const downloadJsonVisible = await exportDialog.locator('button:has-text("Download Preflight JSON")').count();
           if (warningsOnlyVisible === 0 || copyJsonVisible === 0 || downloadJsonVisible === 0) {
             throw new Error('Export Preflight Issues drawer missing Warnings Only or Copy/Download Preflight JSON controls');
           }
         }
-        const qaToggle = page.locator('text=Preview Bangla outlines').first();
+        const qaToggle = exportDialog.locator('text=Preview Bangla outlines').first();
         if ((await qaToggle.count()) > 0) {
           await qaToggle.click();
           await page.waitForSelector('[aria-label="Bangla QA test phrase"]', { timeout: 2500 }).catch(() => {});
           const qaControlsPresent =
-            (await page.locator('[aria-label="Bangla QA font family"]').count()) > 0 &&
-            (await page.locator('text=Download QA SVG').count()) > 0 &&
-            (await page.locator('text=Copy QA SVG').count()) > 0 &&
-            (await page.locator('text=Checkerboard').count()) > 0;
+            (await exportDialog.locator('[aria-label="Bangla QA font family"]').count()) > 0 &&
+            (await exportDialog.locator('text=Download QA SVG').count()) > 0 &&
+            (await exportDialog.locator('text=Copy QA SVG').count()) > 0 &&
+            (await exportDialog.locator('text=Checkerboard').count()) > 0;
           if (!qaControlsPresent) {
             throw new Error('UnifiedExportDialog missing expected Bangla QA controls');
           }
         }
-        if (preflightText.includes('BN ready') && (await page.locator('text=Fix All to Noto Sans Bengali').count()) > 0) {
-          if ((await page.locator('text=Select Flagged').count()) === 0) {
+        if (preflightText.includes('BN ready') && (await exportDialog.locator('text=Fix All to Noto Sans Bengali').count()) > 0) {
+          if ((await exportDialog.locator('text=Select Flagged').count()) === 0) {
             throw new Error('UnifiedExportDialog flagged Bangla text missing Select Flagged button');
           }
         }

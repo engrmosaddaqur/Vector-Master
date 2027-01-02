@@ -89,7 +89,7 @@ export const DEFAULT_KEYMAP_CONFIG: KeymapConfig = {
     { actionId: 'edit.cut', keys: ['Control+KeyX'], modes: ['*'], allowInTextInput: true },
     { actionId: 'edit.copy', keys: ['Control+KeyC'], modes: ['*'], allowInTextInput: true },
     { actionId: 'edit.pasteInPlace', keys: ['Control+Shift+KeyV'], modes: ['*'], preventDefault: true },
-    { actionId: 'edit.preferences', keys: ['Control+KeyK'], modes: ['*'], preventDefault: true },
+    { actionId: 'edit.preferences', keys: ['Control+Comma'], modes: ['*'], preventDefault: true },
 
     { actionId: 'tool.selection', keys: ['KeyV'], modes: ['*'], targetMode: 'vector' },
     { actionId: 'tool.directSelection', keys: ['KeyA'], modes: ['*'], targetMode: 'vector' },
