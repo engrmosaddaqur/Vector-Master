@@ -1,15 +1,32 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { analyzeDocumentSoftProof } from '../engine/softProofEngine';
-import { analyzeExportPreflight, formatPreflightReportJson } from '../engine/exportPreflightSummary';
 import {
-  BUILTIN_EXPORT_PRESETS,
+  analyzeExportPreflight,
+  computePrintReadinessScore,
+  formatPreflightReportJson,
+} from '../engine/exportPreflightSummary';
+import {
+  DEFAULT_EXPORT_SETTINGS,
   type SavedExportPreset,
   deleteCustomExportPreset,
+  exportCustomPresetsToJson,
+  getModifiedExportSettingKeys,
+  importCustomPresetsFromJson,
   loadCustomExportPresets,
+  loadLastExportSettings,
+  resetLastExportSettings,
   saveCustomExportPreset,
+  saveLastExportSettings,
 } from '../storage/exportPresetsStore';
-import { AlertTriangle, Check, Copy, Download, FileCode2, FileImage, FileText, Trash2, X } from 'lucide-react';
+import { ExportPresetsBar } from './ExportPresetsBar';
+import { BanglaOutlineQaSection } from './BanglaOutlineQaSection';
+import {
+  CmykGamutIssuesDrawer,
+  ExportPreflightIssuesDrawer,
+  PrintPreflightSummaryBar,
+} from './ExportPreflightDrawer';
+import { AlertTriangle, Download, FileCode2, FileImage, FileText, X } from 'lucide-react';
 import type { VectorDocument } from '../engine/types';
 import { vectorDocToVmPackBundle } from '../engine/vmpackValidator';
 import {
@@ -36,12 +53,6 @@ const BUNDLED_QA_FONTS = [
   'Plus Jakarta Sans',
   'DM Sans',
   'JetBrains Mono',
-] as const;
-
-const BANGLA_QA_PRESETS = [
-  { id: 'mixed', label: 'Mixed BN+EN', text: 'বাংলা প্রিন্ট — Vector QA 2026' },
-  { id: 'conjuncts', label: 'Conjuncts', text: 'বিজ্ঞান ও প্রযুক্তি, ক্ষত্রিয়, স্বাস্থ্য, প্রজ্ঞা' },
-  { id: 'multiline', label: 'Multi-line', text: 'প্রথম লাইন: বাংলা গ্রাফিক্স\nSecond line: Print Ready' },
 ] as const;
 
 export type UnifiedExportFormat = 'svg' | 'png' | 'webp' | 'pdf' | 'vmpack';
@@ -73,20 +84,49 @@ export const UnifiedExportDialog: React.FC<UnifiedExportDialogProps> = ({
 }) => {
   const dialogRef = useRef<HTMLDivElement | null>(null);
   useFocusTrap(dialogRef, open, onClose);
-  const [format, setFormat] = useState<UnifiedExportFormat>('pdf');
+  const initialExportSettings = useMemo(() => loadLastExportSettings(), []);
+  const [format, setFormat] = useState<UnifiedExportFormat>(initialExportSettings.format);
   const [artboardId, setArtboardId] = useState<string>(
     activeArtboardId || doc.artboards[0]?.id || ''
   );
   const [pdfScope, setPdfScope] = useState<PdfScope>('allArtboards');
-  const [scaleKey, setScaleKey] = useState<string>('2x');
-  const [quality, setQuality] = useState<number>(0.92);
-  const [includeBleed, setIncludeBleed] = useState<boolean>(true);
-  const [clipToArtboard, setClipToArtboard] = useState<boolean>(true);
-  const [cropMarks, setCropMarks] = useState<boolean>(true);
-  const [transparentBg, setTransparentBg] = useState<boolean>(true);
-  const [pdfDpi, setPdfDpi] = useState<number>(300);
-  const [useRasterFallback, setUseRasterFallback] = useState<boolean>(true);
-  const [outlineBengaliWithHarfBuzz, setOutlineBengaliWithHarfBuzz] = useState<boolean>(true);
+  const [scaleKey, setScaleKey] = useState<string>(initialExportSettings.scaleKey);
+  const [quality, setQuality] = useState<number>(initialExportSettings.quality);
+  const [includeBleed, setIncludeBleed] = useState<boolean>(initialExportSettings.includeBleed);
+  const [clipToArtboard, setClipToArtboard] = useState<boolean>(initialExportSettings.clipToArtboard);
+  const [cropMarks, setCropMarks] = useState<boolean>(initialExportSettings.cropMarks);
+  const [transparentBg, setTransparentBg] = useState<boolean>(initialExportSettings.transparentBg);
+  const [pdfDpi, setPdfDpi] = useState<number>(initialExportSettings.pdfDpi);
+  const [useRasterFallback, setUseRasterFallback] = useState<boolean>(initialExportSettings.useRasterFallback);
+  const [outlineBengaliWithHarfBuzz, setOutlineBengaliWithHarfBuzz] = useState<boolean>(
+    initialExportSettings.outlineBengaliWithHarfBuzz
+  );
+
+  React.useEffect(() => {
+    saveLastExportSettings({
+      format,
+      scaleKey,
+      quality,
+      includeBleed,
+      clipToArtboard,
+      cropMarks,
+      transparentBg,
+      pdfDpi,
+      useRasterFallback,
+      outlineBengaliWithHarfBuzz,
+    });
+  }, [
+    format,
+    scaleKey,
+    quality,
+    includeBleed,
+    clipToArtboard,
+    cropMarks,
+    transparentBg,
+    pdfDpi,
+    useRasterFallback,
+    outlineBengaliWithHarfBuzz,
+  ]);
   const [showOutlinePreview, setShowOutlinePreview] = useState<boolean>(false);
   const [outlinePreviewText, setOutlinePreviewText] = useState<string>('বাংলা প্রিন্ট — Vector QA');
   const [outlinePreviewFont, setOutlinePreviewFont] = useState<string>('Noto Sans Bengali');
@@ -100,6 +140,7 @@ export const UnifiedExportDialog: React.FC<UnifiedExportDialogProps> = ({
   const [exporting, setExporting] = useState<boolean>(false);
   const [showGamutIssues, setShowGamutIssues] = useState<boolean>(false);
   const [showPreflightIssues, setShowPreflightIssues] = useState<boolean>(false);
+  const [preflightWarningsOnly, setPreflightWarningsOnly] = useState<boolean>(false);
   const [preflightJsonCopied, setPreflightJsonCopied] = useState<boolean>(false);
   const [customPresets, setCustomPresets] = useState<SavedExportPreset[]>(() =>
     loadCustomExportPresets()
@@ -151,6 +192,49 @@ export const UnifiedExportDialog: React.FC<UnifiedExportDialogProps> = ({
           })
         : null,
     [open, format, doc, selectedArtboard, pdfDpi, includeBleed]
+  );
+
+  const readinessScore = useMemo(
+    () =>
+      preflightReport
+        ? computePrintReadinessScore(preflightReport, gamutReport?.outOfGamutCount ?? 0)
+        : null,
+    [preflightReport, gamutReport]
+  );
+
+  const visiblePreflightIssues = useMemo(() => {
+    if (!preflightReport) return [];
+    return preflightWarningsOnly
+      ? preflightReport.issues.filter((i) => i.severity === 'warn')
+      : preflightReport.issues;
+  }, [preflightReport, preflightWarningsOnly]);
+
+  const modifiedSettingKeys = useMemo(
+    () =>
+      getModifiedExportSettingKeys({
+        format,
+        scaleKey,
+        quality,
+        includeBleed,
+        clipToArtboard,
+        cropMarks,
+        transparentBg,
+        pdfDpi,
+        useRasterFallback,
+        outlineBengaliWithHarfBuzz,
+      }),
+    [
+      format,
+      scaleKey,
+      quality,
+      includeBleed,
+      clipToArtboard,
+      cropMarks,
+      transparentBg,
+      pdfDpi,
+      useRasterFallback,
+      outlineBengaliWithHarfBuzz,
+    ]
   );
 
   const sampleBanglaNode = useMemo(() => {
@@ -328,6 +412,57 @@ export const UnifiedExportDialog: React.FC<UnifiedExportDialogProps> = ({
     setCustomPresets(next);
     if (activePresetId === preset.id) setActivePresetId(null);
     onNotify?.(`Deleted export preset "${preset.name}".`);
+  };
+
+  const handleExportPresetsJson = () => {
+    const json = exportCustomPresetsToJson(customPresets);
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'vector-master-export-presets.json';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    onNotify?.(`Exported ${customPresets.length} custom export preset${customPresets.length === 1 ? '' : 's'}.`);
+  };
+
+  const handleImportPresetsJson = (rawJson: string) => {
+    const res = importCustomPresetsFromJson(rawJson);
+    if (res.error) {
+      setError(res.error);
+      onNotify?.(`Preset import failed: ${res.error}`);
+      return;
+    }
+    setError(null);
+    setCustomPresets(res.presets);
+    onNotify?.(`Imported ${res.importedCount} export preset${res.importedCount === 1 ? '' : 's'}.`);
+  };
+
+  const handleFixAllSafePreflight = () => {
+    if (!preflightReport) return;
+    const fixes: string[] = [];
+    if (preflightReport.bleedCount > 0 && !includeBleed) {
+      setIncludeBleed(true);
+      fixes.push('enabled bleed');
+    }
+    if (preflightReport.missingFontCount > 0 && onFixMissingFonts) {
+      const fontIds = Array.from(
+        new Set(
+          preflightReport.issues
+            .filter((i) => i.kind === 'missing-font')
+            .map((i) => i.objectId)
+        )
+      );
+      const count = onFixMissingFonts(fontIds, 'Inter');
+      if (count > 0) fixes.push(`replaced ${count} missing font${count === 1 ? '' : 's'}`);
+    }
+    onNotify?.(
+      fixes.length > 0
+        ? `Fixed safe preflight issues: ${fixes.join(' and ')}.`
+        : 'No automatic safe preflight fixes remaining.'
+    );
   };
 
   const buildPreflightReportJsonString = () => {
@@ -543,70 +678,17 @@ export const UnifiedExportDialog: React.FC<UnifiedExportDialogProps> = ({
           ))}
         </div>
 
-        <div
-          aria-label="Export Presets"
-          className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-neutral-950/30 px-3 py-2 text-[10.5px]"
-        >
-          <div className="flex flex-wrap items-center gap-1 min-w-0">
-            <span className="text-[10px] font-semibold uppercase tracking-wide text-neutral-400 mr-1">
-              Presets
-            </span>
-            {[...BUILTIN_EXPORT_PRESETS, ...customPresets].map((preset) => (
-              <div
-                key={preset.id}
-                className={`inline-flex items-center rounded border text-[10px] transition-colors ${
-                  activePresetId === preset.id
-                    ? 'border-sky-400 bg-sky-500/20 text-sky-200'
-                    : 'border-white/10 bg-neutral-900 text-neutral-300 hover:bg-neutral-800'
-                }`}
-              >
-                <button
-                  type="button"
-                  onClick={() => applyExportPreset(preset)}
-                  className="px-1.5 py-0.5 font-medium"
-                  title={`Apply ${preset.name} (${preset.format.toUpperCase()})`}
-                >
-                  {preset.name}
-                </button>
-                {!preset.builtin && (
-                  <button
-                    type="button"
-                    aria-label={`Delete preset ${preset.name}`}
-                    onClick={() => handleDeleteExportPreset(preset)}
-                    className="pr-1 pl-0.5 py-0.5 text-neutral-400 hover:text-rose-300"
-                    title={`Delete ${preset.name}`}
-                  >
-                    <Trash2 className="h-2.5 w-2.5" />
-                  </button>
-                )}
-              </div>
-            ))}
-          </div>
-          <div className="flex items-center gap-1 shrink-0">
-            <input
-              type="text"
-              aria-label="Export preset name"
-              value={presetNameInput}
-              onChange={(e) => setPresetNameInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  handleSaveExportPreset();
-                }
-              }}
-              placeholder="Preset name…"
-              className="h-6 w-28 rounded border border-white/10 bg-neutral-900 px-1.5 text-[10px] text-neutral-100 outline-none focus:border-sky-400"
-            />
-            <button
-              type="button"
-              disabled={!presetNameInput.trim()}
-              onClick={handleSaveExportPreset}
-              className="h-6 rounded border border-sky-500/40 bg-sky-500/15 px-2 text-[10px] font-medium text-sky-200 hover:bg-sky-500/25 disabled:opacity-40"
-            >
-              Save Preset
-            </button>
-          </div>
-        </div>
+        <ExportPresetsBar
+          customPresets={customPresets}
+          activePresetId={activePresetId}
+          presetNameInput={presetNameInput}
+          onPresetNameChange={setPresetNameInput}
+          onApplyPreset={applyExportPreset}
+          onSavePreset={handleSaveExportPreset}
+          onDeletePreset={handleDeleteExportPreset}
+          onExportPresetsJson={handleExportPresetsJson}
+          onImportPresetsJson={handleImportPresetsJson}
+        />
 
         <div className="space-y-3 p-4 text-xs">
           {format !== 'vmpack' && (
@@ -763,301 +845,43 @@ export const UnifiedExportDialog: React.FC<UnifiedExportDialogProps> = ({
                 </select>
               </div>
               {outlineBengaliWithHarfBuzz && (
-                <div className="rounded-lg border border-white/10 bg-neutral-950/60 p-2.5 space-y-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <span className="text-[11px] font-medium text-neutral-200">
-                        Bangla Outline Print QA
-                      </span>
-                      {banglaQaAudit.total > 0 && (
-                        <span
-                          className={`text-[10px] font-mono-tabular px-1.5 py-0.5 rounded border ${
-                            banglaQaAudit.flagged.length === 0
-                              ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
-                              : 'border-amber-500/40 bg-amber-500/10 text-amber-300'
-                          }`}
-                        >
-                          {banglaQaAudit.ready}/{banglaQaAudit.total} BN ready
-                        </span>
-                      )}
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setShowOutlinePreview((v) => !v)}
-                      className="rounded border border-sky-500/40 bg-sky-500/15 px-2 py-0.5 text-[10.5px] font-medium text-sky-300 hover:bg-sky-500/25"
-                    >
-                      {showOutlinePreview ? 'Hide Preview' : 'Preview Bangla outlines'}
-                    </button>
-                  </div>
-                  {banglaFallbackWarnings.length > 0 && (
-                    <div
-                      role="status"
-                      className="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-1.5 text-[10.5px] text-amber-200 space-y-1.5"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-start gap-1.5 min-w-0 flex-1">
-                          <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-300" />
-                          <span>
-                            Bengali text using non-Bengali font will fall back to <strong className="font-semibold">Noto Sans Bengali</strong>:{' '}
-                            {banglaFallbackWarnings.slice(0, 3).join(', ')}
-                            {banglaFallbackWarnings.length > 3 ? ` (+${banglaFallbackWarnings.length - 3} more)` : ''}
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          {onSelectFlaggedObjects && (
-                            <button
-                              type="button"
-                              onClick={() => onSelectFlaggedObjects(banglaQaAudit.flagged.map((f) => f.id))}
-                              className="h-6 px-2 rounded border border-sky-400/40 bg-sky-500/15 hover:bg-sky-500/25 text-[10px] font-medium text-sky-200 whitespace-nowrap"
-                            >
-                              Select Flagged ({banglaQaAudit.flagged.length})
-                            </button>
-                          )}
-                          {onFixBanglaFontsToNoto && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const fixed = onFixBanglaFontsToNoto();
-                                setOutlinePreviewFont('Noto Sans Bengali');
-                                onNotify?.(
-                                  fixed > 0
-                                    ? `Updated ${fixed} Bengali text object${fixed === 1 ? '' : 's'} to Noto Sans Bengali.`
-                                    : 'All Bengali text objects already use a Bengali-capable font.'
-                                );
-                              }}
-                              className="h-6 px-2 rounded border border-amber-400/50 bg-amber-500/20 hover:bg-amber-500/30 text-[10px] font-semibold text-amber-100 whitespace-nowrap"
-                            >
-                              Fix All to Noto Sans Bengali
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1 pt-0.5">
-                        {banglaQaAudit.flagged.slice(0, 4).map((item) => (
-                          <button
-                            key={item.id}
-                            type="button"
-                            onClick={() => onSelectFlaggedObjects?.([item.id])}
-                            className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-slate-950/50 border border-amber-500/25 hover:border-amber-400/60 text-left text-[10px]"
-                          >
-                            <span className="truncate text-amber-100">
-                              {item.name}: &ldquo;{item.textPreview}&rdquo;
-                            </span>
-                            <span className="shrink-0 font-mono-tabular text-amber-300/90">
-                              {item.hasConjuncts ? 'Conjunct' : item.fontFamily}
-                            </span>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                  {showOutlinePreview && (
-                    <div className="space-y-2">
-                      <div className="flex flex-wrap items-center gap-1">
-                        {BANGLA_QA_PRESETS.map((preset) => (
-                          <button
-                            key={preset.id}
-                            type="button"
-                            onClick={() => setOutlinePreviewText(preset.text)}
-                            className={`h-5 px-1.5 rounded border text-[10px] transition-colors ${
-                              outlinePreviewText === preset.text
-                                ? 'border-sky-400 bg-sky-500/20 text-sky-200'
-                                : 'border-white/10 bg-neutral-900 text-neutral-300 hover:bg-neutral-800'
-                            }`}
-                          >
-                            {preset.label}
-                          </button>
-                        ))}
-                      </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-[1fr_150px] gap-1.5">
-                        <textarea
-                          rows={outlinePreviewText.includes('\n') ? 2 : 1}
-                          aria-label="Bangla QA test phrase"
-                          value={outlinePreviewText}
-                          onChange={(e) => setOutlinePreviewText(e.target.value)}
-                          placeholder="Type Bangla / English text to test…"
-                          className="rounded border border-white/10 bg-neutral-900 px-2 py-1 text-[11px] text-neutral-100 outline-none focus:border-sky-400 resize-y"
-                        />
-                        <select
-                          aria-label="Bangla QA font family"
-                          value={outlinePreviewFont}
-                          onChange={(e) => setOutlinePreviewFont(e.target.value)}
-                          className="h-7 rounded border border-white/10 bg-neutral-900 px-2 text-[11px] text-neutral-100 outline-none focus:border-sky-400"
-                        >
-                          {qaFontOptions.map((fontName) => (
-                            <option key={fontName} value={fontName}>
-                              {fontName}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px]">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <select
-                            aria-label="Bangla QA font weight"
-                            value={outlinePreviewWeight}
-                            onChange={(e) => setOutlinePreviewWeight(Number(e.target.value) === 700 ? 700 : 400)}
-                            className="h-6 rounded border border-white/10 bg-neutral-900 px-1.5 text-[10.5px] text-neutral-100 outline-none focus:border-sky-400"
-                          >
-                            <option value={400}>Regular (400)</option>
-                            <option value={700}>Bold (700)</option>
-                          </select>
-                          <select
-                            aria-label="Bangla QA font size"
-                            value={outlinePreviewSize}
-                            onChange={(e) => setOutlinePreviewSize(Number(e.target.value) || 24)}
-                            className="h-6 rounded border border-white/10 bg-neutral-900 px-1.5 text-[10.5px] text-neutral-100 outline-none focus:border-sky-400"
-                          >
-                            <option value={18}>18 px</option>
-                            <option value={24}>24 px</option>
-                            <option value={32}>32 px</option>
-                            <option value={44}>44 px</option>
-                          </select>
-                          <label className="inline-flex items-center gap-1 text-neutral-300 cursor-pointer ml-1">
-                            <input
-                              type="checkbox"
-                              checked={outlineCompareSideBySide}
-                              onChange={(e) => setOutlineCompareSideBySide(e.target.checked)}
-                              className="accent-sky-500"
-                            />
-                            <span>Side-by-side</span>
-                          </label>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setOutlineCheckerPreview(false);
-                              setOutlineInvertPreview((v) => !v);
-                            }}
-                            aria-pressed={outlineInvertPreview && !outlineCheckerPreview}
-                            title="Toggle dark-on-light vs. white-on-dark knockout preview"
-                            className={`h-6 rounded border px-1.5 text-[10px] font-medium transition-colors ${
-                              outlineInvertPreview && !outlineCheckerPreview
-                                ? 'border-sky-400 bg-slate-900 text-slate-100'
-                                : 'border-white/10 bg-neutral-900 text-neutral-300 hover:bg-neutral-800'
-                            }`}
-                          >
-                            {outlineInvertPreview ? 'White on Dark' : 'Dark on Light'}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setOutlineCheckerPreview((prev) => {
-                                const next = !prev;
-                                if (next) setOutlineInvertPreview(false);
-                                return next;
-                              });
-                            }}
-                            aria-pressed={outlineCheckerPreview}
-                            title="Preview glyph outlines on a transparency checkerboard"
-                            className={`h-6 rounded border px-1.5 text-[10px] font-medium transition-colors ${
-                              outlineCheckerPreview
-                                ? 'border-sky-400 bg-sky-500/20 text-sky-200'
-                                : 'border-white/10 bg-neutral-900 text-neutral-300 hover:bg-neutral-800'
-                            }`}
-                          >
-                            Checkerboard
-                          </button>
-                        </div>
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            disabled={!outlinePreview || outlinePreview.paths.length === 0}
-                            onClick={handleCopyQaSvg}
-                            className="inline-flex items-center gap-1 h-6 rounded border border-white/15 bg-neutral-900 px-2 text-[10.5px] font-medium text-neutral-200 hover:bg-neutral-800 disabled:opacity-40"
-                          >
-                            {qaSvgCopied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
-                            <span>{qaSvgCopied ? 'Copied SVG' : 'Copy QA SVG'}</span>
-                          </button>
-                          <button
-                            type="button"
-                            disabled={!outlinePreview || outlinePreview.paths.length === 0}
-                            onClick={handleDownloadQaSvg}
-                            className="inline-flex items-center gap-1 h-6 rounded border border-sky-500/40 bg-sky-500/15 px-2 text-[10.5px] font-medium text-sky-300 hover:bg-sky-500/25 disabled:opacity-40"
-                          >
-                            <Download className="w-3 h-3" />
-                            <span>Download QA SVG</span>
-                          </button>
-                        </div>
-                      </div>
-                      <div className={outlineCompareSideBySide ? 'grid grid-cols-1 sm:grid-cols-2 gap-2' : ''}>
-                        <div
-                          aria-label="Bangla outline vector preview"
-                          className={`rounded border border-white/10 p-2 overflow-x-auto space-y-1 ${
-                            outlineCheckerPreview
-                              ? 'bg-[length:12px_12px] bg-[linear-gradient(45deg,#cbd5e1_25%,transparent_25%),linear-gradient(-45deg,#cbd5e1_25%,transparent_25%),linear-gradient(45deg,transparent_75%,#cbd5e1_75%),linear-gradient(-45deg,transparent_75%,#cbd5e1_75%)] bg-[position:0_0,0_6px,6px_-6px,-6px_0] bg-white'
-                              : outlineInvertPreview
-                                ? 'bg-slate-950'
-                                : 'bg-white'
-                          }`}
-                        >
-                          <div
-                            className={`text-[9px] font-mono uppercase tracking-wide ${
-                              outlineInvertPreview && !outlineCheckerPreview ? 'text-slate-400' : 'text-slate-700'
-                            }`}
-                          >
-                            HarfBuzz Outlines
-                          </div>
-                          {outlinePreview && outlinePreview.paths.length > 0 ? (
-                            <svg
-                              viewBox={outlinePreview.viewBox}
-                              className={outlinePreviewText.includes('\n') ? 'h-20 max-w-full' : 'h-12 max-w-full'}
-                              role="img"
-                              aria-label="Shaped Bangla glyph outlines preview"
-                            >
-                              {outlinePreview.paths.map((d, idx) => (
-                                <path
-                                  key={idx}
-                                  d={d}
-                                  fill={outlineInvertPreview && !outlineCheckerPreview ? '#f8fafc' : '#0f172a'}
-                                />
-                              ))}
-                            </svg>
-                          ) : (
-                            <span
-                              className={`text-[11px] ${
-                                outlineInvertPreview && !outlineCheckerPreview ? 'text-slate-400' : 'text-slate-600'
-                              }`}
-                            >
-                              Shaping glyph outlines…
-                            </span>
-                          )}
-                        </div>
-                        {outlineCompareSideBySide && (
-                          <div
-                            aria-label="Live browser font comparison"
-                            className={`rounded border border-white/10 p-2 overflow-x-auto space-y-1 ${
-                              outlineCheckerPreview
-                                ? 'bg-[length:12px_12px] bg-[linear-gradient(45deg,#cbd5e1_25%,transparent_25%),linear-gradient(-45deg,#cbd5e1_25%,transparent_25%),linear-gradient(45deg,transparent_75%,#cbd5e1_75%),linear-gradient(-45deg,transparent_75%,#cbd5e1_75%)] bg-[position:0_0,0_6px,6px_-6px,-6px_0] bg-white'
-                                : outlineInvertPreview
-                                  ? 'bg-slate-950'
-                                  : 'bg-white'
-                            }`}
-                          >
-                            <div
-                              className={`text-[9px] font-mono uppercase tracking-wide ${
-                                outlineInvertPreview && !outlineCheckerPreview ? 'text-slate-400' : 'text-slate-700'
-                              }`}
-                            >
-                              Live Browser Text
-                            </div>
-                            <div
-                              style={{
-                                fontFamily: `"${outlinePreviewFont}", "Noto Sans Bengali", sans-serif`,
-                                fontWeight: outlinePreviewWeight,
-                                fontSize: `${Math.min(outlinePreviewSize, 32)}px`,
-                                lineHeight: 1.3,
-                                color: outlineInvertPreview ? '#f8fafc' : '#0f172a',
-                              }}
-                              className="whitespace-pre min-h-[3rem] flex items-center"
-                            >
-                              {outlinePreviewText.trim() || 'বাংলা প্রিন্ট — Vector QA'}
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  )}
-                </div>
+                <BanglaOutlineQaSection
+                  banglaQaAudit={banglaQaAudit}
+                  banglaFallbackWarnings={banglaFallbackWarnings}
+                  showOutlinePreview={showOutlinePreview}
+                  onToggleOutlinePreview={() => setShowOutlinePreview((v) => !v)}
+                  outlinePreviewText={outlinePreviewText}
+                  onOutlinePreviewTextChange={setOutlinePreviewText}
+                  outlinePreviewFont={outlinePreviewFont}
+                  onOutlinePreviewFontChange={setOutlinePreviewFont}
+                  qaFontOptions={qaFontOptions}
+                  outlinePreviewWeight={outlinePreviewWeight}
+                  onOutlinePreviewWeightChange={setOutlinePreviewWeight}
+                  outlinePreviewSize={outlinePreviewSize}
+                  onOutlinePreviewSizeChange={setOutlinePreviewSize}
+                  outlineCompareSideBySide={outlineCompareSideBySide}
+                  onOutlineCompareSideBySideChange={setOutlineCompareSideBySide}
+                  outlineInvertPreview={outlineInvertPreview}
+                  onToggleInvertPreview={() => {
+                    setOutlineCheckerPreview(false);
+                    setOutlineInvertPreview((v) => !v);
+                  }}
+                  outlineCheckerPreview={outlineCheckerPreview}
+                  onToggleCheckerPreview={() => {
+                    setOutlineCheckerPreview((prev) => {
+                      const next = !prev;
+                      if (next) setOutlineInvertPreview(false);
+                      return next;
+                    });
+                  }}
+                  outlinePreview={outlinePreview}
+                  qaSvgCopied={qaSvgCopied}
+                  onCopyQaSvg={handleCopyQaSvg}
+                  onDownloadQaSvg={handleDownloadQaSvg}
+                  onSelectFlaggedObjects={onSelectFlaggedObjects}
+                  onFixBanglaFontsToNoto={onFixBanglaFontsToNoto}
+                  onNotify={onNotify}
+                />
               )}
             </>
           )}
@@ -1088,281 +912,91 @@ export const UnifiedExportDialog: React.FC<UnifiedExportDialogProps> = ({
         </div>
 
         {showGamutIssues && format !== 'vmpack' && gamutReport && gamutReport.issues.length > 0 && (
-          <div
-            aria-label="CMYK Gamut Issues"
-            className="border-t border-amber-500/30 bg-amber-500/10 px-4 py-2.5 space-y-2 text-[10.5px]"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="font-semibold text-amber-200">
-                SWOP v2 Gamut &amp; Ink Warnings ({gamutReport.issues.length})
-              </span>
-              <div className="flex items-center gap-1.5">
-                {onSelectFlaggedObjects && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const uniqueIds = Array.from(new Set(gamutReport.issues.map((i) => i.objectId)));
-                      onSelectFlaggedObjects(uniqueIds);
-                    }}
-                    className="h-6 px-2 rounded border border-sky-400/40 bg-sky-500/15 hover:bg-sky-500/25 text-[10px] font-medium text-sky-200"
-                  >
-                    Select Gamut Flagged
-                  </button>
-                )}
-                {onClampOutOfGamut && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const clamped = onClampOutOfGamut('swop-v2');
-                      onNotify?.(
-                        clamped > 0
-                          ? `Clamped ${clamped} out-of-gamut color${clamped === 1 ? '' : 's'} to safe SWOP v2 CMYK.`
-                          : 'All visible object colors are already within safe SWOP v2 CMYK gamut.'
-                      );
-                      setShowGamutIssues(false);
-                    }}
-                    className="h-6 px-2 rounded border border-amber-400/50 bg-amber-500/20 hover:bg-amber-500/30 text-[10px] font-semibold text-amber-100"
-                  >
-                    Clamp to Safe CMYK
-                  </button>
-                )}
-              </div>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1">
-              {gamutReport.issues.slice(0, 4).map((issue, idx) => (
-                <button
-                  key={`${issue.objectId}_${issue.channel}_${idx}`}
-                  type="button"
-                  onClick={() => onSelectFlaggedObjects?.([issue.objectId])}
-                  className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-slate-950/55 border border-amber-500/25 hover:border-amber-400/60 text-left text-[10px]"
-                >
-                  <span className="truncate text-amber-100">
-                    {issue.objectName} ({issue.channel})
-                  </span>
-                  <span className="inline-flex items-center gap-1 shrink-0 font-mono-tabular text-amber-300">
-                    <span
-                      className="w-2.5 h-2.5 rounded-sm border border-white/20"
-                      style={{ backgroundColor: issue.originalHex }}
-                      title={issue.originalHex}
-                    />
-                    <span>→</span>
-                    <span
-                      className="w-2.5 h-2.5 rounded-sm border border-white/20"
-                      style={{ backgroundColor: issue.safeCmykHex }}
-                      title={issue.safeCmykHex}
-                    />
-                    <span>ΔE {issue.deltaE}</span>
-                  </span>
-                </button>
-              ))}
-            </div>
-          </div>
+          <CmykGamutIssuesDrawer
+            gamutReport={gamutReport}
+            onSelectFlaggedObjects={onSelectFlaggedObjects}
+            onClampOutOfGamut={onClampOutOfGamut}
+            onNotify={onNotify}
+            onClose={() => setShowGamutIssues(false)}
+          />
         )}
 
         {showPreflightIssues && format !== 'vmpack' && preflightReport && preflightReport.issues.length > 0 && (
-          <div
-            aria-label="Export Preflight Issues"
-            className="border-t border-sky-500/30 bg-sky-500/10 px-4 py-2.5 space-y-2 text-[10.5px]"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="font-semibold text-sky-200">
-                Preflight Checklist ({preflightReport.issues.length})
-              </span>
-              <div className="flex flex-wrap items-center gap-1.5">
-                {preflightReport.bleedCount > 0 && !includeBleed && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIncludeBleed(true);
-                      onNotify?.('Enabled bleed for export.');
-                    }}
-                    className="h-6 px-2 rounded border border-amber-400/50 bg-amber-500/20 hover:bg-amber-500/30 text-[10px] font-semibold text-amber-100"
-                  >
-                    Enable Bleed
-                  </button>
-                )}
-                {preflightReport.missingFontCount > 0 && onFixMissingFonts && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const fontIds = Array.from(
-                        new Set(
-                          preflightReport.issues
-                            .filter((i) => i.kind === 'missing-font')
-                            .map((i) => i.objectId)
-                        )
-                      );
-                      const updated = onFixMissingFonts(fontIds, 'Inter');
-                      onNotify?.(
-                        updated > 0
-                          ? `Replaced missing fonts on ${updated} text object${updated === 1 ? '' : 's'} with Inter.`
-                          : 'No missing fonts needed replacement.'
-                      );
-                    }}
-                    className="h-6 px-2 rounded border border-amber-400/50 bg-amber-500/20 hover:bg-amber-500/30 text-[10px] font-semibold text-amber-100"
-                  >
-                    Replace Missing Fonts
-                  </button>
-                )}
-                {onSelectFlaggedObjects && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const uniqueIds = Array.from(new Set(preflightReport.issues.map((i) => i.objectId)));
-                      onSelectFlaggedObjects(uniqueIds);
-                    }}
-                    className="h-6 px-2 rounded border border-sky-400/40 bg-sky-500/15 hover:bg-sky-500/25 text-[10px] font-medium text-sky-200"
-                  >
-                    Select All Flagged
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={handleCopyPreflightJson}
-                  className="inline-flex items-center gap-1 h-6 px-2 rounded border border-white/15 bg-neutral-900 hover:bg-neutral-800 text-[10px] font-medium text-neutral-200"
-                >
-                  {preflightJsonCopied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
-                  <span>{preflightJsonCopied ? 'Copied JSON' : 'Copy Preflight JSON'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleDownloadPreflightJson}
-                  className="inline-flex items-center gap-1 h-6 px-2 rounded border border-sky-400/40 bg-sky-500/15 hover:bg-sky-500/25 text-[10px] font-medium text-sky-200"
-                >
-                  <Download className="w-3 h-3" />
-                  <span>Download Preflight JSON</span>
-                </button>
-              </div>
-            </div>
-            <div className="flex flex-wrap gap-1.5 text-[10px] font-mono-tabular">
-              {preflightReport.bleedCount > 0 && (
-                <span className="rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-amber-200">
-                  {preflightReport.bleedCount} bleed/trim
-                </span>
-              )}
-              {preflightReport.lowResImageCount > 0 && (
-                <span className="rounded border border-rose-500/40 bg-rose-500/15 px-1.5 py-0.5 text-rose-200">
-                  {preflightReport.lowResImageCount} low-res
-                </span>
-              )}
-              {preflightReport.missingFontCount > 0 && (
-                <span className="rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-amber-200">
-                  {preflightReport.missingFontCount} font
-                </span>
-              )}
-              {preflightReport.transparencyCount > 0 && (
-                <span className="rounded border border-sky-400/35 bg-sky-500/15 px-1.5 py-0.5 text-sky-200">
-                  {preflightReport.transparencyCount} transparency
-                </span>
-              )}
-              {preflightReport.overprintCount > 0 && (
-                <span className="rounded border border-violet-400/35 bg-violet-500/15 px-1.5 py-0.5 text-violet-200">
-                  {preflightReport.overprintCount} overprint
-                </span>
-              )}
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1 max-h-28 overflow-y-auto">
-              {preflightReport.issues.slice(0, 6).map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => onSelectFlaggedObjects?.([item.objectId])}
-                  className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-slate-950/55 border border-sky-500/25 hover:border-sky-400/60 text-left text-[10px]"
-                >
-                  <span className="truncate text-sky-100">{item.objectName}</span>
-                  <span
-                    className={`shrink-0 ${
-                      item.severity === 'warn' ? 'text-amber-300' : 'text-sky-300'
-                    }`}
-                  >
-                    {item.detail}
-                  </span>
-                </button>
-              ))}
-            </div>
-          </div>
+          <ExportPreflightIssuesDrawer
+            preflightReport={preflightReport}
+            visiblePreflightIssues={visiblePreflightIssues}
+            preflightWarningsOnly={preflightWarningsOnly}
+            onToggleWarningsOnly={setPreflightWarningsOnly}
+            includeBleed={includeBleed}
+            onEnableBleed={() => setIncludeBleed(true)}
+            onFixAllSafe={handleFixAllSafePreflight}
+            onFixMissingFonts={onFixMissingFonts}
+            onSelectFlaggedObjects={onSelectFlaggedObjects}
+            preflightJsonCopied={preflightJsonCopied}
+            onCopyPreflightJson={handleCopyPreflightJson}
+            onDownloadPreflightJson={handleDownloadPreflightJson}
+            onNotify={onNotify}
+          />
         )}
 
-        <div
-          aria-label="Print Preflight Summary"
-          className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 bg-neutral-950/60 px-4 py-2 text-[10.5px]"
-        >
-          <span className="font-semibold uppercase tracking-wide text-neutral-400">
-            Print Preflight
-          </span>
-          <div className="flex flex-wrap items-center gap-1.5 font-mono-tabular">
-            {format !== 'vmpack' && preflightReport && (
-              preflightReport.issues.length === 0 ? (
-                <span className="rounded border border-emerald-500/40 bg-emerald-500/10 px-1.5 py-0.5 text-emerald-300">
-                  Checks OK
-                </span>
-              ) : (
-                <button
-                  type="button"
-                  aria-expanded={showPreflightIssues}
-                  onClick={() => {
-                    setShowPreflightIssues((v) => !v);
-                    setShowGamutIssues(false);
-                  }}
-                  className={`rounded border px-1.5 py-0.5 cursor-pointer ${
-                    preflightReport.totalWarnings > 0
-                      ? 'border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-300'
-                      : 'border-sky-500/40 bg-sky-500/10 hover:bg-sky-500/20 text-sky-200'
-                  }`}
-                >
-                  {preflightReport.totalWarnings > 0
-                    ? `${preflightReport.totalWarnings} preflight`
-                    : `${preflightReport.issues.length} notice${preflightReport.issues.length === 1 ? '' : 's'}`}
-                </button>
-              )
-            )}
-            {format !== 'vmpack' && gamutReport && (
-              gamutReport.outOfGamutCount === 0 ? (
-                <span className="rounded border border-emerald-500/40 bg-emerald-500/10 px-1.5 py-0.5 text-emerald-300">
-                  CMYK OK
-                </span>
-              ) : (
-                <button
-                  type="button"
-                  aria-expanded={showGamutIssues}
-                  onClick={() => {
-                    setShowGamutIssues((v) => !v);
-                    setShowPreflightIssues(false);
-                  }}
-                  className="rounded border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 px-1.5 py-0.5 text-amber-300 cursor-pointer"
-                >
-                  {gamutReport.outOfGamutCount} out-of-gamut
-                </button>
-              )
-            )}
+        <PrintPreflightSummaryBar
+          format={format}
+          readinessScore={readinessScore}
+          preflightReport={preflightReport}
+          gamutReport={gamutReport}
+          banglaQaAudit={banglaQaAudit}
+          pdfDpi={pdfDpi}
+          includeBleed={includeBleed}
+          scaleKey={scaleKey}
+          rasterPreviewDims={rasterPreviewDims}
+          showPreflightIssues={showPreflightIssues}
+          showGamutIssues={showGamutIssues}
+          onTogglePreflightIssues={() => {
+            setShowPreflightIssues((v) => !v);
+            setShowGamutIssues(false);
+          }}
+          onToggleGamutIssues={() => {
+            setShowGamutIssues((v) => !v);
+            setShowPreflightIssues(false);
+          }}
+        />
+
+        <div className="flex items-center justify-between gap-2 border-t border-white/10 px-4 py-3">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={modifiedSettingKeys.length === 0 && activePresetId === null}
+              onClick={() => {
+                const d = resetLastExportSettings() ?? DEFAULT_EXPORT_SETTINGS;
+                setFormat(d.format);
+                setScaleKey(d.scaleKey);
+                setQuality(d.quality);
+                setIncludeBleed(d.includeBleed);
+                setClipToArtboard(d.clipToArtboard);
+                setCropMarks(d.cropMarks);
+                setTransparentBg(d.transparentBg);
+                setPdfDpi(d.pdfDpi);
+                setUseRasterFallback(d.useRasterFallback);
+                setOutlineBengaliWithHarfBuzz(d.outlineBengaliWithHarfBuzz);
+                setActivePresetId(null);
+                onNotify?.('Reset export settings to defaults.');
+              }}
+              className="rounded-md border border-white/10 px-2.5 py-1.5 text-[11px] text-neutral-300 hover:bg-white/10 hover:text-neutral-100 disabled:opacity-45 disabled:hover:bg-transparent"
+            >
+              Reset to Defaults
+            </button>
             <span
-              className={`rounded border px-1.5 py-0.5 ${
-                banglaQaAudit.total === 0
-                  ? 'border-white/10 bg-neutral-800/70 text-neutral-300'
-                  : banglaQaAudit.flagged.length === 0
-                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
-                    : 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+              aria-label="Export settings status"
+              className={`text-[10.5px] font-mono-tabular ${
+                modifiedSettingKeys.length > 0 ? 'text-sky-300' : 'text-neutral-500'
               }`}
             >
-              {banglaQaAudit.total === 0
-                ? 'No BN text'
-                : `${banglaQaAudit.ready}/${banglaQaAudit.total} BN ready`}
-            </span>
-            <span className="rounded border border-sky-500/35 bg-sky-500/10 px-1.5 py-0.5 text-sky-200">
-              {format === 'pdf'
-                ? `${pdfDpi} DPI${includeBleed ? ' · Bleed' : ''}`
-                : format === 'svg'
-                  ? `Vector SVG${includeBleed ? ' · Bleed' : ''}`
-                  : format === 'vmpack'
-                    ? 'ZIP archive'
-                    : rasterPreviewDims
-                      ? `${rasterPreviewDims.width}×${rasterPreviewDims.height}px`
-                      : scaleKey}
+              {modifiedSettingKeys.length > 0
+                ? `${modifiedSettingKeys.length} modified`
+                : 'Default settings'}
             </span>
           </div>
-        </div>
-
-        <div className="flex items-center justify-end gap-2 border-t border-white/10 px-4 py-3">
+          <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={onClose}
@@ -1379,6 +1013,7 @@ export const UnifiedExportDialog: React.FC<UnifiedExportDialogProps> = ({
             <Download className="h-3.5 w-3.5" />
             {exporting ? 'Exporting...' : `Export ${format.toUpperCase()}`}
           </button>
+          </div>
         </div>
       </div>
     </div>

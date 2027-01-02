@@ -1,15 +1,19 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { RecentFoldersSection } from './RecentFoldersSection';
 import {
+  FileBrowserNewFolderBar,
+  FileBrowserRenameBar,
+  FileBrowserSelectionActions,
+  getDeleteConfirmCopy,
+} from './FileBrowserModals';
+import {
   Clock,
   Folder,
   FolderOpen,
-  FolderPlus,
   HardDrive,
   LayoutGrid,
   List,
   PanelRight,
-  Pencil,
   RotateCcw,
   Search,
   Upload,
@@ -24,6 +28,7 @@ import {
   isUpFolderShortcut,
   loadFileBrowserPreferences,
   saveFileBrowserPreferences,
+  subscribeFileBrowserPreferences,
   useFileBrowserState,
 } from '../hooks/useFileBrowserState';
 import { FileBrowserToolbar } from './FileBrowserToolbar';
@@ -32,7 +37,6 @@ import { ProjectSummary } from '../engine/types';
 import { listProjectsFromStore } from '../storage/projectStorage';
 import {
   VirtualFolder,
-  VirtualFsState,
   createVirtualFolder,
   deleteVirtualFolder,
   getFolderBreadcrumbs,
@@ -158,6 +162,15 @@ export const OpenFileDialog: React.FC<OpenFileDialogProps> = ({
     saveFileBrowserPreferences({ viewMode, sortField, sortDir, showPreview });
   }, [viewMode, sortField, sortDir, showPreview]);
 
+  useEffect(() => {
+    return subscribeFileBrowserPreferences((next) => {
+      setViewMode((prev) => (prev === next.viewMode ? prev : next.viewMode));
+      setSortField((prev) => (prev === next.sortField ? prev : next.sortField));
+      setSortDir((prev) => (prev === next.sortDir ? prev : next.sortDir));
+      setShowPreview((prev) => (prev === next.showPreview ? prev : next.showPreview));
+    });
+  }, []);
+
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [filenameInput, setFilenameInput] = useState('');
   const [creatingFolder, setCreatingFolder] = useState(false);
@@ -202,6 +215,11 @@ export const OpenFileDialog: React.FC<OpenFileDialogProps> = ({
 
   useEffect(() => {
     if (!open) return;
+    const latestPrefs = loadFileBrowserPreferences();
+    setViewMode(latestPrefs.viewMode);
+    setSortField(latestPrefs.sortField);
+    setSortDir(latestPrefs.sortDir);
+    setShowPreview(latestPrefs.showPreview);
     setVfs(loadVirtualFs());
     const startLoc: NavLocation = { source: 'workspace', folderId: null, localDepth: 0 };
     setLocation(startLoc);
@@ -1148,84 +1166,30 @@ export const OpenFileDialog: React.FC<OpenFileDialogProps> = ({
           </FileBrowserToolbar>
 
           {creatingFolder && (
-            <div className="px-3 py-2 bg-sky-500/10 border-b border-sky-500/30 flex flex-wrap items-center gap-2 text-xs shrink-0">
-              <FolderPlus className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-              <input
-                type="text"
-                autoFocus
-                value={newFolderName}
-                onChange={(e) => {
-                  setNewFolderName(e.target.value);
-                  setFolderError(null);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    handleCreateFolder();
-                  } else if (e.key === 'Escape') {
-                    setCreatingFolder(false);
-                  }
-                }}
-                placeholder="Folder name..."
-                className="h-7 px-2 rounded border border-[var(--vm-border)] bg-[var(--vm-bg-app)] text-xs text-[var(--vm-text-primary)] outline-none focus:border-sky-500"
-              />
-              <button
-                type="button"
-                onClick={() => void handleCreateFolder()}
-                className="h-7 px-3 rounded bg-sky-600 hover:bg-sky-500 text-white text-xs font-medium"
-              >
-                Create
-              </button>
-              <button
-                type="button"
-                onClick={() => setCreatingFolder(false)}
-                className="h-7 px-2 rounded text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)] text-xs"
-              >
-                Cancel
-              </button>
-              {folderError && <span className="text-[11px] text-rose-400">{folderError}</span>}
-            </div>
+            <FileBrowserNewFolderBar
+              value={newFolderName}
+              error={folderError}
+              placeholder="Folder name..."
+              onChange={(next) => {
+                setNewFolderName(next);
+                setFolderError(null);
+              }}
+              onConfirm={() => void handleCreateFolder()}
+              onCancel={() => setCreatingFolder(false)}
+            />
           )}
 
           {renameTarget && (
-            <div className="px-3 py-2 bg-sky-500/10 border-b border-sky-500/30 flex flex-wrap items-center gap-2 text-xs shrink-0">
-              <Pencil className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-              <span className="text-[var(--vm-text-secondary)]">Rename:</span>
-              <input
-                type="text"
-                autoFocus
-                value={renameInput}
-                onChange={(e) => {
-                  setRenameInput(e.target.value);
-                  setRenameError(null);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    void handleConfirmRename();
-                  } else if (e.key === 'Escape') {
-                    setRenameTarget(null);
-                  }
-                }}
-                placeholder="New name..."
-                className="h-7 px-2 rounded border border-[var(--vm-border)] bg-[var(--vm-bg-app)] text-xs text-[var(--vm-text-primary)] outline-none focus:border-sky-500"
-              />
-              <button
-                type="button"
-                onClick={() => void handleConfirmRename()}
-                className="h-7 px-3 rounded bg-sky-600 hover:bg-sky-500 text-white text-xs font-medium"
-              >
-                Save Name
-              </button>
-              <button
-                type="button"
-                onClick={() => setRenameTarget(null)}
-                className="h-7 px-2 rounded text-[var(--vm-text-muted)] hover:text-[var(--vm-text-primary)] text-xs"
-              >
-                Cancel
-              </button>
-              {renameError && <span className="text-[11px] text-rose-400">{renameError}</span>}
-            </div>
+            <FileBrowserRenameBar
+              value={renameInput}
+              error={renameError}
+              onChange={(next) => {
+                setRenameInput(next);
+                setRenameError(null);
+              }}
+              onConfirm={() => void handleConfirmRename()}
+              onCancel={() => setRenameTarget(null)}
+            />
           )}
 
           {/* Main 3-Pane Area: Sidebar | Browser | Preview */}
@@ -1486,76 +1450,42 @@ export const OpenFileDialog: React.FC<OpenFileDialogProps> = ({
                     <span>Folder</span>
                   </button>
                 )}
-                {rows.length > 0 && selectedIds.length < rows.length && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const allIds = rows.map((r) => r.id);
-                      setSelectedIds(allIds);
-                      if (!selectedId) setSelectedId(allIds[0]);
-                    }}
-                    className="h-7 px-2 rounded border border-[var(--vm-border)] bg-[var(--vm-bg-panel)] hover:bg-[var(--vm-bg-elevated)] text-[11px] text-[var(--vm-text-secondary)]"
-                  >
-                    Select All
-                  </button>
-                )}
-                {selectedIds.length <= 1 &&
-                  selectedRow &&
-                  isRenamableBrowserKind(selectedRow.kind) && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setRenameTarget(selectedRow);
-                        setRenameInput(selectedRow.name);
-                        setRenameError(null);
-                        setCreatingFolder(false);
-                      }}
-                      title="Rename selected item (F2)"
-                      className="h-7 px-2 rounded border border-[var(--vm-border)] bg-[var(--vm-bg-panel)] hover:bg-[var(--vm-bg-elevated)] hover:border-sky-500/60 text-[11px] text-[var(--vm-text-secondary)] flex items-center gap-1"
-                    >
-                      <Pencil className="w-3 h-3" />
-                      <span>Rename</span>
-                    </button>
+                <FileBrowserSelectionActions
+                  totalRows={rows.length}
+                  selectedCount={selectedIds.length}
+                  canRenameSelected={Boolean(selectedRow && isRenamableBrowserKind(selectedRow.kind))}
+                  canDeleteSelected={rows.some(
+                    (r) => selectedIds.includes(r.id) && isDeletableBrowserKind(r.kind)
                   )}
-                {selectedIds.length > 1 && (
-                  <div className="flex items-center gap-1.5 pl-1">
-                    <span className="text-[11px] font-medium text-sky-300 font-mono-tabular">
-                      {selectedIds.length} selected
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setSelectedIds(selectedId ? [selectedId] : [])}
-                      className="h-7 px-2 rounded border border-[var(--vm-border)] bg-[var(--vm-bg-panel)] hover:bg-[var(--vm-bg-elevated)] text-[11px] text-[var(--vm-text-secondary)]"
-                    >
-                      Clear
-                    </button>
-                    {rows.some(
-                      (r) => selectedIds.includes(r.id) && isDeletableBrowserKind(r.kind)
-                    ) && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const targets = rows.filter(
-                            (r) =>
-                              selectedIds.includes(r.id) &&
-                              (r.kind === 'folder' || r.kind === 'local-file' || r.kind === 'local-dir')
-                          );
-                          if (targets.length === 0) return;
-                          setPendingDeleteEntry({
-                            items: targets.map((r) => ({
-                              kind: r.kind === 'folder' ? 'folder' : r.kind === 'local-dir' ? 'local-dir' : 'local-file',
-                              id: r.id,
-                              name: r.name,
-                            })),
-                          });
-                        }}
-                        className="h-7 px-2.5 rounded border border-rose-500/40 bg-rose-500/15 hover:bg-rose-500/25 text-[11px] font-medium text-rose-300"
-                      >
-                        Delete Selected
-                      </button>
-                    )}
-                  </div>
-                )}
+                  onSelectAll={() => {
+                    const allIds = rows.map((r) => r.id);
+                    setSelectedIds(allIds);
+                    if (!selectedId) setSelectedId(allIds[0]);
+                  }}
+                  onRenameSelected={() => {
+                    if (!selectedRow) return;
+                    setRenameTarget(selectedRow);
+                    setRenameInput(selectedRow.name);
+                    setRenameError(null);
+                    setCreatingFolder(false);
+                  }}
+                  onClearSelection={() => setSelectedIds(selectedId ? [selectedId] : [])}
+                  onDeleteSelected={() => {
+                    const targets = rows.filter(
+                      (r) =>
+                        selectedIds.includes(r.id) &&
+                        (r.kind === 'folder' || r.kind === 'local-file' || r.kind === 'local-dir')
+                    );
+                    if (targets.length === 0) return;
+                    setPendingDeleteEntry({
+                      items: targets.map((r) => ({
+                        kind: r.kind === 'folder' ? 'folder' : r.kind === 'local-dir' ? 'local-dir' : 'local-file',
+                        id: r.id,
+                        name: r.name,
+                      })),
+                    });
+                  }}
+                />
                 {lastVfsUndo && (
                   <div
                     role="status"
@@ -1599,30 +1529,10 @@ export const OpenFileDialog: React.FC<OpenFileDialogProps> = ({
 
       <ConfirmDialog
         open={Boolean(pendingDeleteEntry && pendingDeleteEntry.items.length > 0)}
-        title={
-          pendingDeleteEntry && pendingDeleteEntry.items.length > 1
-            ? `Delete ${pendingDeleteEntry.items.length} Items?`
-            : pendingDeleteEntry?.items[0]?.kind === 'local-file'
-              ? 'Delete File?'
-              : 'Delete Folder?'
-        }
-        message={
-          pendingDeleteEntry && pendingDeleteEntry.items.length > 1
-            ? `Delete ${pendingDeleteEntry.items.length} selected items? Workspace folder files will be moved safely to the Workspace root; local PC files and folders will be permanently deleted.`
-            : pendingDeleteEntry?.items[0]?.kind === 'folder'
-              ? `Delete folder "${pendingDeleteEntry.items[0].name}"? Any files inside will be moved safely to the Workspace root.`
-              : pendingDeleteEntry?.items[0]?.kind === 'local-dir'
-                ? `Permanently delete local folder "${pendingDeleteEntry.items[0].name}" and its contents?`
-                : `Permanently delete local file "${pendingDeleteEntry?.items[0]?.name ?? ''}" from this PC folder?`
-        }
+        title={getDeleteConfirmCopy(pendingDeleteEntry?.items ?? []).title}
+        message={getDeleteConfirmCopy(pendingDeleteEntry?.items ?? []).message}
         variant="danger"
-        confirmLabel={
-          pendingDeleteEntry && pendingDeleteEntry.items.length > 1
-            ? `Delete ${pendingDeleteEntry.items.length} Items`
-            : pendingDeleteEntry?.items[0]?.kind === 'local-file'
-              ? 'Delete File'
-              : 'Delete Folder'
-        }
+        confirmLabel={getDeleteConfirmCopy(pendingDeleteEntry?.items ?? []).confirmLabel}
         onCancel={() => setPendingDeleteEntry(null)}
         onConfirm={() => {
           const items = pendingDeleteEntry?.items ?? [];

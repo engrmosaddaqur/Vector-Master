@@ -51,14 +51,46 @@ export function loadFileBrowserPreferences(): FileBrowserPrefs {
   }
 }
 
-/** Saves file browser layout preferences to localStorage (SSR/Node safe). */
+export const FILE_BROWSER_PREFS_EVENT = 'vm:file-browser-prefs-changed';
+
+/** Saves file browser layout preferences to localStorage (SSR/Node safe) and notifies other dialogs. */
 export function saveFileBrowserPreferences(prefs: FileBrowserPrefs): void {
   if (typeof localStorage === 'undefined') return;
   try {
     localStorage.setItem(FILE_BROWSER_PREFS_KEY, JSON.stringify(prefs));
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      window.dispatchEvent(new CustomEvent<FileBrowserPrefs>(FILE_BROWSER_PREFS_EVENT, { detail: prefs }));
+    }
   } catch {
     // Ignore quota / private browsing errors
   }
+}
+
+/** Subscribes to preference updates dispatched by another dialog or tab. */
+export function subscribeFileBrowserPreferences(
+  onChange: (prefs: FileBrowserPrefs) => void
+): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const onLocalEvent = (e: Event) => {
+    const detail = (e as CustomEvent<FileBrowserPrefs>).detail;
+    if (detail) onChange(detail);
+  };
+  const onStorage = (e: StorageEvent) => {
+    if (e.key === FILE_BROWSER_PREFS_KEY) onChange(loadFileBrowserPreferences());
+  };
+  window.addEventListener(FILE_BROWSER_PREFS_EVENT, onLocalEvent);
+  window.addEventListener('storage', onStorage);
+  return () => {
+    window.removeEventListener(FILE_BROWSER_PREFS_EVENT, onLocalEvent);
+    window.removeEventListener('storage', onStorage);
+  };
+}
+
+/** Formats folder breadcrumb segments into a clean display path string. */
+export function formatBreadcrumbPath(segments: readonly string[], rootLabel = 'Workspace'): string {
+  const cleaned = segments.map((s) => s.trim()).filter(Boolean);
+  if (cleaned.length === 0) return rootLabel;
+  return [rootLabel, ...cleaned].join(' / ');
 }
 
 /**

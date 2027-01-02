@@ -380,17 +380,33 @@ async function checkPlaywrightIfAvailable() {
         }
         const presetInputVisible = await page.locator('[aria-label="Export preset name"]').count();
         const savePresetVisible = await page.locator('button:has-text("Save Preset")').count();
-        if (presetInputVisible === 0 || savePresetVisible === 0) {
-          throw new Error('UnifiedExportDialog missing Export Presets input or Save Preset button');
+        const importPresetVisible = await page.locator('[aria-label="Import Presets JSON"]').count();
+        const exportPresetVisible = await page.locator('[aria-label="Export Presets JSON"]').count();
+        if (presetInputVisible === 0 || savePresetVisible === 0 || importPresetVisible === 0 || exportPresetVisible === 0) {
+          throw new Error('UnifiedExportDialog missing Export Presets controls or Import/Export JSON buttons');
+        }
+        const readinessVisible = await page.locator('[aria-label="Print Readiness Score"]').count();
+        if (readinessVisible === 0) {
+          throw new Error('UnifiedExportDialog missing Print Readiness Score badge');
+        }
+        const resetDefaultsVisible = await page.locator('button:has-text("Reset to Defaults")').count();
+        const exportStatusVisible = await page.locator('[aria-label="Export settings status"]').count();
+        if (resetDefaultsVisible === 0 || exportStatusVisible === 0) {
+          throw new Error('UnifiedExportDialog missing Reset to Defaults button or Export settings status indicator');
+        }
+        const panelSearchVisible = await page.locator('[aria-label="Search panels"]').count();
+        if (panelSearchVisible === 0) {
+          throw new Error('RightDockPanels missing Search panels quick-jump button');
         }
         const preflightBtn = preflightEl.locator('button:has-text("preflight"), button:has-text("notice")').first();
         if ((await preflightBtn.count()) > 0) {
           await preflightBtn.click();
           await page.waitForSelector('[aria-label="Export Preflight Issues"]', { timeout: 2000 });
+          const warningsOnlyVisible = await page.locator('[aria-label="Warnings Only"]').count();
           const copyJsonVisible = await page.locator('button:has-text("Copy Preflight JSON")').count();
           const downloadJsonVisible = await page.locator('button:has-text("Download Preflight JSON")').count();
-          if (copyJsonVisible === 0 || downloadJsonVisible === 0) {
-            throw new Error('Export Preflight Issues drawer missing Copy/Download Preflight JSON buttons');
+          if (warningsOnlyVisible === 0 || copyJsonVisible === 0 || downloadJsonVisible === 0) {
+            throw new Error('Export Preflight Issues drawer missing Warnings Only or Copy/Download Preflight JSON controls');
           }
         }
         const qaToggle = page.locator('text=Preview Bangla outlines').first();

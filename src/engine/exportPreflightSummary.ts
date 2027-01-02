@@ -277,3 +277,32 @@ export function formatPreflightReportJson(
   return JSON.stringify(payload, null, 2);
 }
 
+export interface PrintReadinessScore {
+  score: number;
+  label: 'Ready' | 'Review' | 'Action Needed';
+}
+
+/**
+ * Computes a deterministic 0-100 print readiness score from preflight and CMYK gamut counts.
+ */
+export function computePrintReadinessScore(
+  report: Pick<
+    ExportPreflightReport,
+    'bleedCount' | 'lowResImageCount' | 'missingFontCount' | 'transparencyCount' | 'overprintCount'
+  >,
+  gamutOutOfGamutCount = 0
+): PrintReadinessScore {
+  const penalty =
+    report.bleedCount * 12 +
+    report.lowResImageCount * 18 +
+    report.missingFontCount * 15 +
+    Math.min(20, gamutOutOfGamutCount * 4) +
+    Math.min(6, report.transparencyCount * 1) +
+    Math.min(4, report.overprintCount * 1);
+  const score = Math.max(0, Math.min(100, 100 - penalty));
+  const label: PrintReadinessScore['label'] =
+    score >= 90 ? 'Ready' : score >= 70 ? 'Review' : 'Action Needed';
+  return { score, label };
+}
+
+

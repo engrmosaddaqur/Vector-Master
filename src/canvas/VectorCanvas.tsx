@@ -23,6 +23,8 @@ import { ArtboardHeaderBars } from './ArtboardHeaderBars';
 import { CanvasContextMenu } from './CanvasContextMenu';
 import { CanvasObjectGizmosOverlay } from './CanvasObjectGizmosOverlay';
 import { CanvasPrepressOverlays } from './CanvasPrepressOverlays';
+import { resolveObjectMoveSnap } from './canvasSnapResolver';
+import { useCanvasLiveKeys } from './useCanvasLiveKeys';
 import { FreeDistortQuadOverlay } from './FreeDistortQuadOverlay';
 import { GradientMeshGizmosOverlay } from './GradientMeshGizmosOverlay';
 import { GuideEditorPopover, type GuideEditorState } from './GuideEditorPopover';
@@ -859,167 +861,45 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
   }, [activeTool]);
 
   // Universal Illustrator keys: Spacebar pan, Alt modifier tracking, live ArrowUp/Down shape adjust, Enter/Escape
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) {
-        return;
-      }
-      if (e.key === 'Alt') {
-        setAltPressed(true);
-      }
-      if (e.code === 'Space') {
-        e.preventDefault();
-        setSpacePressed(true);
-      }
-      // Live shape adjustments while dragging (Adobe Illustrator classic: ↑/↓/←/→ adjusts sides/points/radius/rows/cols/turns)
-      if (
-        drag.kind === 'draw-shape' &&
-        isArrowAdjustableShapeTool(drag.tool) &&
-        (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowRight')
-      ) {
-        if (drag.tool === 'rectangular-grid') {
-          e.preventDefault();
-          e.stopPropagation();
-          if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
-            const delta = e.key === 'ArrowUp' ? 1 : -1;
-            const next = Math.max(1, Math.min(24, liveGridRows + delta));
-            setLiveGridRows(next);
-            onSetStatus(`Rectangular Grid rows: ${next}`);
-          } else {
-            const delta = e.key === 'ArrowRight' ? 1 : -1;
-            const next = Math.max(1, Math.min(24, liveGridCols + delta));
-            setLiveGridCols(next);
-            onSetStatus(`Rectangular Grid columns: ${next}`);
-          }
-          return;
-        }
-        if (drag.tool === 'polar-grid') {
-          e.preventDefault();
-          e.stopPropagation();
-          if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
-            const delta = e.key === 'ArrowUp' ? 1 : -1;
-            const next = Math.max(1, Math.min(20, livePolarRings + delta));
-            setLivePolarRings(next);
-            onSetStatus(`Polar Grid rings: ${next}`);
-          } else {
-            const delta = e.key === 'ArrowRight' ? 1 : -1;
-            const next = Math.max(1, Math.min(36, livePolarDividers + delta));
-            setLivePolarDividers(next);
-            onSetStatus(`Polar Grid spokes: ${next}`);
-          }
-          return;
-        }
-        if (drag.tool === 'spiral' && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
-          e.preventDefault();
-          e.stopPropagation();
-          const delta = e.key === 'ArrowUp' ? 1 : -1;
-          const next = Math.max(1, Math.min(12, liveSpiralTurns + delta));
-          setLiveSpiralTurns(next);
-          onSetStatus(`Spiral turns: ${next}`);
-          return;
-        }
-        if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && onUpdateToolOptions) {
-          e.preventDefault();
-          e.stopPropagation();
-          const delta = e.key === 'ArrowUp' ? 1 : -1;
-          if (drag.tool === 'polygon') {
-            const next = Math.max(3, Math.min(24, toolOptions.polygonSides + delta));
-            onUpdateToolOptions((prev) => ({ ...prev, polygonSides: next }));
-            onSetStatus(`Polygon sides: ${next}`);
-          } else if (drag.tool === 'star') {
-            const next = Math.max(3, Math.min(30, toolOptions.starSpikes + delta));
-            onUpdateToolOptions((prev) => ({ ...prev, starSpikes: next }));
-            onSetStatus(`Star points: ${next}`);
-          } else if (drag.tool === 'rounded-rect') {
-            const next = Math.max(0, Math.min(180, toolOptions.cornerRadius + delta * 4));
-            onUpdateToolOptions((prev) => ({ ...prev, cornerRadius: next }));
-            onSetStatus(`Corner radius: ${next}px`);
-          } else if (drag.tool === 'vector-grid') {
-            const next = Math.max(1, Math.min(24, toolOptions.vectorGridRows + delta));
-            onUpdateToolOptions((prev) => ({ ...prev, vectorGridRows: next }));
-            onSetStatus(`Grid rows: ${next}`);
-          }
-          return;
-        }
-      }
-      if ((e.key === 'Delete' || e.key === 'Backspace') && activeTool === 'slice-select' && selectedSliceId) {
-        e.preventDefault();
-        e.stopPropagation();
-        onCommitDoc((draft) => {
-          draft.slices = (draft.slices ?? []).filter((s) => s.id !== selectedSliceId);
-        }, 'Delete Slice');
-        setSelectedSliceId(null);
-        onSetStatus('Deleted export slice');
-        return;
-      }
-      if (e.key === 'Enter' && penPoints.length >= 2) {
-        commitPenPath(false);
-      }
-      if (e.key === 'Escape') {
-        const hadActiveState =
-          penPoints.length > 0 ||
-          Boolean(contextMenu) ||
-          Boolean(editingTextId) ||
-          Boolean(lastMeasure) ||
-          Boolean(shapeBuilderPreview) ||
-          Boolean(isolatedGroupId) ||
-          drag.kind !== 'none';
-        setPenPoints([]);
-        setContextMenu(null);
-        setEditingTextId(null);
-        setLastMeasure(null);
-        setShapeBuilderPreview(null);
-        if (drag.kind !== 'none') setDrag({ kind: 'none' });
-        if (isolatedGroupId) {
-          onSetIsolatedGroupId?.(null);
-          setSelectedIds([]);
-        } else if (!hadActiveState && activeTool !== 'select') {
-          setActiveTool('select');
-          onSetStatus('Selection Tool (V)');
-        }
-      }
-    };
-    const onKeyUp = (e: KeyboardEvent) => {
-      if (e.code === 'Space') setSpacePressed(false);
-      if (e.key === 'Alt') setAltPressed(false);
-    };
-    const onBlur = () => {
-      setSpacePressed(false);
-      setAltPressed(false);
-    };
-    window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('keyup', onKeyUp);
-    window.addEventListener('blur', onBlur);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('keyup', onKeyUp);
-      window.removeEventListener('blur', onBlur);
-    };
-  }, [
+  useCanvasLiveKeys({
     activeTool,
-    commitPenPath,
-    contextMenu,
-    drag,
-    editingTextId,
-    isolatedGroupId,
-    lastMeasure,
-    liveGridCols,
+    dragKind: drag.kind,
+    dragTool: drag.kind === 'draw-shape' ? drag.tool : undefined,
+    penPointsLength: penPoints.length,
+    hasContextMenu: Boolean(contextMenu),
+    hasEditingText: Boolean(editingTextId),
+    hasLastMeasure: Boolean(lastMeasure),
+    hasShapeBuilderPreview: Boolean(shapeBuilderPreview),
+    isolatedGroupId: isolatedGroupId ?? null,
+    selectedSliceId,
     liveGridRows,
-    livePolarDividers,
+    liveGridCols,
     livePolarRings,
+    livePolarDividers,
     liveSpiralTurns,
+    toolOptions,
+    setSpacePressed,
+    setAltPressed,
+    setLiveGridRows,
+    setLiveGridCols,
+    setLivePolarRings,
+    setLivePolarDividers,
+    setLiveSpiralTurns,
+    setSelectedSliceId,
+    setPenPointsEmpty: () => setPenPoints([]),
+    clearContextMenu: () => setContextMenu(null),
+    clearEditingText: () => setEditingTextId(null),
+    clearLastMeasure: () => setLastMeasure(null),
+    clearShapeBuilderPreview: () => setShapeBuilderPreview(null),
+    cancelDrag: () => setDrag({ kind: 'none' }),
+    commitPenPath,
+    onCommitDoc,
     onSetIsolatedGroupId,
+    setSelectedIds,
+    setActiveTool,
     onSetStatus,
     onUpdateToolOptions,
-    penPoints.length,
-    setActiveTool,
-    setSelectedIds,
-    shapeBuilderPreview,
-    toolOptions.cornerRadius,
-    toolOptions.polygonSides,
-    toolOptions.starSpikes,
-    toolOptions.vectorGridRows,
-  ]);
+  });
 
   const isolatedGroup = useMemo(
     () => (isolatedGroupId ? doc.objects[isolatedGroupId] ?? null : null),
@@ -3013,128 +2893,29 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       const rawDx = world.x - drag.startWorld.x;
       const rawDy = world.y - drag.startWorld.y;
 
-      const firstId = Object.keys(drag.origPositions)[0];
-      const firstOrig = firstId ? drag.origPositions[firstId] : null;
-      let dx = rawDx;
-      let dy = rawDy;
-      let moveSnap: SnapCandidate | null = null;
-      let movePolar: PolarGuideRay | null = null;
-      let moveRefLines: SnapReferenceLine[] = [];
-
-      // Priority 1: Polar tracking / high-precision OSNAP points (Endpoint, Vertex, Midpoint, Intersection, Center, Perpendicular)
-      const firstObj = firstId ? doc.objects[firstId] : null;
-      const firstParentOff = getParentWorldOffset(firstObj);
-      if (firstOrig) {
-        const movedOrigin = { x: firstParentOff.x + firstOrig.x + rawDx, y: firstParentOff.y + firstOrig.y + rawDy };
-        const polarRes = snapWorldPoint(world, drag.startWorld, shiftHeld);
-        if (polarRes.polarRay && !polarRes.candidate?.kind.match(/endpoint|vertex|midpoint|center|intersection|perpendicular/)) {
-          dx = polarRes.point.x - drag.startWorld.x;
-          dy = polarRes.point.y - drag.startWorld.y;
-          movePolar = polarRes.polarRay;
-          moveSnap = polarRes.candidate;
-          moveRefLines = polarRes.referenceLines;
-        } else {
-          const cornerRes = snapWorldPoint(movedOrigin, null, shiftHeld);
-          if (
-            cornerRes.snapped &&
-            cornerRes.candidate?.kind !== 'grid' &&
-            cornerRes.candidate?.kind !== 'guide'
-          ) {
-            dx = cornerRes.point.x - (firstParentOff.x + firstOrig.x);
-            dy = cornerRes.point.y - (firstParentOff.y + firstOrig.y);
-            moveSnap = cornerRes.candidate;
-            moveRefLines = cornerRes.referenceLines;
-          }
-        }
-      }
-
-      // Priority 2: Dynamic Smart Guides (alignment across sibling objects, artboard, equal spacing & interactive guides)
-      // Always evaluate when view.showSmartGuides is on so horizontal/vertical polar tracking never suppresses object alignment.
-      let sgLines: AlignmentGuideLine[] = [];
-      let sgSpacing: EqualSpacingIndicator[] = [];
-      let sgMatchedIds: string[] = [];
-      let sgSnappedX = false;
-      let sgSnappedY = false;
-
-      if (view.showSmartGuides) {
-        let minX = Infinity;
-        let minY = Infinity;
-        let maxX = -Infinity;
-        let maxY = -Infinity;
-        const movedIds = Object.keys(drag.origPositions);
-        for (const id of movedIds) {
-          const orig = drag.origPositions[id];
-          const obj = doc.objects[id];
-          if (!orig || !obj) continue;
-          const pOff = getParentWorldOffset(obj);
-          const ox = pOff.x + orig.x + dx;
-          const oy = pOff.y + orig.y + dy;
-          minX = Math.min(minX, ox);
-          minY = Math.min(minY, oy);
-          maxX = Math.max(maxX, ox + obj.width);
-          maxY = Math.max(maxY, oy + obj.height);
-        }
-        if (Number.isFinite(minX)) {
-          const movingBox = { x: minX, y: minY, width: Math.max(1, maxX - minX), height: Math.max(1, maxY - minY) };
-          const includeGuides = view.showGuides && (view.snapToGuides ?? true);
-          const sg = computeDynamicSmartGuides(
-            movingBox,
-            doc,
-            activeArtboard,
-            movedIds,
-            7 / Math.max(0.1, view.zoom),
-            isolatedGroup?.id ?? null,
-            includeGuides
-          );
-          const polarMod = movePolar ? Math.round(((movePolar.angleDeg % 180) + 180) % 180) : -1;
-          const allowSnapX = !shiftHeld || polarMod === 0;
-          const allowSnapY = !shiftHeld || polarMod === 90;
-
-          if (allowSnapX && Math.abs(sg.snappedX - movingBox.x) > 0.001) {
-            dx += sg.snappedX - movingBox.x;
-            sgSnappedX = true;
-            if (movePolar && polarMod === 90) movePolar = null;
-          }
-          if (allowSnapY && Math.abs(sg.snappedY - movingBox.y) > 0.001) {
-            dy += sg.snappedY - movingBox.y;
-            sgSnappedY = true;
-            if (movePolar && polarMod === 0) movePolar = null;
-          }
-
-          if (shiftHeld) {
-            const finalLeft = minX + (sgSnappedX ? sg.snappedX - movingBox.x : 0);
-            const finalCx = finalLeft + movingBox.width / 2;
-            const finalRight = finalLeft + movingBox.width;
-            const finalTop = minY + (sgSnappedY ? sg.snappedY - movingBox.y : 0);
-            const finalCy = finalTop + movingBox.height / 2;
-            const finalBottom = finalTop + movingBox.height;
-            sgLines = sg.guides.filter((g) =>
-              g.axis === 'x'
-                ? Math.min(Math.abs(g.position - finalLeft), Math.abs(g.position - finalCx), Math.abs(g.position - finalRight)) <= 0.75
-                : Math.min(Math.abs(g.position - finalTop), Math.abs(g.position - finalCy), Math.abs(g.position - finalBottom)) <= 0.75
-            );
-            const allowedIds = new Set<string>();
-            for (const g of sgLines) g.matchedIds?.forEach((mid) => allowedIds.add(mid));
-            sgMatchedIds = Array.from(allowedIds);
-          } else {
-            sgLines = sg.guides;
-            sgSpacing = sg.spacing;
-            sgMatchedIds = sg.matchedObjectIds ?? [];
-          }
-        }
-      }
-
-      // Priority 3: Fallback to interactive Guide / Magnetic Grid snap on axes not snapped by Smart Guides / OSNAP
-      if (firstOrig && !moveSnap && !movePolar && (!sgSnappedX || !sgSnappedY)) {
-        const movedOrigin = { x: firstParentOff.x + firstOrig.x + dx, y: firstParentOff.y + firstOrig.y + dy };
-        const fallbackRes = snapWorldPoint(movedOrigin, null, shiftHeld);
-        if (fallbackRes.snapped) {
-          if (!sgSnappedX) dx = fallbackRes.point.x - (firstParentOff.x + firstOrig.x);
-          if (!sgSnappedY) dy = fallbackRes.point.y - (firstParentOff.y + firstOrig.y);
-          moveSnap = fallbackRes.candidate;
-          moveRefLines = fallbackRes.referenceLines;
-        }
-      }
+      const {
+        dx,
+        dy,
+        moveSnap,
+        movePolar,
+        moveRefLines,
+        sgLines,
+        sgSpacing,
+        sgMatchedIds,
+      } = resolveObjectMoveSnap({
+        doc,
+        activeArtboard,
+        view,
+        isolatedGroupId: isolatedGroup?.id ?? null,
+        world,
+        startWorld: drag.startWorld,
+        rawDx,
+        rawDy,
+        shiftHeld,
+        origPositions: drag.origPositions,
+        getParentWorldOffset,
+        snapWorldPoint,
+      });
 
       setActiveSnap(moveSnap);
       setActivePolarRay(movePolar);

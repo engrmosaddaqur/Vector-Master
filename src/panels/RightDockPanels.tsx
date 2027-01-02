@@ -123,6 +123,7 @@ import {
   TransformPanel,
 } from './AdvancedPanels';
 import { AiAssistantPanel } from './AiAssistantPanel';
+import { PanelQuickSearch } from '../components/PanelQuickSearch';
 
 interface RightDockPanelsProps {
   doc: VectorDocument;
@@ -1958,6 +1959,14 @@ export const RightDockPanels: React.FC<RightDockPanelsProps> = (props) => {
           </div>
 
           <div className="flex items-center gap-0.5 shrink-0 relative" ref={moreMenuRef}>
+            <PanelQuickSearch
+              items={(Object.keys(PANEL_META) as PanelId[]).map((id) => ({
+                id,
+                label: PANEL_META[id].label,
+              }))}
+              activePanelId={activePid}
+              onSelectPanel={(pid) => selectRailPanel(pid)}
+            />
             <button
               type="button"
               onClick={handleTogglePin}

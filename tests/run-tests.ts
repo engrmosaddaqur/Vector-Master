@@ -1085,7 +1085,7 @@ test('Studio Wiring Regression Checks: Style Presets, Shortcuts Modal, Panel Foc
   assert.ok(menuText.includes('grid-rows-[0fr]') && menuText.includes('grid-rows-[1fr]'), 'Menu bar contextual ribbon must animate collapse/expand');
   assert.ok(menuText.includes('aria-label="Quick Stroke Weight"') && menuText.includes('0.5pt') && menuText.includes('16pt'), 'Menu bar must include quick stroke weight preset dropdown');
 
-  const corePanelsText = fs.readFileSync(path.resolve(process.cwd(), 'src/panels/CoreDesignPanels.tsx'), 'utf8');
+  const corePanelsText = fs.readFileSync(path.resolve(process.cwd(), 'src/panels/PropertiesPanel.tsx'), 'utf8');
   assert.ok(corePanelsText.includes('aria-label="Quick Stroke Weight"') && corePanelsText.includes('0.5pt') && corePanelsText.includes('16pt'), 'Properties panel must include quick stroke weight preset dropdown');
 
   const modalsText = fs.readFileSync(path.resolve(process.cwd(), 'src/components/StudioModals.tsx'), 'utf8');
@@ -1139,10 +1139,10 @@ test('Effects Angle Wheel Polar Math, Glow SVG Filters & Multi-Format Batch Expo
   assert.ok(plan.some((i) => i.filename === 'campaign-deck-all-artboards.pdf'));
   assert.ok(plan.some((i) => i.filename === 'campaign-deck.vmp'));
 
-  const advText = fs.readFileSync(path.resolve(process.cwd(), 'src/panels/AdvancedPanels.tsx'), 'utf8');
+  const appearanceText = fs.readFileSync(path.resolve(process.cwd(), 'src/panels/AppearancePanel.tsx'), 'utf8');
   const exportPanelText = fs.readFileSync(path.resolve(process.cwd(), 'src/panels/ExportPanel.tsx'), 'utf8');
-  assert.ok(advText.includes('Shadow Angle Wheel') && advText.includes('Glow Angle Wheel'), 'AppearancePanel must render interactive angle wheels');
-  assert.ok(advText.includes('Outer Glow') && exportPanelText.includes('Batch Export All Artboards'), 'AdvancedPanels/ExportPanel must include Outer Glow and Batch Export controls');
+  assert.ok(appearanceText.includes('Shadow Angle Wheel') && appearanceText.includes('Glow Angle Wheel'), 'AppearancePanel must render interactive angle wheels');
+  assert.ok(appearanceText.includes('Outer Glow') && exportPanelText.includes('Batch Export All Artboards'), 'AppearancePanel/ExportPanel must include Outer Glow and Batch Export controls');
 });
 
 test('Path Offset, Outline Stroke, Simplify, Blend Interpolation, Text Wrap, Spot/Overprint, Shortcuts & Artboard Quick Export', () => {
@@ -2690,7 +2690,7 @@ test('Vertex Editing Control: Point Type, Handles, Nudge, Align/Distribute, Topo
   const canvasText = fs.readFileSync(path.resolve(process.cwd(), 'src/canvas/VectorCanvas.tsx'), 'utf8');
   assert.ok(canvasText.includes('Floating Vertex Editing Control HUD') && canvasText.includes('onUpdateSelectedVertex'), 'VectorCanvas must render Floating Vertex Editing HUD');
 
-  const coreText = fs.readFileSync(path.resolve(process.cwd(), 'src/panels/CoreDesignPanels.tsx'), 'utf8');
+  const coreText = fs.readFileSync(path.resolve(process.cwd(), 'src/panels/PropertiesPanel.tsx'), 'utf8');
   assert.ok(coreText.includes('Vertex &amp; Anchor Control') && coreText.includes('onAlignSelectedAnchors'), 'PropertiesPanel must render Vertex & Anchor Control section');
 
   const menuText = fs.readFileSync(path.resolve(process.cwd(), 'src/components/TitleMenuBar.tsx'), 'utf8');
@@ -3408,7 +3408,7 @@ test('Interactive Shape Builder regions & component editing controls (Line, Shap
   const root = process.cwd();
   const compText = fs.readFileSync(path.resolve(root, 'src/components/ComponentEditControls.tsx'), 'utf8');
   assert.ok(compText.includes('Line Controls') && compText.includes('Polygon Controls') && compText.includes('Star Controls') && compText.includes('Text Controls'));
-  const coreText = fs.readFileSync(path.resolve(root, 'src/panels/CoreDesignPanels.tsx'), 'utf8');
+  const coreText = fs.readFileSync(path.resolve(root, 'src/panels/PropertiesPanel.tsx'), 'utf8');
   assert.ok(coreText.includes('<ComponentEditControls'));
   const menuText = fs.readFileSync(path.resolve(root, 'src/components/TitleMenuBar.tsx'), 'utf8');
   assert.ok(menuText.includes('prop:lineLen:') && menuText.includes('prop:polySides:') && menuText.includes('prop:starInner:') && menuText.includes('Divide All'));
@@ -6760,8 +6760,8 @@ test('Local Save Dialogs Support 12 Universal Formats Across Desktop, Android & 
   const preloadSrc = fs.readFileSync(path.resolve(root, 'desktop/preload.cjs'), 'utf8');
   const exportSrc = fs.readFileSync(path.resolve(root, 'src/export/exportEngine.ts'), 'utf8');
   const studioSrc = fs.readFileSync(path.resolve(root, 'src/components/TemplateStudioModal.tsx'), 'utf8');
-  const coreSrc = fs.readFileSync(path.resolve(root, 'src/panels/CoreDesignPanels.tsx'), 'utf8');
-  const illusSrc = fs.readFileSync(path.resolve(root, 'src/panels/IllustratorPanels.tsx'), 'utf8');
+  const coreSrc = fs.readFileSync(path.resolve(root, 'src/panels/SwatchesPanel.tsx'), 'utf8');
+  const illusSrc = fs.readFileSync(path.resolve(root, 'src/panels/IllustratorWorkflowPanels.tsx'), 'utf8');
   const appSrc = fs.readFileSync(path.resolve(root, 'src/App.tsx'), 'utf8');
 
   assert.ok(
@@ -8304,10 +8304,10 @@ test('Unicode PDF fontkit embedding, WCAG AA all-theme contrast, italic fonts, t
   assert.ok(unpacked.includes('NotoSansBengali-Regular'), 'PDF must embed NotoSansBengali-Regular subset');
 
   // 5. Design panels wire Mixed multi-select helpers
-  const corePanelSrc = fs.readFileSync(path.resolve('src/panels/CoreDesignPanels.tsx'), 'utf8');
+  const corePanelSrc = fs.readFileSync(path.resolve('src/panels/PropertiesPanel.tsx'), 'utf8');
   assert.ok(corePanelSrc.includes('formatMixedNumeric') && corePanelSrc.includes('resolveMixedValue'));
-  const advPanelSrc = fs.readFileSync(path.resolve('src/panels/AdvancedPanels.tsx'), 'utf8');
-  assert.ok(advPanelSrc.includes('formatMixedNumeric'));
+  const appearanceSrc = fs.readFileSync(path.resolve('src/panels/AppearancePanel.tsx'), 'utf8');
+  assert.ok(appearanceSrc.includes('formatMixedNumeric'));
 
   // 6. Extracted canvas geometry & document health action helpers
   const { collectSubtreeIds, computeObjectWorldCenter, isPointInRectBounds } = await import(
@@ -8470,11 +8470,12 @@ test('102. Roadmap Upgrades: TitleMenuBar cleanup, CommandPalette actions, SaveF
   assert.ok(appSrc.includes('currentPreviewSvg={saveDialogState.open ?'), 'App.tsx must lazily pass currentPreviewSvg to SaveFileDialog');
 
   // 4. Multi-select "Mixed" values across ColorPanel, AppearancePanel, and CharacterParagraphPanel
-  const coreSrc = fs.readFileSync(path.resolve('src/panels/CoreDesignPanels.tsx'), 'utf8');
-  const advSrc = fs.readFileSync(path.resolve('src/panels/AdvancedPanels.tsx'), 'utf8');
-  assert.ok(coreSrc.includes('fillColorMixed') && coreSrc.includes("placeholder={activeColorMixed ? 'Mixed' : undefined}"), 'ColorPanel must indicate mixed colors');
-  assert.ok(advSrc.includes('blendModeMixed') && advSrc.includes('Mixed Objects ('), 'AppearancePanel must indicate mixed properties');
-  assert.ok(advSrc.includes('textFamilyMixed') && advSrc.includes('textSizeMixed') && advSrc.includes('textWeightMixed'), 'CharacterParagraphPanel must indicate mixed typography');
+  const colorSrc = fs.readFileSync(path.resolve('src/panels/ColorPanel.tsx'), 'utf8');
+  const appearanceSrc2 = fs.readFileSync(path.resolve('src/panels/AppearancePanel.tsx'), 'utf8');
+  const charParaSrc = fs.readFileSync(path.resolve('src/panels/CharacterParagraphPanel.tsx'), 'utf8');
+  assert.ok(colorSrc.includes('fillColorMixed') && colorSrc.includes("placeholder={activeColorMixed ? 'Mixed' : undefined}"), 'ColorPanel must indicate mixed colors');
+  assert.ok(appearanceSrc2.includes('blendModeMixed') && appearanceSrc2.includes('Mixed Objects ('), 'AppearancePanel must indicate mixed properties');
+  assert.ok(charParaSrc.includes('textFamilyMixed') && charParaSrc.includes('textSizeMixed') && charParaSrc.includes('textWeightMixed'), 'CharacterParagraphPanel must indicate mixed typography');
 
   // 5. HarfBuzz Bangla PDF outliner + PdfLibWriterAdapter integration
   const { containsBengaliScript, precomputeHarfBuzzPdfOutlines } = await import('../src/export/pdfBanglaOutliner');
@@ -8563,7 +8564,7 @@ test('103. Final Roadmap: Live Bangla PDF outlining, Drafting Aids card, direct 
   );
 
   // 2. Drafting Aids card & PERSP chip consistency
-  const coreSrc = fs.readFileSync(path.resolve('src/panels/CoreDesignPanels.tsx'), 'utf8');
+  const coreSrc = fs.readFileSync(path.resolve('src/panels/PropertiesPanel.tsx'), 'utf8');
   const rightDockSrc = fs.readFileSync(path.resolve('src/panels/RightDockPanels.tsx'), 'utf8');
   const appSrc = fs.readFileSync(path.resolve('src/App.tsx'), 'utf8');
   assert.ok(
@@ -8701,7 +8702,8 @@ test('104. Polish & Architecture Suite: module shim, Illustrator chunk, CanvasSv
   assert.equal(outliner.isCustomFontRegistered('NonExistentCustomFont'), false);
 
   const exportDlgSrc = fs.readFileSync(path.resolve('src/components/UnifiedExportDialog.tsx'), 'utf8');
-  assert.ok(exportDlgSrc.includes('Preview Bangla outlines') && exportDlgSrc.includes('buildBanglaOutlinePreviewSvg'), 'UnifiedExportDialog must include inline Bangla outline QA preview');
+  const banglaQaSrc = fs.readFileSync(path.resolve('src/components/BanglaOutlineQaSection.tsx'), 'utf8');
+  assert.ok(banglaQaSrc.includes('Preview Bangla outlines') && exportDlgSrc.includes('buildBanglaOutlinePreviewSvg'), 'UnifiedExportDialog/BanglaOutlineQaSection must include inline Bangla outline QA preview');
 
   // 6. Strict browser E2E mode in CI
   const ciSrc = fs.readFileSync(path.resolve('.github/workflows/web-ci.yml'), 'utf8');
@@ -8826,11 +8828,12 @@ test('105. File Browser & Modularity Suite: lazy secondary modals, IndexedDB rec
 
   // 6. Interactive Bangla Export QA controls & SW cache v4 bump
   const exportDlgSrc = fs.readFileSync(path.resolve('src/components/UnifiedExportDialog.tsx'), 'utf8');
+  const banglaQaSrc = fs.readFileSync(path.resolve('src/components/BanglaOutlineQaSection.tsx'), 'utf8');
   assert.ok(
-    exportDlgSrc.includes('Bangla QA test phrase') &&
-      exportDlgSrc.includes('Bangla QA font family') &&
+    banglaQaSrc.includes('Bangla QA test phrase') &&
+      banglaQaSrc.includes('Bangla QA font family') &&
       exportDlgSrc.includes('getRegisteredCustomFonts'),
-    'UnifiedExportDialog must expose editable Bangla QA text input and font selector'
+    'UnifiedExportDialog/BanglaOutlineQaSection must expose editable Bangla QA text input and font selector'
   );
   const swSrc = fs.readFileSync(path.resolve('public/sw.js'), 'utf8');
   assert.ok(/CACHE_NAME = 'vector-master-offline-v(?:[4-9]|[1-9]\d+)'/.test(swSrc), 'public/sw.js must be at CACHE_NAME v4 or newer');
@@ -9059,13 +9062,14 @@ test('107. Bundle isolation & budget gate, shared useFileBrowserState, canvas ov
 
   // 5. Bangla QA presets, knockout contrast toggle & font fallback warning
   const exportDlgSrc = fs.readFileSync(path.resolve('src/components/UnifiedExportDialog.tsx'), 'utf8');
+  const banglaQaSrc = fs.readFileSync(path.resolve('src/components/BanglaOutlineQaSection.tsx'), 'utf8');
   assert.ok(
-    exportDlgSrc.includes('BANGLA_QA_PRESETS') &&
+    banglaQaSrc.includes('BANGLA_QA_PRESETS') &&
       exportDlgSrc.includes('outlineInvertPreview') &&
       exportDlgSrc.includes('banglaFallbackWarnings') &&
-      exportDlgSrc.includes('White on Dark') &&
-      exportDlgSrc.includes('Conjuncts'),
-    'UnifiedExportDialog must include Bangla QA presets, contrast toggle, and fallback warning banner'
+      banglaQaSrc.includes('White on Dark') &&
+      banglaQaSrc.includes('Conjuncts'),
+    'UnifiedExportDialog/BanglaOutlineQaSection must include Bangla QA presets, contrast toggle, and fallback warning banner'
   );
 
   // 6. Breadcrumb drop-to-move-up & multi-select wiring across file browser components
@@ -9123,14 +9127,16 @@ test('108. CI bundle budget, TouchType/Measure HUD extractions, core modularizat
   // 4. File browser multi-select workflows: Ctrl+A, selected count badge, batch Delete
   const openSrc = fs.readFileSync(path.resolve('src/components/OpenFileDialog.tsx'), 'utf8');
   const saveSrc = fs.readFileSync(path.resolve('src/components/SaveFileDialog.tsx'), 'utf8');
+  const fbModalsSrc = fs.readFileSync(path.resolve('src/components/FileBrowserModals.tsx'), 'utf8');
   for (const [label, src] of [
     ['OpenFileDialog', openSrc],
     ['SaveFileDialog', saveSrc],
   ] as const) {
     assert.ok(
       (src.includes("toLowerCase() === 'a'") || src.includes('isSelectAllShortcut(e)')) &&
-        src.includes('selectedIds.length} selected') &&
-        src.includes('Delete Selected') &&
+        src.includes('<FileBrowserSelectionActions') &&
+        fbModalsSrc.includes('selectedCount} selected') &&
+        fbModalsSrc.includes('Delete Selected') &&
         src.includes('pendingDeleteEntry.items'),
       `${label} must support Ctrl+A select-all, selected count badge, and batch Delete confirmation`
     );
@@ -9157,14 +9163,15 @@ test('108. CI bundle budget, TouchType/Measure HUD extractions, core modularizat
 
   // 6. Bangla Print QA one-click fixes: Fix All, Copy QA SVG, Checkerboard & SW v7
   const exportDlgSrc = fs.readFileSync(path.resolve('src/components/UnifiedExportDialog.tsx'), 'utf8');
+  const banglaQaSrc = fs.readFileSync(path.resolve('src/components/BanglaOutlineQaSection.tsx'), 'utf8');
   const appSrc = fs.readFileSync(path.resolve('src/App.tsx'), 'utf8');
   assert.ok(
-    exportDlgSrc.includes('Fix All to Noto Sans Bengali') &&
-      exportDlgSrc.includes('Copy QA SVG') &&
-      exportDlgSrc.includes('Checkerboard') &&
+    banglaQaSrc.includes('Fix All to Noto Sans Bengali') &&
+      banglaQaSrc.includes('Copy QA SVG') &&
+      banglaQaSrc.includes('Checkerboard') &&
       exportDlgSrc.includes('outlineCheckerPreview') &&
       appSrc.includes('onFixBanglaFontsToNoto'),
-    'UnifiedExportDialog and App must wire Bangla QA Fix All, Copy QA SVG, and Checkerboard preview'
+    'UnifiedExportDialog/BanglaOutlineQaSection and App must wire Bangla QA Fix All, Copy QA SVG, and Checkerboard preview'
   );
   const swSrc = fs.readFileSync(path.resolve('public/sw.js'), 'utf8');
   assert.ok(/CACHE_NAME = 'vector-master-offline-v(?:[7-9]|[1-9]\d+)'/.test(swSrc), 'public/sw.js must bump CACHE_NAME to v7+');
@@ -9227,19 +9234,21 @@ test('109. Expanded E2E, full chunk budgets, LiveTelemetry/PenFinish HUDs, Artbo
       `${label} must provide workspace Undo toast and Select All / Clear buttons`
     );
   }
-  assert.ok(openSrc.includes('Select All') && openSrc.includes('Undo') && openSrc.includes('Clear'));
-  assert.ok(saveSrc.includes('Select All') && saveSrc.includes('Undo') && saveSrc.includes('Clear'));
+  const fbModalsSrc9 = fs.readFileSync(path.resolve('src/components/FileBrowserModals.tsx'), 'utf8');
+  assert.ok(fbModalsSrc9.includes('Select All') && fbModalsSrc9.includes('Clear') && openSrc.includes('Undo'));
+  assert.ok(fbModalsSrc9.includes('Select All') && fbModalsSrc9.includes('Clear') && saveSrc.includes('Undo'));
 
   // 6. Bangla Print QA per-object audit & Select Flagged jump action + SW v8
   const exportDlgSrc = fs.readFileSync(path.resolve('src/components/UnifiedExportDialog.tsx'), 'utf8');
+  const banglaQaSrc = fs.readFileSync(path.resolve('src/components/BanglaOutlineQaSection.tsx'), 'utf8');
   const appSrc = fs.readFileSync(path.resolve('src/App.tsx'), 'utf8');
   assert.ok(
     exportDlgSrc.includes('banglaQaAudit') &&
-      exportDlgSrc.includes('BN ready') &&
-      exportDlgSrc.includes('Select Flagged') &&
+      banglaQaSrc.includes('BN ready') &&
+      banglaQaSrc.includes('Select Flagged') &&
       exportDlgSrc.includes('onSelectFlaggedObjects') &&
       appSrc.includes('onSelectFlaggedObjects'),
-    'UnifiedExportDialog and App must provide per-object Bangla QA coverage and Select Flagged jump'
+    'UnifiedExportDialog/BanglaOutlineQaSection and App must provide per-object Bangla QA coverage and Select Flagged jump'
   );
   const swSrc = fs.readFileSync(path.resolve('public/sw.js'), 'utf8');
   assert.ok(/CACHE_NAME = 'vector-master-offline-v(?:[8-9]|[1-9]\d+)'/.test(swSrc), 'public/sw.js must bump CACHE_NAME to v8+');
@@ -9274,6 +9283,7 @@ test('110. Prepress overlays extraction, Transform/Stroke panel splits, dialog C
   // 3. Ctrl+Z undo & single-item Rename button in OpenFileDialog and SaveFileDialog
   const openSrc = fs.readFileSync(path.resolve('src/components/OpenFileDialog.tsx'), 'utf8');
   const saveSrc = fs.readFileSync(path.resolve('src/components/SaveFileDialog.tsx'), 'utf8');
+  const fbModalsSrc10 = fs.readFileSync(path.resolve('src/components/FileBrowserModals.tsx'), 'utf8');
   for (const [label, src] of [
     ['OpenFileDialog', openSrc],
     ['SaveFileDialog', saveSrc],
@@ -9281,8 +9291,9 @@ test('110. Prepress overlays extraction, Transform/Stroke panel splits, dialog C
     assert.ok(
       (src.includes("e.key.toLowerCase() === 'z' && !e.shiftKey && lastVfsUndo") ||
         src.includes('isUndoShortcut(e) && lastVfsUndo')) &&
-        src.includes('<span>Rename</span>') &&
-        src.includes('Rename selected item (F2)'),
+        src.includes('<FileBrowserSelectionActions') &&
+        fbModalsSrc10.includes('<span>Rename</span>') &&
+        fbModalsSrc10.includes('Rename selected item (F2)'),
       `${label} must support Ctrl+Z workspace undo and a single-item footer Rename button`
     );
   }
@@ -9298,12 +9309,14 @@ test('110. Prepress overlays extraction, Transform/Stroke panel splits, dialog C
 
   // 5. Unified Print Preflight Summary strip in UnifiedExportDialog
   const exportDlgSrc = fs.readFileSync(path.resolve('src/components/UnifiedExportDialog.tsx'), 'utf8');
+  const preflightDrawerSrc10 = fs.readFileSync(path.resolve('src/components/ExportPreflightDrawer.tsx'), 'utf8');
   assert.ok(
-    exportDlgSrc.includes('aria-label="Print Preflight Summary"') &&
-      exportDlgSrc.includes('CMYK OK') &&
-      exportDlgSrc.includes('out-of-gamut') &&
-      exportDlgSrc.includes('No BN text') &&
-      exportDlgSrc.includes('BN ready'),
+    exportDlgSrc.includes('<PrintPreflightSummaryBar') &&
+      preflightDrawerSrc10.includes('aria-label="Print Preflight Summary"') &&
+      preflightDrawerSrc10.includes('CMYK OK') &&
+      preflightDrawerSrc10.includes('out-of-gamut') &&
+      preflightDrawerSrc10.includes('No BN text') &&
+      preflightDrawerSrc10.includes('BN ready'),
     'UnifiedExportDialog must display a unified Print Preflight Summary strip'
   );
 
@@ -9372,10 +9385,12 @@ test('111. LiveMeasure/FreeDistort overlays, Pathfinder/Actions/Links splits, sh
 
   // 5. CMYK Gamut Issues drawer with Clamp to Safe CMYK & Select Gamut Flagged
   const exportDlgSrc = fs.readFileSync(path.resolve('src/components/UnifiedExportDialog.tsx'), 'utf8');
+  const preflightDrawerSrc = fs.readFileSync(path.resolve('src/components/ExportPreflightDrawer.tsx'), 'utf8');
   assert.ok(
-    exportDlgSrc.includes('aria-label="CMYK Gamut Issues"') &&
-      exportDlgSrc.includes('Select Gamut Flagged') &&
-      exportDlgSrc.includes('Clamp to Safe CMYK'),
+    exportDlgSrc.includes('<CmykGamutIssuesDrawer') &&
+      preflightDrawerSrc.includes('aria-label="CMYK Gamut Issues"') &&
+      preflightDrawerSrc.includes('Select Gamut Flagged') &&
+      preflightDrawerSrc.includes('Clamp to Safe CMYK'),
     'UnifiedExportDialog must include interactive CMYK Gamut Issues quick-fix drawer'
   );
 
@@ -9483,7 +9498,8 @@ test('112. Batch 5 live widget overlays, extracted panels, lazy App engines, exp
 
   // 6. Export dialog checklist drawer, E2E check, and SW v11
   const exportDlgSrc = fs.readFileSync(path.resolve('src/components/UnifiedExportDialog.tsx'), 'utf8');
-  assert.ok(exportDlgSrc.includes('aria-label="Export Preflight Issues"'));
+  const preflightDrawerSrc5 = fs.readFileSync(path.resolve('src/components/ExportPreflightDrawer.tsx'), 'utf8');
+  assert.ok(exportDlgSrc.includes('<ExportPreflightIssuesDrawer') && preflightDrawerSrc5.includes('aria-label="Export Preflight Issues"'));
   const e2eSrc = fs.readFileSync(path.resolve('tests/e2e-check.mjs'), 'utf8');
   assert.ok(e2eSrc.includes('Export Preflight Issues'));
   const swLatest = fs.readFileSync(path.resolve('public/sw.js'), 'utf8');
@@ -9609,13 +9625,15 @@ test('113. Batch 6 gizmo overlays, split panels, preflight quick fixes & JSON re
 
   // 6. Export dialog quick fixes, presets UI, App wiring, E2E checks, and SW v12
   const exportDlgSrc = fs.readFileSync(path.resolve('src/components/UnifiedExportDialog.tsx'), 'utf8');
-  assert.ok(exportDlgSrc.includes('aria-label="Export Presets"'));
-  assert.ok(exportDlgSrc.includes('aria-label="Export preset name"'));
-  assert.ok(exportDlgSrc.includes('Save Preset'));
-  assert.ok(exportDlgSrc.includes('Enable Bleed'));
-  assert.ok(exportDlgSrc.includes('Replace Missing Fonts'));
-  assert.ok(exportDlgSrc.includes('Copy Preflight JSON'));
-  assert.ok(exportDlgSrc.includes('Download Preflight JSON'));
+  const presetsBarSrc = fs.readFileSync(path.resolve('src/components/ExportPresetsBar.tsx'), 'utf8');
+  assert.ok(presetsBarSrc.includes('aria-label="Export Presets"'));
+  assert.ok(presetsBarSrc.includes('aria-label="Export preset name"'));
+  assert.ok(presetsBarSrc.includes('Save Preset'));
+  const preflightDrawerSrc6 = fs.readFileSync(path.resolve('src/components/ExportPreflightDrawer.tsx'), 'utf8');
+  assert.ok(preflightDrawerSrc6.includes('Enable Bleed'));
+  assert.ok(preflightDrawerSrc6.includes('Replace Missing Fonts'));
+  assert.ok(preflightDrawerSrc6.includes('Copy Preflight JSON'));
+  assert.ok(preflightDrawerSrc6.includes('Download Preflight JSON'));
 
   const appSrc = fs.readFileSync(path.resolve('src/App.tsx'), 'utf8');
   assert.ok(appSrc.includes('onFixMissingFonts='));
@@ -9624,7 +9642,322 @@ test('113. Batch 6 gizmo overlays, split panels, preflight quick fixes & JSON re
   assert.ok(e2eSrc.includes('Export preset name') && e2eSrc.includes('Copy Preflight JSON'));
 
   const swLatest = fs.readFileSync(path.resolve('public/sw.js'), 'utf8');
-  assert.ok(swLatest.includes("CACHE_NAME = 'vector-master-offline-v12'"), 'public/sw.js must bump CACHE_NAME to v12');
+  assert.ok(/CACHE_NAME = 'vector-master-offline-v(?:1[2-9]|[2-9]\d+)'/.test(swLatest), 'public/sw.js must be at CACHE_NAME v12+');
+});
+
+test('114. Batch 7 mega-panel splits, modular export dialog & preset JSON share, live browser sync, canvas hooks, preflight score & filter, and SW v13', async () => {
+  // 1. Split AppearancePanel, CharacterParagraphPanel, and ColorPanel with intact re-exports
+  const appearanceMod = await import('../src/panels/AppearancePanel');
+  const charParaMod = await import('../src/panels/CharacterParagraphPanel');
+  const colorMod = await import('../src/panels/ColorPanel');
+  assert.equal(typeof appearanceMod.AppearancePanel, 'function');
+  assert.equal(typeof charParaMod.CharacterParagraphPanel, 'function');
+  assert.equal(typeof colorMod.ColorPanel, 'function');
+  const advSrc = fs.readFileSync(path.resolve('src/panels/AdvancedPanels.tsx'), 'utf8');
+  const coreSrc = fs.readFileSync(path.resolve('src/panels/CoreDesignPanels.tsx'), 'utf8');
+  assert.ok(advSrc.includes("export { AppearancePanel } from './AppearancePanel'"));
+  assert.ok(advSrc.includes("export { CharacterParagraphPanel } from './CharacterParagraphPanel'"));
+  assert.ok(coreSrc.includes("export { ColorPanel } from './ColorPanel'"));
+
+  // 2. Modularized ExportPresetsBar & BanglaOutlineQaSection
+  const presetsBarMod = await import('../src/components/ExportPresetsBar');
+  const banglaQaMod = await import('../src/components/BanglaOutlineQaSection');
+  assert.equal(typeof presetsBarMod.ExportPresetsBar, 'function');
+  assert.equal(typeof banglaQaMod.BanglaOutlineQaSection, 'function');
+  const exportDlgSrc = fs.readFileSync(path.resolve('src/components/UnifiedExportDialog.tsx'), 'utf8');
+  assert.ok(exportDlgSrc.includes('<ExportPresetsBar') && exportDlgSrc.includes('<BanglaOutlineQaSection'));
+
+  // 3. Export presets JSON export/import validation
+  const presetsStore = await import('../src/storage/exportPresetsStore');
+  const origStorage = (globalThis as any).localStorage;
+  const mem = new Map<string, string>();
+  (globalThis as any).localStorage = {
+    getItem: (k: string) => (mem.has(k) ? mem.get(k)! : null),
+    setItem: (k: string, v: string) => void mem.set(k, v),
+    removeItem: (k: string) => void mem.delete(k),
+  };
+  try {
+    const exported = presetsStore.exportCustomPresetsToJson([
+      {
+        id: 'p1',
+        name: 'CMYK Proof',
+        format: 'pdf',
+        scaleKey: '2x',
+        pdfDpi: 300,
+        includeBleed: true,
+        clipToArtboard: true,
+        cropMarks: true,
+        transparentBg: false,
+        outlineBengaliWithHarfBuzz: true,
+      },
+    ]);
+    const badSyntax = presetsStore.importCustomPresetsFromJson('{bad-json');
+    assert.ok(Boolean(badSyntax.error));
+    const badSchema = presetsStore.importCustomPresetsFromJson('{"presets":[{"name":"Broken"}]}');
+    assert.ok(Boolean(badSchema.error));
+    const okImport = presetsStore.importCustomPresetsFromJson(exported);
+    assert.equal(okImport.error, undefined);
+    assert.equal(okImport.importedCount, 1);
+    assert.equal(okImport.presets[0].name, 'CMYK Proof');
+
+    // 4. Live file browser preference sync helper & breadcrumb path formatter
+    const fbMod = await import('../src/hooks/useFileBrowserState');
+    assert.equal(typeof fbMod.subscribeFileBrowserPreferences, 'function');
+    assert.equal(fbMod.formatBreadcrumbPath(['Projects', '2026']), 'Workspace / Projects / 2026');
+    assert.equal(fbMod.formatBreadcrumbPath([]), 'Workspace');
+  } finally {
+    if (origStorage === undefined) {
+      delete (globalThis as any).localStorage;
+    } else {
+      (globalThis as any).localStorage = origStorage;
+    }
+  }
+  const openSrc = fs.readFileSync(path.resolve('src/components/OpenFileDialog.tsx'), 'utf8');
+  const saveSrc = fs.readFileSync(path.resolve('src/components/SaveFileDialog.tsx'), 'utf8');
+  assert.ok(openSrc.includes('subscribeFileBrowserPreferences') && saveSrc.includes('subscribeFileBrowserPreferences'));
+
+  // 5. Extracted canvas snap resolver & keyboard hook
+  const snapMod = await import('../src/canvas/canvasSnapResolver');
+  const keysMod = await import('../src/canvas/useCanvasLiveKeys');
+  assert.equal(typeof snapMod.resolveObjectMoveSnap, 'function');
+  assert.equal(typeof keysMod.useCanvasLiveKeys, 'function');
+  const vcSrc = fs.readFileSync(path.resolve('src/canvas/VectorCanvas.tsx'), 'utf8');
+  assert.ok(vcSrc.includes('useCanvasLiveKeys(') && vcSrc.includes('resolveObjectMoveSnap('));
+
+  // 6. Preflight readiness score, Warnings Only filter, Fix All Safe Issues, E2E checks & SW v13
+  const pf = await import('../src/engine/exportPreflightSummary');
+  const cleanScore = pf.computePrintReadinessScore({
+    bleedCount: 0,
+    lowResImageCount: 0,
+    missingFontCount: 0,
+    transparencyCount: 0,
+    overprintCount: 0,
+  }, 0);
+  assert.equal(cleanScore.score, 100);
+  assert.equal(cleanScore.label, 'Ready');
+  const warnScore = pf.computePrintReadinessScore({
+    bleedCount: 1,
+    lowResImageCount: 1,
+    missingFontCount: 1,
+    transparencyCount: 2,
+    overprintCount: 1,
+  }, 3);
+  assert.ok(warnScore.score < 70 && warnScore.label === 'Action Needed');
+
+  const preflightDrawerSrc7 = fs.readFileSync(path.resolve('src/components/ExportPreflightDrawer.tsx'), 'utf8');
+  assert.ok(preflightDrawerSrc7.includes('aria-label="Warnings Only"'));
+  assert.ok(preflightDrawerSrc7.includes('aria-label="Print Readiness Score"'));
+  assert.ok(preflightDrawerSrc7.includes('Fix All Safe Issues'));
+
+  const e2eSrc = fs.readFileSync(path.resolve('tests/e2e-check.mjs'), 'utf8');
+  assert.ok(e2eSrc.includes('Import Presets JSON') && e2eSrc.includes('Print Readiness Score') && e2eSrc.includes('Warnings Only'));
+
+  const swLatest = fs.readFileSync(path.resolve('public/sw.js'), 'utf8');
+  assert.ok(/CACHE_NAME = 'vector-master-offline-v(?:1[3-9]|[2-9]\d+)'/.test(swLatest), 'public/sw.js must be at CACHE_NAME v13+');
+});
+
+test('115. Batch 8 Illustrator domain splits, PropertiesPanel barrel, AppearanceControls, persisted last-used export settings, FileBrowserModals, and SW v14', async () => {
+  // 1. Illustrator domain panel splits + barrel re-exports
+  const printPanels = await import('../src/panels/IllustratorPrintPanels');
+  const typePanels = await import('../src/panels/IllustratorTypePanels');
+  const studioPanels = await import('../src/panels/IllustratorStudioPanels');
+  const illBarrel = await import('../src/panels/IllustratorPanels');
+  assert.equal(typeof printPanels.AttributesPanel, 'function');
+  assert.equal(typeof printPanels.TransparencyPanel, 'function');
+  assert.equal(typeof typePanels.CharacterStylesPanel, 'function');
+  assert.equal(typeof typePanels.GlyphsPanel, 'function');
+  assert.equal(typeof studioPanels.BrushesPanel, 'function');
+  assert.equal(typeof studioPanels.VersionHistoryPanel, 'function');
+  assert.equal(illBarrel.AttributesPanel, printPanels.AttributesPanel);
+  assert.equal(illBarrel.CharacterStylesPanel, typePanels.CharacterStylesPanel);
+  assert.equal(illBarrel.BrushesPanel, studioPanels.BrushesPanel);
+  const illBarrelSrc = fs.readFileSync(path.resolve('src/panels/IllustratorPanels.tsx'), 'utf8');
+  assert.ok(illBarrelSrc.includes("from './IllustratorPrintPanels'"));
+  assert.ok(illBarrelSrc.includes("from './IllustratorTypePanels'"));
+  assert.ok(illBarrelSrc.includes("from './IllustratorStudioPanels'"));
+
+  // 2. PropertiesPanel extracted + CoreDesignPanels barrel re-export
+  const propsPanelMod = await import('../src/panels/PropertiesPanel');
+  const coreBarrelMod = await import('../src/panels/CoreDesignPanels');
+  assert.equal(typeof propsPanelMod.PropertiesPanel, 'function');
+  assert.equal(coreBarrelMod.PropertiesPanel, propsPanelMod.PropertiesPanel);
+  const coreBarrelSrc = fs.readFileSync(path.resolve('src/panels/CoreDesignPanels.tsx'), 'utf8');
+  assert.ok(coreBarrelSrc.includes("from './PropertiesPanel'"));
+
+  // 3. AppearanceControls extracted + wired into AppearancePanel
+  const appControlsMod = await import('../src/components/AppearanceControls');
+  assert.equal(typeof appControlsMod.AngleWheel, 'function');
+  assert.equal(typeof appControlsMod.EffectAngleDistanceControl, 'function');
+  assert.equal(typeof appControlsMod.GraphDataInlineEditor, 'function');
+  const appPanelSrc = fs.readFileSync(path.resolve('src/panels/AppearancePanel.tsx'), 'utf8');
+  assert.ok(appPanelSrc.includes("from '../components/AppearanceControls'"));
+
+  // 4. Persisted last-used export settings round-trip + validation
+  const presetsStore = await import('../src/storage/exportPresetsStore');
+  const origStorage = (globalThis as any).localStorage;
+  const mem = new Map<string, string>();
+  (globalThis as any).localStorage = {
+    getItem: (k: string) => (mem.has(k) ? mem.get(k)! : null),
+    setItem: (k: string, v: string) => void mem.set(k, v),
+    removeItem: (k: string) => void mem.delete(k),
+  };
+  try {
+    const initial = presetsStore.loadLastExportSettings();
+    assert.equal(initial.format, presetsStore.DEFAULT_EXPORT_SETTINGS.format);
+    assert.equal(initial.pdfDpi, 300);
+
+    presetsStore.saveLastExportSettings({
+      format: 'webp',
+      scaleKey: '3x',
+      quality: 0.78,
+      includeBleed: false,
+      clipToArtboard: false,
+      cropMarks: false,
+      transparentBg: false,
+      pdfDpi: 150,
+      useRasterFallback: false,
+      outlineBengaliWithHarfBuzz: false,
+    });
+    const loaded = presetsStore.loadLastExportSettings();
+    assert.equal(loaded.format, 'webp');
+    assert.equal(loaded.scaleKey, '3x');
+    assert.equal(loaded.quality, 0.78);
+    assert.equal(loaded.pdfDpi, 150);
+    assert.equal(loaded.includeBleed, false);
+
+    // Invalid persisted values fall back safely to defaults
+    mem.set(
+      'vector_master_last_export_settings_v1',
+      JSON.stringify({ format: 'bmp', quality: 99, pdfDpi: 999 })
+    );
+    const sanitized = presetsStore.loadLastExportSettings();
+    assert.equal(sanitized.format, presetsStore.DEFAULT_EXPORT_SETTINGS.format);
+    assert.equal(sanitized.quality, presetsStore.DEFAULT_EXPORT_SETTINGS.quality);
+    assert.equal(sanitized.pdfDpi, presetsStore.DEFAULT_EXPORT_SETTINGS.pdfDpi);
+
+    const reset = presetsStore.resetLastExportSettings();
+    assert.equal(reset.format, presetsStore.DEFAULT_EXPORT_SETTINGS.format);
+    assert.equal(presetsStore.loadLastExportSettings().scaleKey, presetsStore.DEFAULT_EXPORT_SETTINGS.scaleKey);
+  } finally {
+    if (origStorage === undefined) {
+      delete (globalThis as any).localStorage;
+    } else {
+      (globalThis as any).localStorage = origStorage;
+    }
+  }
+  const exportDlgSrc = fs.readFileSync(path.resolve('src/components/UnifiedExportDialog.tsx'), 'utf8');
+  assert.ok(exportDlgSrc.includes('loadLastExportSettings'));
+  assert.ok(exportDlgSrc.includes('saveLastExportSettings'));
+  assert.ok(exportDlgSrc.includes('resetLastExportSettings'));
+  assert.ok(exportDlgSrc.includes('Reset to Defaults'));
+
+  // 5. Shared FileBrowserModals deduplication + copy coverage
+  const fbModals = await import('../src/components/FileBrowserModals');
+  assert.equal(typeof fbModals.FileBrowserRenameBar, 'function');
+  assert.equal(typeof fbModals.getDeleteConfirmCopy, 'function');
+  const folderCopy = fbModals.getDeleteConfirmCopy([{ kind: 'folder', id: 'f1', name: 'Branding' }]);
+  assert.equal(folderCopy.title, 'Delete Folder?');
+  assert.ok(folderCopy.message.includes('Branding'));
+  const fileCopy = fbModals.getDeleteConfirmCopy([{ kind: 'local-file', id: 'l1', name: 'poster.vm' }]);
+  assert.equal(fileCopy.title, 'Delete File?');
+  assert.ok(fileCopy.message.includes('poster.vm'));
+  const dirCopy = fbModals.getDeleteConfirmCopy([{ kind: 'local-dir', id: 'd1', name: 'Assets' }]);
+  assert.equal(dirCopy.title, 'Delete Folder?');
+  assert.ok(dirCopy.message.includes('Assets'));
+  const multiCopy = fbModals.getDeleteConfirmCopy([
+    { kind: 'folder', id: 'f1', name: 'Branding' },
+    { kind: 'local-file', id: 'l1', name: 'poster.vm' },
+  ]);
+  assert.equal(multiCopy.title, 'Delete 2 Items?');
+  assert.equal(multiCopy.confirmLabel, 'Delete 2 Items');
+
+  const openSrc = fs.readFileSync(path.resolve('src/components/OpenFileDialog.tsx'), 'utf8');
+  const saveSrc = fs.readFileSync(path.resolve('src/components/SaveFileDialog.tsx'), 'utf8');
+  assert.ok(openSrc.includes('<FileBrowserRenameBar') && openSrc.includes('getDeleteConfirmCopy'));
+  assert.ok(saveSrc.includes('<FileBrowserRenameBar') && saveSrc.includes('getDeleteConfirmCopy'));
+
+  // 6. E2E Reset to Defaults check & SW v14
+  const e2eSrc = fs.readFileSync(path.resolve('tests/e2e-check.mjs'), 'utf8');
+  assert.ok(e2eSrc.includes('Reset to Defaults'));
+
+  const swV14 = fs.readFileSync(path.resolve('public/sw.js'), 'utf8');
+  assert.ok(/CACHE_NAME = 'vector-master-offline-v(?:1[4-9]|[2-9]\d+)'/.test(swV14), 'public/sw.js must be at CACHE_NAME v14+');
+});
+
+test('116. Batch 9 unused-import cleanup, IllustratorStudioPanels workflow split, ExportPreflightDrawer & settings diff, shared FileBrowserModals bars, PanelQuickSearch, and SW v15', async () => {
+  // 1. IllustratorStudioPanels split into Assets, Visual & Workflow modules with barrel intact
+  const assetsMod = await import('../src/panels/IllustratorAssetsPanels');
+  const visualMod = await import('../src/panels/IllustratorVisualPanels');
+  const workflowMod = await import('../src/panels/IllustratorWorkflowPanels');
+  const studioBarrel = await import('../src/panels/IllustratorStudioPanels');
+  assert.equal(studioBarrel.BrushesPanel, assetsMod.BrushesPanel);
+  assert.equal(studioBarrel.SymbolsPanel, assetsMod.SymbolsPanel);
+  assert.equal(studioBarrel.ThreeDMaterialsPanel, visualMod.ThreeDMaterialsPanel);
+  assert.equal(studioBarrel.ImageTracePanel, visualMod.ImageTracePanel);
+  assert.equal(studioBarrel.CommentsPanel, workflowMod.CommentsPanel);
+  assert.equal(studioBarrel.VersionHistoryPanel, workflowMod.VersionHistoryPanel);
+
+  // 2. Extracted ExportPreflightDrawer components & modified export settings helper
+  const preflightDrawerMod = await import('../src/components/ExportPreflightDrawer');
+  assert.equal(typeof preflightDrawerMod.CmykGamutIssuesDrawer, 'function');
+  assert.equal(typeof preflightDrawerMod.ExportPreflightIssuesDrawer, 'function');
+  assert.equal(typeof preflightDrawerMod.PrintPreflightSummaryBar, 'function');
+  const exportDlgSrc = fs.readFileSync(path.resolve('src/components/UnifiedExportDialog.tsx'), 'utf8');
+  assert.ok(exportDlgSrc.includes('<CmykGamutIssuesDrawer'));
+  assert.ok(exportDlgSrc.includes('<ExportPreflightIssuesDrawer'));
+  assert.ok(exportDlgSrc.includes('<PrintPreflightSummaryBar'));
+  assert.ok(exportDlgSrc.includes('aria-label="Export settings status"'));
+
+  const presetsStore = await import('../src/storage/exportPresetsStore');
+  assert.deepEqual(
+    presetsStore.getModifiedExportSettingKeys(presetsStore.DEFAULT_EXPORT_SETTINGS),
+    []
+  );
+  assert.deepEqual(
+    presetsStore.getModifiedExportSettingKeys({
+      ...presetsStore.DEFAULT_EXPORT_SETTINGS,
+      format: 'webp',
+      quality: 0.75,
+      includeBleed: false,
+    }),
+    ['format', 'quality', 'includeBleed']
+  );
+
+  // 3. Shared FileBrowserNewFolderBar & FileBrowserSelectionActions wired into both dialogs
+  const fbModals = await import('../src/components/FileBrowserModals');
+  assert.equal(typeof fbModals.FileBrowserNewFolderBar, 'function');
+  assert.equal(typeof fbModals.FileBrowserSelectionActions, 'function');
+  const openSrc = fs.readFileSync(path.resolve('src/components/OpenFileDialog.tsx'), 'utf8');
+  const saveSrc = fs.readFileSync(path.resolve('src/components/SaveFileDialog.tsx'), 'utf8');
+  assert.ok(openSrc.includes('<FileBrowserNewFolderBar') && openSrc.includes('<FileBrowserSelectionActions'));
+  assert.ok(saveSrc.includes('<FileBrowserNewFolderBar') && saveSrc.includes('<FileBrowserSelectionActions'));
+
+  // 4. PanelQuickSearch filter helper & RightDockPanels wiring
+  const searchMod = await import('../src/components/PanelQuickSearch');
+  assert.equal(typeof searchMod.PanelQuickSearch, 'function');
+  const samplePanels = [
+    { id: 'layers' as const, label: 'Layers' },
+    { id: 'color-guide' as const, label: 'Color Guide' },
+    { id: 'version-history' as const, label: 'Versions' },
+  ];
+  assert.equal(searchMod.filterPanelsByQuery(samplePanels, '').length, 3);
+  assert.deepEqual(
+    searchMod.filterPanelsByQuery(samplePanels, 'color').map((p) => p.id),
+    ['color-guide']
+  );
+  assert.deepEqual(
+    searchMod.filterPanelsByQuery(samplePanels, 'history').map((p) => p.id),
+    ['version-history']
+  );
+  const dockSrc = fs.readFileSync(path.resolve('src/panels/RightDockPanels.tsx'), 'utf8');
+  assert.ok(dockSrc.includes('<PanelQuickSearch'));
+
+  // 5. E2E checks & SW v15
+  const e2eSrc = fs.readFileSync(path.resolve('tests/e2e-check.mjs'), 'utf8');
+  assert.ok(e2eSrc.includes('Export settings status') && e2eSrc.includes('Search panels'));
+
+  const swV15 = fs.readFileSync(path.resolve('public/sw.js'), 'utf8');
+  assert.ok(swV15.includes("CACHE_NAME = 'vector-master-offline-v15'"), 'public/sw.js must bump CACHE_NAME to v15');
 });
 
 async function runAll() {
