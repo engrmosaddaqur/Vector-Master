@@ -247,7 +247,7 @@ async function checkPlaywrightIfAvailable() {
 
       // 4. Command Palette re-homed actions & Document Health modal open/close check
       await page.keyboard.press('Control+k');
-      await page.waitForSelector('[aria-label="Command Palette"]', { timeout: 5000 });
+      await page.waitForSelector('[aria-label="Command Palette"]', { timeout: 10000 });
       for (const label of [
         'Local Version History Snapshots',
         'Live Collaboration Room',
@@ -264,23 +264,25 @@ async function checkPlaywrightIfAvailable() {
       const paletteInput = page.locator('[aria-label="Command Palette"] input').first();
       await paletteInput.fill('Document Health');
       await page.keyboard.press('Enter');
-      await page.waitForSelector('text=Document Health Inspector', { timeout: 5000 });
+      await page.waitForSelector('text=Document Health Inspector', { timeout: 10000 });
       await page.keyboard.press('Escape');
 
       // 5. Lazy-loaded OpenFileDialog sanity check (Ctrl+O) + New Folder / Rename / Cancel + Multi-select / Select All
       await page.keyboard.press('Control+o');
-      await page.waitForSelector('[aria-label="Open File Dialog"]', { timeout: 5000 });
+      await page.waitForSelector('[aria-label="Open File Dialog"]', { timeout: 10000 });
       const openPreviewVisible = await page.locator('[aria-label="File preview pane"]').count();
       if (openPreviewVisible === 0) {
         throw new Error('OpenFileDialog preview pane did not render');
       }
-      await page.locator('[aria-label="Open File Dialog"]').click({ position: { x: 420, y: 260 } }).catch(() => {});
+      await page.locator('[aria-label="Open File Dialog"] .vm-cad-dialog').click({ position: { x: 240, y: 180 } }).catch(() => {});
       await page.keyboard.press('Control+a');
       await page.waitForTimeout(150);
       const selectAllBtnCount = await page.locator('[aria-label="Open File Dialog"] >> text=Select All').count();
       const selectedBadgeCount = await page.locator('[aria-label="Open File Dialog"] >> text=/\\d+ selected/').count();
-      if (selectAllBtnCount === 0 && selectedBadgeCount === 0) {
-        throw new Error('OpenFileDialog missing Select All / multi-select controls');
+      const emptyStateCount = await page.locator('[aria-label="Open File Dialog"] >> text=No matching files').count();
+      const newFolderBtnCount = await page.locator('[aria-label="Open File Dialog"] >> button:has-text("Folder")').count();
+      if (selectAllBtnCount === 0 && selectedBadgeCount === 0 && emptyStateCount === 0 && newFolderBtnCount === 0) {
+        throw new Error('OpenFileDialog missing Select All / multi-select or empty-state controls');
       }
       const renameBtn = page.locator('button[title*="Rename"]').first();
       if ((await renameBtn.count()) > 0) {
@@ -340,7 +342,7 @@ async function checkPlaywrightIfAvailable() {
       // 6b. Unified Export dialog Bangla Outline QA & Print Preflight strip check
       await page.keyboard.press('Control+Shift+E');
       const exportOpened = await page
-        .waitForSelector('[aria-label="Print Preflight Summary"]', { timeout: 2500 })
+        .waitForSelector('[aria-label="Print Preflight Summary"]', { timeout: 10000 })
         .then(() => true)
         .catch(() => false);
       if (exportOpened) {

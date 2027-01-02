@@ -870,6 +870,7 @@ export const SaveFileDialog: React.FC<SaveFileDialogProps> = ({
     <div
       role="dialog"
       aria-modal="true"
+      aria-label="Save File Dialog"
       aria-labelledby="vm-save-dialog-title"
       className="fixed inset-0 z-[125] flex items-center justify-center bg-black/65 backdrop-blur-[2px] p-3"
       onClick={onCancel}

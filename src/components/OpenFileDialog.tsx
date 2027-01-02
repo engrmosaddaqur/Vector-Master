@@ -1027,6 +1027,7 @@ export const OpenFileDialog: React.FC<OpenFileDialogProps> = ({
       <div
         role="dialog"
         aria-modal="true"
+        aria-label="Open File Dialog"
         aria-labelledby="vm-open-dialog-title"
         className="fixed inset-0 z-[130] flex items-center justify-center bg-black/65 backdrop-blur-[2px] p-3"
         onClick={onCancel}
